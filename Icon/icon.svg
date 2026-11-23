@@ -1,0 +1,18 @@
+<!-- UPnP Deck's icon: the 108-unit canvas of an Android adaptive icon, of which a launcher shows the middle 72. The
+     ground: a diagonal gradient in dark greys. On it, Material Icons "queue_music" (Apache 2.0) at 1.95x, so it spans
+     39 units, inside the launcher's masks: the lines in white, the note in the dark theme's accent blue, clear of them.
+     Icon/render.swift draws icon-maskable from it; the icons shown whole come from tile.svg. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
+  <defs>
+    <linearGradient id="ground" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="108" y2="108">
+      <stop offset="0" stop-color="#3A3B3D"/>
+      <stop offset="0.55" stop-color="#232426"/>
+      <stop offset="1" stop-color="#111213"/>
+    </linearGradient>
+  </defs>
+  <rect width="108" height="108" fill="url(#ground)"/>
+  <g transform="translate(28.65 28.65) scale(1.95)">
+    <path fill="#FFFFFF" d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2z"/>
+    <path fill="#48A0C7" d="M17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z"/>
+  </g>
+</svg>

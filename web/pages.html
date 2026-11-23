@@ -1,0 +1,140 @@
+{{/* Now Playing: the cover, what plays, where it comes from and in what format (a lossless one in green), how far
+   it is; at the pane's foot, in the player's bar, the queue and the heart, the room, which opens the rooms (with the
+   sidebar, which shows the rooms, a volume slider in its place, with the script), and the volume, where the player
+   has it. */}}
+{{define "now"}}{{template "top" .}}
+{{template "bar" .}}
+<main class="now-page">
+{{template "notes" .}}{{if not .HasRoom}}<p class="empty">{{if .Searching}}Searching…{{else}}No Sonos rooms found.{{end}}</p>
+{{else}}{{with .Now}}<div class="cover-fit">{{template "cover" .Cover}}</div>
+<h2{{if .Failed}} class="warn"{{end}}>{{if .Failed}}{{.Room}} isn't answering{{else}}{{.Title}}{{end}}</h2>
+<p class="meta by"{{if not (join2 .By .Album)}} hidden{{end}}>{{join2 .By .Album}}</p>
+<p class="meta src"{{if not (or .Source .Format)}} hidden{{end}}><span>{{.Source}}{{if and .Source .Format}} · {{end}}</span><span{{if .Lossless}} class="good"{{end}}>{{.Format}}</span></p>
+<progress value="{{.Elapsed}}" max="{{or .Length 1}}" aria-hidden="true"{{if not .Length}} hidden{{end}}></progress>
+<input class="seek" type="range" min="0" max="{{or .Length 1}}" value="{{.Elapsed}}" step="1" aria-label="Position" aria-valuetext="{{clock .Elapsed}} of {{clock .Length}}" hidden>
+<div class="times meta"{{if not .Length}} hidden{{end}}><span>{{clock .Elapsed}}</span><span>{{clock .Length}}</span></div>
+{{if not .Failed}}<form class="controls" method="post" action="/control"><input type="hidden" name="back" value="{{$.Here}}"><input type="hidden" name="room" value="{{$.RoomID}}">
+<div class="transport">{{if .HasMode}}<button class="icon flat shuffle{{if .Mode.Shuffle}} on{{end}}" name="do" value="shuffle" title="Shuffle · ⌥S" aria-label="Shuffle" aria-keyshortcuts="Alt+S" aria-pressed="{{.Mode.Shuffle}}"{{if not .Can.Mode}} disabled{{end}}>{{icon "shuffle"}}</button>{{end}}
+<button class="icon" name="do" value="previous" title="Previous · ⌥←" aria-label="Previous" aria-keyshortcuts="Alt+ArrowLeft"{{if not .Can.Prev}} disabled{{end}}>{{icon "previous"}}</button>
+{{with $.Skip}}<button class="icon flat quick" name="do" value="back" title="{{.}} seconds back · ⇧⌘←" aria-label="{{.}} seconds back" aria-keyshortcuts="Shift+Meta+ArrowLeft"{{if not $.Now.Can.Seek}} disabled{{end}}>{{icon "replay"}}<span>{{.}}</span></button>
+{{end}}{{template "toggle" .}}
+{{with $.Skip}}<button class="icon flat quick fwd" name="do" value="forward" title="{{.}} seconds on · ⇧⌘→" aria-label="{{.}} seconds on" aria-keyshortcuts="Shift+Meta+ArrowRight"{{if not $.Now.Can.Seek}} disabled{{end}}>{{icon "replay"}}<span>{{.}}</span></button>
+{{end}}<button class="icon" name="do" value="next" title="Next · ⌥→" aria-label="Next" aria-keyshortcuts="Alt+ArrowRight"{{if not .Can.Next}} disabled{{end}}>{{icon "next"}}</button>
+{{if .HasMode}}<button class="icon flat repeat{{if .Mode.Repeat}} on{{end}}{{if eq .Mode.Repeat "one"}} one{{end}}" name="do" value="repeat" title="Repeat · ⌥R" aria-label="Repeat" aria-keyshortcuts="Alt+R" aria-pressed="{{if .Mode.Repeat}}true{{else}}false{{end}}"{{if not .Can.Mode}} disabled{{end}}>{{icon "repeat"}}{{icon "repeat-one"}}</button>{{end}}</div>
+</form>{{end}}
+{{end}}{{end}}</main>
+{{if .HasRoom}}{{with .Now}}<footer class="now-foot" aria-label="Room"><div class="in"><span class="start"><a class="icon flat" href="/queue?back={{$.Here}}" title="Queue · ⌥⇧Q" aria-label="Queue" aria-keyshortcuts="Alt+Shift+Q">{{icon "queue"}}</a>{{template "heart" .}}</span><span class="mid"><button class="now-room" popovertarget="rooms" aria-haspopup="dialog" title="Rooms · ⌥⇧R" aria-keyshortcuts="Alt+Shift+R"><span class="rn">{{.Room}}</span></button>{{if not .Failed}}<button class="icon flat mute vmute{{if .Muted}} on{{end}}" form="nowvol" name="do" value="mute" title="{{if .Muted}}Unmute{{else}}Mute{{end}} · ⇧⌘↓" aria-label="{{if .Muted}}Unmute{{else}}Mute{{end}}" aria-pressed="{{.Muted}}" hidden>{{icon "volume"}}{{icon "volume-off"}}</button><input class="range vslide" type="range" min="0" max="100" step="1" value="{{if ge .Volume 0}}{{.Volume}}{{else}}0{{end}}" aria-label="Volume" hidden>{{end}}</span>{{if not .Failed}}<form class="ctl" id="nowvol" method="post" action="/control"><input type="hidden" name="back" value="{{$.Here}}"><input type="hidden" name="room" value="{{$.RoomID}}"><span class="vol">{{template "volume" .}}</span></form>{{end}}</div></footer>
+{{end}}{{end}}{{template "bottom" .}}{{end}}
+
+{{/* Room settings: the settings of the room the device controls, as chosen in the sidebar or the rooms panel, in
+   cards, read from its player each time the page opens. Every setting is a form of its own:
+   a switch sends the other state, a segment its value, a level (a slider) its value as it changes, with the
+   script; without it, its Set button. A level's value stands at the end of its name's line, the slider across the
+   card below, as the times under Now Playing's seek bar. */}}
+{{define "rooms"}}{{template "top" .}}
+{{template "bar" .}}
+<main class="cards">
+{{template "notes" .}}{{if not .Rooms}}<p class="empty">{{if .Searching}}Searching…{{else}}No Sonos rooms found.{{end}}</p>
+{{end}}{{range .Cards}}{{$good := .Good}}<section class="section rs" id="{{.ID}}">
+<h2>{{.Title}}</h2>
+{{with .Note}}<p class="meta{{if $good}} good{{end}}">{{.}}</p>
+{{end}}{{range .Items}}{{template "setting" .}}
+{{end}}</section>
+{{end}}</main>
+{{template "bottom" .}}{{end}}
+
+{{define "setting"}}<form class="set{{if eq .Kind "switch"}} opt{{else if eq .Kind "level"}} lvl{{end}}" method="post" action="/rooms/set"{{if eq .Kind "level"}} data-unit="{{.Unit}}"{{end}}><input type="hidden" name="back" value="{{.Back}}"><input type="hidden" name="room" value="{{.Room}}"><input type="hidden" name="key" value="{{.Key}}"><input type="hidden" name="card" value="{{.Card}}">
+{{if eq .Kind "switch"}}<label for="s-{{.Key}}">{{.Name}}</label><button id="s-{{.Key}}" class="switch{{if eq .V 1}} on{{end}}" name="v" value="{{if eq .V 1}}0{{else}}1{{end}}" aria-pressed="{{eq .V 1}}"{{if .Off}} disabled{{end}}></button>
+{{else if eq .Kind "level"}}<div class="lvl-head">{{with .Name}}<label for="s-{{$.Key}}">{{.}}</label>{{else}}<span></span>{{end}}<output for="s-{{.Key}}">{{.Shown}}</output></div>
+<input id="s-{{.Key}}" class="range" type="range" name="v" min="{{.Min}}" max="{{.Max}}" value="{{.V}}" step="1"{{if not .Name}} aria-label="{{.Title}}"{{end}}><noscript><button class="pill below">Set</button></noscript>
+{{else}}<p class="label" id="l-{{.Key}}">{{.Name}}</p><div class="segs {{.SegsClass}}" role="group" aria-labelledby="l-{{.Key}}">{{$v := .V}}{{$off := .Off}}{{range .Segs}}<button class="seg{{if eq .V $v}} on{{end}}" name="v" value="{{.V}}" aria-pressed="{{eq .V $v}}"{{if $off}} disabled{{end}}>{{.Name}}</button>{{end}}</div>
+{{end}}</form>{{end}}
+
+{{define "settings"}}{{template "top" .}}
+{{template "bar" .}}
+<main class="cards">
+{{template "notes" .}}<section class="section" id="network">
+<div class="head"><h2>Network</h2><span class="meta">{{.Found}}</span></div>
+<p class="meta">Deck looks for Sonos rooms and music servers on its network at start, every five minutes, and when you tap Search again. It asks a speaker or server for a cover once and keeps a copy for every device.</p>
+<p class="meta{{with .CoversAre}} {{.}}{{end}}">{{.Covers}}</p>
+<form method="post" action="/refresh"><input type="hidden" name="back" value="{{.Here}}"><button class="pill primary">Search again</button></form>
+</section>
+<section class="section" id="spotify"{{if .SpotifyPage}} data-wait{{end}}>
+<div class="head"><h2>Spotify</h2>{{if .SpotifyOn}}<span class="meta good">Linked{{with .SpotifyName}} as {{.}}{{end}}</span>{{end}}</div>
+{{with .SpotifyErr}}<p class="note err" role="alert">{{.}}</p>
+{{end}}{{if .SpotifyOn}}<p class="meta">Spotify is a source, through the household's own Spotify on Sonos. Unlinking forgets Deck's sign-in; the Sonos app keeps its own.</p>
+<form method="post" action="/spotify/unlink"><input type="hidden" name="back" value="{{.Here}}"><button class="pill danger">Unlink</button></form>
+{{else if .SpotifyPage}}<p class="meta">Sign in on Spotify's page, then come back here: Deck keeps the sign-in as soon as it's done.</p>
+<div class="inline"><a class="pill primary" href="{{.SpotifyPage}}" target="_blank" rel="noopener noreferrer">Open Spotify's page</a><form class="push" method="post" action="/spotify/cancel"><input type="hidden" name="back" value="{{.Here}}"><button class="pill">Cancel</button></form></div>
+{{else}}<p class="meta">Browse and play your Spotify library here, through the household's own Spotify on Sonos: sign in once, on Spotify's page.</p>
+<form method="post" action="/spotify/link"><input type="hidden" name="back" value="{{.Here}}"><button class="pill primary">Link Spotify</button></form>
+{{end}}</section>
+<section class="section" id="volume">
+<h2>Volume step</h2>
+<p class="meta">How far − and + move the volume, on this device.</p>
+<form class="segs five" method="post" action="/settings/step" aria-label="Volume step"><input type="hidden" name="back" value="{{.Here}}">
+{{range steps}}<button class="seg{{if eq . $.Step}} on{{end}}" name="step" value="{{.}}" aria-pressed="{{eq . $.Step}}">{{.}}</button>
+{{end}}</form>
+</section>
+<section class="section" id="skip">
+<h2>Quick skip</h2>
+<p class="meta">Buttons on each side of Play on Now Playing that skip back or on this far, on this device; ⇧⌘← and ⇧⌘→ skip by it too, or 5 seconds while it's off.</p>
+<form class="segs six" method="post" action="/settings/skip" aria-label="Quick skip"><input type="hidden" name="back" value="{{.Here}}">
+{{range skips}}<button class="seg{{if eq . $.Skip}} on{{end}}" name="skip" value="{{.}}" aria-pressed="{{eq . $.Skip}}">{{if .}}{{.}} s{{else}}Off{{end}}</button>
+{{end}}</form>
+</section>
+<section class="section touch" id="media">
+<h2 id="media-title">Media controls</h2>
+<p class="meta">What plays, on this device's lock screen, while Deck is open. For this, Deck plays silence here while the room plays: other audio pauses, and the volume buttons don't change the room.</p>
+<form class="segs" method="post" action="/settings/media" aria-labelledby="media-title"><input type="hidden" name="back" value="{{.Here}}">
+<button class="seg{{if not .Media}} on{{end}}" name="media" value="off" aria-pressed="{{not .Media}}">Off</button><button class="seg{{if .Media}} on{{end}}" name="media" value="on" aria-pressed="{{.Media}}">On</button>
+</form>
+</section>
+<section class="section" id="appearance">
+<h2 id="appearance-title">Appearance</h2>
+<form class="segs" method="post" action="/settings/theme" aria-labelledby="appearance-title"><input type="hidden" name="back" value="{{.Here}}">
+<button class="seg{{if eq .Theme ""}} on{{end}}" name="theme" value="system" aria-pressed="{{eq .Theme ""}}">System</button>
+<button class="seg{{if eq .Theme "light"}} on{{end}}" name="theme" value="light" aria-pressed="{{eq .Theme "light"}}">Light</button>
+<button class="seg{{if eq .Theme "dark"}} on{{end}}" name="theme" value="dark" aria-pressed="{{eq .Theme "dark"}}">Dark</button>
+</form>
+</section>
+<section class="section desk" id="logo">
+<div class="head"><h2>Logo</h2><span class="meta">{{with .LogoIs}}{{.}}{{else}}None{{end}}</span></div>
+{{with .LogoV}}<img class="logo-preview" src="{{.}}" alt="The logo">
+{{end}}<p class="meta">Shown above Settings in the sidebar, 316px wide: 632px wide or more is sharp on every screen. PNG, JPEG, WebP or SVG, 2 MB at most.</p>
+{{/* One row: the file and Upload on the left, Remove pushed to the right while there's a
+   logo; Show and Hide a block below. */}}
+<div class="inline">
+<form class="inline" method="post" action="/settings/logo" enctype="multipart/form-data"><input type="hidden" name="back" value="{{.Here}}"><input type="file" name="logo" accept="image/png,image/jpeg,image/webp,image/svg+xml" required aria-label="Logo file"><button class="pill">Upload</button></form>
+{{if .LogoV}}<form class="push" method="post" action="/settings/logo/remove"><input type="hidden" name="back" value="{{.Here}}"><button class="pill danger">Remove</button></form>
+{{end}}</div>
+{{if .LogoV}}<form class="segs below" method="post" action="/settings/logo/show" aria-label="Logo"><input type="hidden" name="back" value="{{.Here}}">
+<button class="seg{{if .LogoOn}} on{{end}}" name="logo" value="show" aria-pressed="{{.LogoOn}}">Show</button>
+<button class="seg{{if not .LogoOn}} on{{end}}" name="logo" value="hide" aria-pressed="{{not .LogoOn}}">Hide</button>
+</form>
+{{end}}
+</section>
+<section class="section" id="keys">
+<h2>Keyboard shortcuts</h2>
+<p class="meta">Anywhere but in a field. On Windows, ⌘ is Ctrl, and ⌃⌥ is Alt (Alt and Shift in Firefox).</p>
+<dl class="keys">
+<dt>Space</dt><dd>Play or pause</dd>
+<dt>⌥→ ⌥←</dt><dd>Next or previous track</dd>
+<dt>⇧⌘→ ⇧⌘←</dt><dd>On or back by Quick skip, or 5 seconds while it's off</dd>
+<dt>⌥↑ ⌥↓</dt><dd>Volume up or down, by the step above</dd>
+<dt>⇧⌘↓</dt><dd>Mute or unmute</dd>
+<dt>⌥S ⌥R</dt><dd>Shuffle, Repeat, on Now Playing</dd>
+<dt>⌥⇧B</dt><dd>Save what plays to Favorites, or remove it</dd>
+<dt>⌥⇧J</dt><dd>Now Playing</dd>
+<dt>⌥⇧Q</dt><dd>The queue, from Now Playing</dd>
+<dt>⌥⇧R</dt><dd>Rooms</dd>
+<dt>⌃⌥R</dt><dd>Room settings; again to close them</dd>
+<dt>⌥⇧H</dt><dd>Favorites, home</dd>
+<dt>⌃⌥V</dt><dd>Tiles or list</dd>
+<dt>⌃⌥,</dt><dd>Settings; again to close them</dd>
+<dt>Esc</dt><dd>Close a panel, or go up a level or back</dd>
+</dl>
+</section>
+<p class="copyright">UPnP Deck {{version}} · Copyright © 2026 Stouthart</p>
+</main>
+{{template "bottom" .}}{{end}}

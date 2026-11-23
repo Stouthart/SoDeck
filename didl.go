@@ -1,0 +1,435 @@
+package main
+
+import (
+	"encoding/xml"
+	"io"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+)
+
+// maxHz: Sonos plays nothing above 48 kHz over UPnP.
+const maxHz = 48000
+
+// res is a track's audio as its server offers it; 0 where the server doesn't say.
+type res struct {
+	URL, ProtocolInfo, Duration string
+	Hz, Bits                    int
+}
+
+// codec is the format's name by the protocolInfo's MIME type, as FLAC or MP3.
+func (r res) codec() string {
+	p := strings.Split(r.ProtocolInfo, ":")
+	mime := ""
+	if len(p) > 2 {
+		_, sub, _ := strings.Cut(p[2], "/")
+		mime = strings.ToLower(strings.TrimPrefix(sub, "x-"))
+	}
+	switch mime {
+	case "spotify": // Spotify played from the Sonos app: names the service, not a format
+		return ""
+	case "mpeg", "mp3":
+		return "MP3"
+	case "mp4", "m4a":
+		return "M4A"
+	case "wav", "wave":
+		return "WAV"
+	case "l16", "l24":
+		return "LPCM"
+	case "*": // a radio stream's says only *, as x-rincon-mp3radio:*:*:*: its scheme tells, or nothing does
+		switch {
+		case strings.Contains(p[0], "mp3"):
+			return "MP3"
+		case strings.Contains(p[0], "aac"):
+			return "AAC"
+		}
+		return ""
+	}
+	return strings.ToUpper(mime)
+}
+
+// lossless: the music reaches the speaker as it was recorded: a lossless codec, or a stream that says so (quality).
+// An M4A may hold ALAC or AAC, so it doesn't count.
+func (r res) lossless(quality string) bool {
+	if quality != "" {
+		return quality == "Lossless"
+	}
+	switch r.codec() {
+	case "FLAC", "ALAC", "WAV", "LPCM", "AIFF":
+		return true
+	}
+	return false
+}
+
+// format is "FLAC 44.1 kHz 16-bit", as far as the server tells; a stream's quality ("Lossless") follows the codec.
+func (r res) format(quality string) string {
+	parts := []string{r.codec(), quality}
+	switch {
+	case r.Hz >= 1_000_000: // DSD
+		parts = append(parts, strconv.FormatFloat(float64(r.Hz)/1e6, 'f', 1, 64)+" MHz")
+	case r.Hz > 0:
+		parts = append(parts, khz(r.Hz))
+	}
+	if r.Bits > 0 {
+		parts = append(parts, strconv.Itoa(r.Bits)+"-bit")
+	}
+	return join(" ", parts...)
+}
+
+// khz is a sample rate as every screen shows it: "44.1 kHz", "96 kHz", "22.05 kHz".
+func khz(hz int) string {
+	if hz%1000 == 0 {
+		return strconv.Itoa(hz/1000) + " kHz"
+	}
+	return strconv.FormatFloat(float64(hz)/1000, 'f', -1, 64) + " kHz"
+}
+
+// join joins the parts that aren't empty.
+func join(sep string, parts ...string) string {
+	var b strings.Builder
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteString(sep)
+		}
+		b.WriteString(p)
+	}
+	return b.String()
+}
+
+// entry is a container or track from a Browse. Res is the first resource Sonos can play, else the first; Fav is set
+// for a Sonos favourite. File is the title as the server gave it when it's the file's name, which Title shows as a
+// name (fileTitle); a speaker gets it back as it was.
+type entry struct {
+	ID, Parent, Title, Class string
+	File                     string
+	Container                bool
+	Artist, Album            string
+	Art, Thumb               string // the largest cover, and the one for a tile; "" for none
+	Count                    int    // a container's children, or -1
+	Res                      *res
+	Fav                      *favorite
+	Track, Disc              int // its number on its album and its disc's, from the file's tags; 0 for none
+}
+
+// favorite is what plays a Sonos favourite: its URI and description. A shortcut, to a page in a music service, has
+// no URI: it can't be played over UPnP.
+type favorite struct{ URI, Meta string }
+
+// Acts: the ⋮ menu's queue choices apply: an album or a playlist, or a track that plays; not a favourite.
+func (e entry) Acts() bool {
+	if e.Fav != nil {
+		return false
+	}
+	if e.Container {
+		return strings.HasPrefix(e.Class, "object.container.album") || strings.HasPrefix(e.Class, "object.container.playlistContainer")
+	}
+	return e.Playable()
+}
+
+// Playable: Sonos can play it.
+func (e entry) Playable() bool {
+	if e.Fav != nil {
+		return e.Fav.URI != ""
+	}
+	return e.Res != nil && e.Res.URL != "" && e.Res.Hz <= maxHz
+}
+
+// Detail is a row's line under its title: the artist, or a container's size, or for a track also its format and
+// length.
+func (e entry) Detail() string {
+	if e.Container {
+		switch {
+		case e.Artist != "":
+			return e.Artist
+		case e.Count < 0:
+			return ""
+		case strings.HasPrefix(e.Class, "object.container.album"):
+			return plural(e.Count, "track", "tracks")
+		}
+		return plural(e.Count, "item", "items")
+	}
+	if e.Res == nil {
+		return e.Artist
+	}
+	length := ""
+	if s := seconds(e.Res.Duration); s > 0 {
+		length = clock(s)
+	}
+	return join(" · ", e.Artist, length, e.Res.format(""))
+}
+
+// TooHigh: a track above what Sonos plays over UPnP (48 kHz). Its format is why it can't play, so a row shows it in
+// the warning colour.
+func (e entry) TooHigh() bool { return !e.Container && e.Res != nil && e.Res.Hz > maxHz }
+
+// around is a too-high track's detail line in two parts, the format apart, last: "Artist · 5:40 · ", the format.
+type around struct{ Before, Format string }
+
+func (e entry) Around() around {
+	a := around{Format: e.Res.format("")}
+	length := ""
+	if s := seconds(e.Res.Duration); s > 0 {
+		length = clock(s)
+	}
+	if before := join(" · ", e.Artist, length); before != "" {
+		a.Before = before + " · "
+	}
+	return a
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return num(n) + " " + many
+}
+
+// coverSize is a cover's size class by its DLNA profile, as a server labels each size it offers: JPEG_TN, the
+// thumbnail, up to JPEG_LRG; 0 without a label.
+func coverSize(profile string) int {
+	switch profile[strings.LastIndexByte(profile, '_')+1:] {
+	case "TN":
+		return 1
+	case "SM":
+		return 2
+	case "MED":
+		return 3
+	case "LRG":
+		return 4
+	}
+	return 0
+}
+
+// tileRank orders the sizes for a tile, best first: the small one (up to 640 px), then medium, large, the
+// thumbnail (160 px, blurred at twice its size), and last one without a label.
+var tileRank = [5]int{0: 1, 1: 2, 2: 5, 3: 4, 4: 3}
+
+// parseDIDL reads the entries of a DIDL-Lite document. check vets every cover and track URL; a refused track URL
+// keeps the track's format and length but makes it unplayable.
+func parseDIDL(doc string, check func(string) string) []entry {
+	if strings.TrimSpace(doc) == "" {
+		return nil
+	}
+	var out []entry
+	var e entry
+	var first, playable *res
+	size, tile := -1, -1
+	var creator string
+	d := xml.NewDecoder(strings.NewReader(doc))
+	for {
+		tok, err := d.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return out // what came before a fault, as far as it went
+		}
+		switch t := tok.(type) {
+		case xml.EndElement:
+			if t.Name.Local == "item" || t.Name.Local == "container" {
+				e.Artist = cmpOr(e.Artist, creator)
+				e.Res = playable
+				if e.Res == nil {
+					e.Res = first
+				}
+				addr := "" // a track's file, a Sonos playlist's own (its id: S://host/share/…/name.m3u)
+				if e.Res != nil {
+					addr = e.Res.URL
+				} else if strings.Contains(e.ID, "://") {
+					addr = e.ID
+				}
+				if s := fileTitle(e.Title, addr); s != e.Title {
+					e.File, e.Title = e.Title, s
+				}
+				out = append(out, e)
+			}
+		case xml.StartElement:
+			switch name := t.Name.Local; name {
+			case "item", "container":
+				e = entry{ID: attr(t, "id"), Parent: attr(t, "parentID"), Container: name == "container", Count: -1}
+				if n, err := strconv.Atoi(attr(t, "childCount")); err == nil {
+					e.Count = n
+				}
+				first, playable, size, tile, creator = nil, nil, -1, -1, ""
+			case "title":
+				e.Title = text(d)
+			case "class":
+				e.Class = text(d)
+			case "artist": // album artist and composer come with a role; the plain one is the performer
+				if hasRole := attr(t, "role") != ""; !hasRole && e.Artist == "" {
+					e.Artist = text(d)
+				}
+			case "creator":
+				creator = text(d)
+			case "album":
+				e.Album = text(d)
+			case "originalTrackNumber":
+				if n, err := strconv.Atoi(strings.TrimSpace(text(d))); err == nil && n >= 1 && n <= 999 {
+					e.Track = n
+				}
+			case "originalDiscNumber":
+				if n, err := strconv.Atoi(strings.TrimSpace(text(d))); err == nil && n >= 1 && n <= 99 {
+					e.Disc = n
+				}
+			case "albumArtURI":
+				k := coverSize(attr(t, "profileID"))
+				u := check(strings.TrimSpace(text(d)))
+				if u == "" {
+					continue
+				}
+				if k > size {
+					e.Art, size = u, k
+				}
+				if r := tileRank[k]; r > tile {
+					e.Thumb, tile = u, r
+				}
+			case "res":
+				if playable != nil {
+					continue
+				}
+				hz, _ := strconv.Atoi(attr(t, "sampleFrequency"))
+				bits, _ := strconv.Atoi(attr(t, "bitsPerSample"))
+				r := &res{URL: check(strings.TrimSpace(text(d))), ProtocolInfo: attr(t, "protocolInfo"),
+					Duration: attr(t, "duration"), Hz: hz, Bits: bits}
+				if first == nil {
+					first = r
+				}
+				if r.URL != "" && hz <= maxHz { // one whose link was refused leaves room for the next
+					playable = r
+				}
+			}
+		}
+	}
+	return out
+}
+
+// fileTitle: a title that is no more than its file's name, the last part of its address (addr) with or without the
+// extension, as a server gives a file without a title tag, as a name: without the extension, spaces for its
+// underscores. Any other title is as it is. Only an audio file's or a playlist's extension goes (mediaExts), so
+// "Episode_5.1" keeps its ".1"; an address without a path, as a host's name alone, has no file.
+func fileTitle(title, addr string) string {
+	u, err := url.Parse(addr)
+	if title == "" || err != nil || u.Host == "" || u.Path == "" || strings.HasSuffix(u.Path, "/") {
+		return title
+	}
+	file := path.Base(u.Path)
+	ext := path.Ext(file)
+	if !mediaExts[strings.ToLower(ext)] {
+		ext = ""
+	}
+	stem := strings.TrimSuffix(file, ext)
+	if title != file && title != stem {
+		return title
+	}
+	return cmpOr(strings.Join(strings.Fields(strings.ReplaceAll(stem, "_", " ")), " "), title)
+}
+
+// mediaExts are the audio files' and playlists' extensions fileTitle takes off.
+var mediaExts = map[string]bool{
+	".aac": true, ".aif": true, ".aifc": true, ".aiff": true, ".alac": true, ".ape": true, ".dff": true, ".dsf": true,
+	".flac": true, ".m4a": true, ".m4b": true, ".mp2": true, ".mp3": true, ".mp4": true, ".mpc": true, ".oga": true,
+	".ogg": true, ".opus": true, ".wav": true, ".wma": true, ".wv": true,
+	".asx": true, ".m3u": true, ".m3u8": true, ".pls": true, ".wpl": true, ".xspf": true,
+}
+
+// text is the text of the element just entered, or "" for one with elements inside.
+func text(d *xml.Decoder) string {
+	s, _ := elementText(d)
+	return s
+}
+
+// onHost is a check for parseDIDL that keeps http URLs on ip alone, at any port: a server's own files and covers
+// (MinimServer describes itself on one port and serves its files on another).
+func onHost(ip string) func(string) string {
+	return func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "http" || u.Hostname() != ip {
+			return ""
+		}
+		return u.String()
+	}
+}
+
+// onLibrary is the music library's check: its tracks are SMB links (x-file-cifs), which only the speaker opens; its
+// covers are links on the player at control, often relative.
+func onLibrary(control string) func(string) string {
+	base, err := url.Parse(control)
+	if err != nil {
+		return func(string) string { return "" }
+	}
+	return func(raw string) string {
+		if strings.HasPrefix(raw, "x-file-cifs://") {
+			return raw
+		}
+		return onDevice(base, raw)
+	}
+}
+
+// parseFavorites reads the Sonos favourites (FV:2) from the player at control: each by its title, with its service
+// ("90s90s Radio") where the artist goes. The cover is the favourite's, on the player or on a device known has
+// (a server's track, a library track saved on another player); else the player's copy for the favourite's link.
+func parseFavorites(doc, control string, known func(host string) bool) []entry {
+	base, err := url.Parse(control)
+	if err != nil || strings.TrimSpace(doc) == "" {
+		return nil
+	}
+	var out []entry
+	var e entry
+	var typ, uri, meta string
+	d := xml.NewDecoder(strings.NewReader(doc))
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return out
+		}
+		switch t := tok.(type) {
+		case xml.EndElement:
+			if t.Name.Local == "item" {
+				if typ == "shortcut" {
+					uri = ""
+				}
+				if e.Art == "" && uri != "" {
+					e.Art = coverCopy(base.Host, uri)
+				}
+				e.Thumb = e.Art
+				e.Fav = &favorite{URI: uri, Meta: meta}
+				out = append(out, e)
+			}
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "item":
+				e = entry{ID: attr(t, "id"), Parent: attr(t, "parentID"), Class: "object.item.sonos-favorite", Count: -1}
+				typ, uri, meta = "", "", ""
+			case "title":
+				e.Title = text(d)
+			case "type":
+				typ = text(d)
+			case "description":
+				e.Artist = text(d)
+			case "res":
+				uri = strings.TrimSpace(text(d))
+			case "resMD": // DIDL-Lite of its own, as text: the speaker takes it back as it is
+				meta = text(d)
+			case "albumArtURI":
+				if e.Art != "" {
+					continue
+				}
+				raw := strings.TrimSpace(text(d))
+				if u := onDevice(base, raw); u != "" {
+					e.Art = u
+				} else if u, err := url.Parse(raw); err == nil && u.Scheme == "http" && known(u.Host) {
+					e.Art = u.String()
+				}
+			}
+		}
+	}
+}
+
+// coverCopy is the player at host's own copy of the cover for uri: the player fetches it, so Deck stays on the LAN.
+func coverCopy(host, uri string) string {
+	return "http://" + host + "/getaa?s=1&u=" + url.QueryEscape(uri)
+}

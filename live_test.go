@@ -1,0 +1,376 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// fakeRoom answers what a poll asks a speaker: the play state, the position, the volume, mute and play mode.
+type fakeRoom struct {
+	mu      sync.Mutex
+	state   string
+	elapsed string
+	volume  string
+	asked   int
+	// hold, when set, keeps the next position read under way, its place already taken, till it's closed; held says
+	// when that read came.
+	hold, held chan struct{}
+}
+
+func (f *fakeRoom) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
+	io.ReadAll(r.Body)
+	action := strings.TrimSuffix(strings.SplitN(r.Header.Get("SOAPACTION"), "#", 2)[1], `"`)
+	service := strings.TrimPrefix(strings.SplitN(r.Header.Get("SOAPACTION"), "#", 2)[0], `"`)
+	f.mu.Lock()
+	f.asked++
+	out := map[string]string{
+		"GetTransportInfo":     "<CurrentTransportState>" + f.state + "</CurrentTransportState>",
+		"GetPositionInfo":      "<Track>1</Track><TrackMetaData></TrackMetaData><TrackDuration>0:05:00</TrackDuration><RelTime>" + f.elapsed + "</RelTime><TrackURI>http://192.168.8.2:9790/a.flac</TrackURI>",
+		"GetVolume":            "<CurrentVolume>" + f.volume + "</CurrentVolume>",
+		"GetMute":              "<CurrentMute>0</CurrentMute>",
+		"GetTransportSettings": "<PlayMode>NORMAL</PlayMode>",
+	}[action]
+	var hold, held chan struct{}
+	if action == "GetPositionInfo" && f.hold != nil {
+		hold, held, f.hold = f.hold, f.held, nil
+	}
+	f.mu.Unlock()
+	if hold != nil {
+		held <- struct{}{}
+		<-hold
+	}
+	rw.Write([]byte(envelope + "<u:" + action + `Response xmlns:u="` + service + `">` + out + "</u:" + action +
+		"Response></s:Body></s:Envelope>"))
+}
+
+// TestLive follows a room: the page gets its state at once, a change (here the volume) when the room is next asked,
+// nothing while only the position moves on by playing, and the room isn't asked once no page follows it.
+func TestLive(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	f := &fakeRoom{state: "PLAYING", elapsed: "0:01:00", volume: "20"}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	host := srv.Listener.Addr().String()
+	h := newHousehold()
+	close(h.ready)
+	k := room{ID: "RINCON_K", Name: "Kitchen", Host: host, Own: host, Players: []string{host}}
+	h.topo, h.topoAt = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}}, time.Now()
+	l := newLive(h, 100*time.Millisecond)
+
+	ch, done := l.follow(k.ID)
+	next := func() liveState {
+		t.Helper()
+		select {
+		case b := <-ch:
+			var s liveState
+			if err := json.Unmarshal(b, &s); err != nil {
+				t.Fatal(err)
+			}
+			return s
+		case <-time.After(2 * time.Second):
+			t.Fatal("no state came")
+		}
+		return liveState{}
+	}
+	if s := next(); s.Room != "Kitchen" || !s.Playing || s.Elapsed != 60 || s.Length != 300 || s.Volume != 20 {
+		t.Fatalf("first state %+v", s)
+	}
+	select { // the position moves on, 0.1 s a poll, as playing does: nothing to say
+	case b := <-ch:
+		t.Fatalf("a state while nothing changed: %s", b)
+	case <-time.After(350 * time.Millisecond):
+	}
+	f.mu.Lock()
+	f.volume = "35"
+	f.mu.Unlock()
+	if s := next(); s.Volume != 35 {
+		t.Errorf("after the volume changed: %+v", s)
+	}
+	f.mu.Lock()
+	f.elapsed = "0:04:00" // a seek elsewhere
+	f.mu.Unlock()
+	if s := next(); s.Elapsed != 240 {
+		t.Errorf("after a seek: %+v", s)
+	}
+
+	done()
+	time.Sleep(250 * time.Millisecond) // the watcher sees no page left at its next poll, and stops
+	f.mu.Lock()
+	n := f.asked
+	f.mu.Unlock()
+	time.Sleep(300 * time.Millisecond)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.asked != n {
+		t.Errorf("the room was asked %d more times with no page following it", f.asked-n)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.watchers) != 0 {
+		t.Errorf("%d watchers left", len(l.watchers))
+	}
+}
+
+// TestKickSends: after a change made from Deck (kick), the room's state goes out though only its place moved within
+// the drift, as after a 2s seek while paused, the old place having gone out with a Mute say; a read under way when
+// the kick came, with the old place, doesn't stand for it. Without a kick, such a move says nothing.
+func TestKickSends(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	f := &fakeRoom{state: "PAUSED_PLAYBACK", elapsed: "0:00:20", volume: "20"}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	host := srv.Listener.Addr().String()
+	h := newHousehold()
+	close(h.ready)
+	k := room{ID: "RINCON_K", Name: "Kitchen", Host: host, Own: host, Players: []string{host}}
+	h.topo, h.topoAt = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}}, time.Now()
+	l := newLive(h, 100*time.Millisecond)
+	ch, done := l.follow(k.ID)
+	defer done()
+	next := func() liveState {
+		t.Helper()
+		select {
+		case b := <-ch:
+			var s liveState
+			if err := json.Unmarshal(b, &s); err != nil {
+				t.Fatal(err)
+			}
+			return s
+		case <-time.After(2 * time.Second):
+			t.Fatal("no state came")
+		}
+		return liveState{}
+	}
+	quiet := func(why string) {
+		t.Helper()
+		select {
+		case b := <-ch:
+			t.Fatalf("%s: a state came: %s", why, b)
+		case <-time.After(350 * time.Millisecond):
+		}
+	}
+	if s := next(); s.Elapsed != 20 {
+		t.Fatalf("first state %+v", s)
+	}
+	f.mu.Lock()
+	f.hold, f.held = make(chan struct{}), make(chan struct{})
+	hold, held := f.hold, f.held
+	f.mu.Unlock()
+	<-held // a read under way, with 20
+	f.mu.Lock()
+	f.elapsed = "0:00:22" // the seek, from Deck
+	f.mu.Unlock()
+	l.kick(k.ID)
+	close(hold) // the read under way ends with its 20: nothing to say
+	if s := next(); s.Elapsed != 22 {
+		t.Errorf("the kick's read: %+v, want 22", s)
+	}
+	f.mu.Lock()
+	f.elapsed = "0:00:24" // moved 2s elsewhere, no kick: within the drift
+	f.mu.Unlock()
+	quiet("a 2s move without a kick")
+}
+
+// TestPinnedRoom: a page read again in place (X-Deck-Room) and its stream (?room=) keep to the page's own room,
+// whatever another tab chose for the device since; a stream for a room that's gone ends at once.
+func TestPinnedRoom(t *testing.T) {
+	a := room{ID: "RINCON_A", Name: "Kitchen"}
+	b := room{ID: "RINCON_B", Name: "Living Room"}
+	h := newHousehold()
+	close(h.ready)
+	h.topo = topology{Groups: []room{a, b}, Rooms: []room{a, b}, GroupOf: map[string]string{a.ID: a.ID, b.ID: b.ID}}
+	h.topoAt = time.Now()
+	w := newWeb(h, testStore(t), pollDefault)
+	r := httptest.NewRequest(http.MethodGet, "/queue", nil)
+	r.AddCookie(&http.Cookie{Name: "room", Value: b.ID})
+	r.Header.Set("X-Deck-Room", a.ID)
+	if _, id, ok := chosenGroup(r, h.snapshot(r.Context())); !ok || id != a.ID {
+		t.Fatalf("read again in place: %q, want %q", id, a.ID)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // a stream that fell back to the cookie would end at once too, with 200: told apart by the code
+	r = httptest.NewRequestWithContext(ctx, http.MethodGet, "/events?room=RINCON_GONE", nil)
+	r.AddCookie(&http.Cookie{Name: "room", Value: b.ID})
+	rec := httptest.NewRecorder()
+	w.events(rec, r)
+	if rec.Code != http.StatusNoContent {
+		t.Errorf("a stream for a room that's gone: %d, want 204", rec.Code)
+	}
+}
+
+// TestRoomGone: a room that leaves the household while a page follows it is said gone, once, so the page comes anew
+// with the rooms there are, rather than keeping the room's last state.
+func TestRoomGone(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	f := &fakeRoom{state: "PLAYING", elapsed: "0:01:00", volume: "20"}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	host := srv.Listener.Addr().String()
+	h := newHousehold()
+	close(h.ready)
+	k := room{ID: "RINCON_K", Name: "Kitchen", Host: host, Own: host, Players: []string{host}}
+	b := room{ID: "RINCON_B", Name: "Living Room", Host: host, Own: host, Players: []string{host}}
+	h.topo, h.topoAt = topology{Groups: []room{k, b}, Rooms: []room{k, b},
+		GroupOf: map[string]string{k.ID: k.ID, b.ID: b.ID}}, time.Now()
+	l := newLive(h, 100*time.Millisecond)
+	ch, done := l.follow(k.ID)
+	defer done()
+	next := func() (liveState, bool) {
+		select {
+		case m := <-ch:
+			var s liveState
+			if err := json.Unmarshal(m, &s); err != nil {
+				t.Fatal(err)
+			}
+			return s, true
+		case <-time.After(500 * time.Millisecond):
+			return liveState{}, false
+		}
+	}
+	if s, ok := next(); !ok || s.Gone || s.Room != "Kitchen" {
+		t.Fatalf("first state %+v", s)
+	}
+	h.mu.Lock()
+	h.topo = topology{Groups: []room{b}, Rooms: []room{b}, GroupOf: map[string]string{b.ID: b.ID}}
+	h.mu.Unlock()
+	if s, ok := next(); !ok || !s.Gone || s.Groups != h.topo.groupsKey() {
+		t.Fatalf("after the room left: %+v", s)
+	}
+	if s, ok := next(); ok {
+		t.Errorf("said again: %+v", s)
+	}
+}
+
+// TestStreamAfterStart: a page asking for its room's stream right after Deck starts (an update) waits for the rooms
+// to be found, however long the first search takes (here longer than a page waits for it), rather than being told
+// its room is gone, which would bring it anew.
+func TestStreamAfterStart(t *testing.T) {
+	t.Parallel()
+	a := room{ID: "RINCON_A", Name: "Kitchen"}
+	h := newHousehold() // not searched yet: no rooms
+	w := newWeb(h, testStore(t), pollDefault)
+	go func() {
+		time.Sleep(firstWait + 300*time.Millisecond)
+		h.mu.Lock()
+		h.topo = topology{Groups: []room{a}, Rooms: []room{a}, GroupOf: map[string]string{a.ID: a.ID}}
+		h.topoAt = time.Now()
+		h.mu.Unlock()
+		close(h.ready)
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), firstWait+800*time.Millisecond)
+	defer cancel()
+	rec := httptest.NewRecorder()
+	w.events(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, "/events?room="+a.ID, nil))
+	if ct := rec.Header().Get("Content-Type"); rec.Code != http.StatusOK || ct != "text/event-stream" {
+		t.Errorf("a stream asked for before the first search: %d %q, want 200, a stream", rec.Code, ct)
+	}
+}
+
+// tvRoom is a soundbar playing its TV input, the TV sending code: what Now Playing reads of it.
+type tvRoom struct {
+	code   string
+	zoneAt atomic.Int32 // GetZoneInfo asked
+}
+
+func (f *tvRoom) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
+	io.ReadAll(r.Body)
+	service, action, _ := strings.Cut(strings.Trim(r.Header.Get("SOAPACTION"), `"`), "#")
+	out := map[string]string{
+		"GetTransportInfo":           "<CurrentTransportState>PLAYING</CurrentTransportState>",
+		"GetPositionInfo":            "<Track>0</Track><TrackMetaData></TrackMetaData><TrackDuration>0:00:00</TrackDuration><RelTime>0:00:00</RelTime><TrackURI>x-sonos-htastream:RINCON_L:spdif</TrackURI>",
+		"GetVolume":                  "<CurrentVolume>20</CurrentVolume>",
+		"GetMute":                    "<CurrentMute>0</CurrentMute>",
+		"GetTransportSettings":       "<PlayMode>NORMAL</PlayMode>",
+		"GetZoneInfo":                "<SerialNumber>x</SerialNumber><HTAudioIn>" + f.code + "</HTAudioIn>",
+		"GetCurrentTransportActions": "<Actions>Set, Play</Actions>",
+	}[action]
+	if action == "GetZoneInfo" {
+		f.zoneAt.Add(1)
+	}
+	rw.Write([]byte(envelope + "<u:" + action + `Response xmlns:u="` + service + `">` + out + "</u:" + action +
+		"Response></s:Body></s:Envelope>"))
+}
+
+// TestTVNow: a soundbar on its TV input shows TV, its input (HDMI) and the format the TV sends; asked only for the
+// full state, as Now Playing's.
+func TestTVNow(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	f := &tvRoom{code: "63"}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	host := srv.Listener.Addr().String()
+	g := room{ID: "RINCON_L", Name: "Living Room", Host: host, Own: host}
+	if n := readNow(t.Context(), g, nil, "Beam Ultra", true); n.Title != "TV" || n.Source != "HDMI" ||
+		n.Format != "Dolby Atmos (MAT)" || n.Lossless || n.Can != (can{}) {
+		t.Errorf("TV: %q, %q, %q, lossless %v, can %+v", n.Title, n.Source, n.Format, n.Lossless, n.Can)
+	}
+	asked := f.zoneAt.Load()
+	if n := readNow(t.Context(), g, nil, "Beam Ultra", false); n.Format != "" || f.zoneAt.Load() != asked || n.Can != canAll {
+		t.Errorf("not the full state: format %q, zone info asked %d more, can %+v", n.Format, f.zoneAt.Load()-asked, n.Can)
+	}
+}
+
+// TestCan: what the buttons may do follows what the speaker takes now: a queue's track every one, the first track
+// Previous by its start; a list not given or empty, every one, as before.
+func TestCan(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	acts := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		service, action, _ := strings.Cut(strings.Trim(r.Header.Get("SOAPACTION"), `"`), "#")
+		out := map[string]string{
+			"GetTransportInfo":           "<CurrentTransportState>PLAYING</CurrentTransportState>",
+			"GetPositionInfo":            "<Track>1</Track><TrackMetaData></TrackMetaData><TrackDuration>0:05:00</TrackDuration><RelTime>0:00:02</RelTime><TrackURI>http://192.168.8.2:9790/a.flac</TrackURI>",
+			"GetTransportSettings":       "<PlayMode>NORMAL</PlayMode>",
+			"GetCurrentTransportActions": "<Actions>" + acts + "</Actions>",
+		}[action]
+		rw.Write([]byte(envelope + "<u:" + action + `Response xmlns:u="` + service + `">` + out + "</u:" + action +
+			"Response></s:Body></s:Envelope>"))
+	}))
+	defer srv.Close()
+	g := room{ID: "RINCON_K", Name: "Kitchen", Host: srv.Listener.Addr().String(), Own: srv.Listener.Addr().String()}
+	for _, c := range []struct {
+		acts string
+		want can
+	}{
+		{"Set, Stop, Pause, Play, X_DLNA_SeekTime, Next, X_DLNA_SeekTrackNr", can{true, true, true, true, true}},
+		{"Set, Stop, Pause, Play", can{true, false, false, false, true}},
+		{"Set, Stop, Play, X_DLNA_SeekTime", can{true, true, false, true, true}}, // a stream that stops, not pauses
+		{"Set, Play", can{false, false, false, false, true}},
+		{"", canAll},
+		{", ,", canAll}, // commas alone: none, as an empty list
+	} {
+		acts = c.acts
+		stops := c.acts == "Set, Stop, Play, X_DLNA_SeekTime"
+		if n := readNow(t.Context(), g, nil, "Era 300", true); n.Can != c.want || n.StopOnly != stops {
+			t.Errorf("%q: %+v, stop-only %v; want %+v, %v", c.acts, n.Can, n.StopOnly, c.want, stops)
+		}
+	}
+}
+
+// TestToggleLabel: Play/Pause says what it does: Play, Pause, or Stop for what takes Stop but not Pause.
+func TestToggleLabel(t *testing.T) {
+	tpl := newWeb(newHousehold(), testStore(t), pollDefault).tpl
+	for _, c := range []struct {
+		n    nowPlaying
+		want string
+	}{
+		{nowPlaying{Can: canAll}, `aria-label="Play"`},
+		{nowPlaying{Playing: true, Can: canAll}, `aria-label="Pause"`},
+		{nowPlaying{Playing: true, StopOnly: true, Can: canAll}, `stop-only" name="do" value="toggle" title="Stop · Space" aria-label="Stop"`},
+	} {
+		var b strings.Builder
+		if err := tpl.ExecuteTemplate(&b, "toggle", c.n); err != nil || !strings.Contains(b.String(), c.want) {
+			t.Errorf("%+v: %s %v, want %s", c.n, b.String(), err, c.want)
+		}
+	}
+}

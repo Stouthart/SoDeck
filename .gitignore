@@ -1,0 +1,3 @@
+build.nosync/
+*.nosync
+.DS_Store

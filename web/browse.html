@@ -1,0 +1,50 @@
+{{/* A level of a source: containers open, tracks play with the rest of the level queued around them, favourites
+   play. Each entry's cover has its place as its id, e<n>, which a play comes back to: the cover, not the button,
+   which the browser would focus, ring and all. */}}
+{{define "browse"}}{{template "top" .}}
+{{template "bar" .}}
+{{if .Tiles}}<main class="tiles"{{with .Favs}} data-favs="{{.}}"{{end}}{{if .Scanning}} data-wait{{end}}>
+{{template "notes" .}}{{range .Items}}{{template "entry" .}}
+{{else}}{{if not .Err}}<p class="empty">{{if .Searching}}Searching…{{else}}Nothing here.{{end}}</p>{{end}}
+{{end}}</main>
+{{else}}<main class="rows"{{with .Favs}} data-favs="{{.}}"{{end}}{{if .Scanning}} data-wait{{end}}>
+{{template "notes" .}}{{if .Entries}}<div class="list">
+{{range .Items}}{{template "entry" .}}
+{{end}}</div>
+{{else if not .Err}}<p class="empty">{{if .Searching}}Searching…{{else}}Nothing here.{{end}}</p>
+{{end}}</main>
+{{end}}{{template "pager" .}}{{if .Fav}}<form id="fav" method="post" action="/play/favorite" hidden><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}"></form>
+<form id="unfav" method="post" action="/favorite/remove" hidden><input type="hidden" name="back" value="{{.Here}}"></form>
+{{else if .HasTracks}}<form id="play" method="post" action="/play" hidden><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="src" value="{{.Slug}}"><input type="hidden" name="id" value="{{.Level}}"><input type="hidden" name="title" value="{{.Title}}"><input type="hidden" name="back" value="{{.Here}}"></form>
+{{end}}{{template "bottom" .}}{{end}}
+
+{{/* One entry as a row or a tile: a link for a container, a button for what plays, greyed for what can't. A
+   favourite's row ends in its ✕, which removes it at once; a tile has no room for one. An album, a
+   playlist or a track that plays has a ⋮ before its › or number: the Sonos app's queue choices (act-panel). */}}
+{{define "entry"}}{{$row := .Row}}{{with .E}}{{if $.Acts}}<div class="{{$.Class}} split">{{if .Container}}<a class="pick" href="{{$.Link}}">{{template "entry-body" $}}</a>{{else}}<button class="pick" form="play" name="t" value="{{$.N}} {{.ID}}">{{template "entry-body" $}}</button>{{end}}<a class="more" href="{{$.Act}}" data-id="{{.ID}}" data-n="{{$.N}}" data-title="{{.Title}}" data-track="{{if .Container}}0{{else}}1{{end}}" title="More" aria-label="More for {{.Title}}" aria-haspopup="dialog">{{icon "more"}}</a>{{if and $row .Container}}<a class="chev" href="{{$.Link}}" tabindex="-1" aria-hidden="true">{{icon "chevron"}}</a>{{end}}</div>{{else if .Container}}<a class="{{$.Class}}" href="{{$.Link}}">{{template "entry-body" $}}{{if $row}}<span class="chev">{{icon "chevron"}}</span>{{end}}</a>{{else if and .Fav $row}}<div class="row split{{if not $.Playable}} off{{end}}">{{if $.Playable}}<button class="pick" form="fav" name="id" value="{{.ID}}">{{template "entry-body" $}}</button>{{else}}<div class="pick">{{template "entry-body" $}}</div>{{end}}<button class="x" form="unfav" name="id" value="{{.ID}}" title="Remove from Favorites" aria-label="Remove {{.Title}} from Favorites">{{icon "close"}}</button></div>{{else if not $.Playable}}<div class="{{$.Class}} off">{{template "entry-body" $}}</div>{{else if .Fav}}<button class="{{$.Class}}" form="fav" name="id" value="{{.ID}}">{{template "entry-body" $}}</button>{{else}}<button class="{{$.Class}}" form="play" name="t" value="{{$.N}} {{.ID}}">{{template "entry-body" $}}</button>{{end}}{{end}}{{end}}
+
+{{/* A track too high for the speakers (above 48 kHz) greys out as what can't play does, but for its format, which
+   says why, in the warning colour. */}}
+{{define "entry-body"}}{{template "entry-art" .}}<span class="txt"><span class="t">{{with .No}}<span class="no">{{.}}</span>{{end}}{{.E.Title}}</span>{{if .TooHigh}}<span class="meta">{{with .Before}}<span class="dim">{{.}}</span>{{end}}<span class="why">{{.Format}}</span></span>{{else}}{{with .Detail}}<span class="meta">{{.}}</span>{{end}}{{end}}</span>{{end}}
+
+{{/* A cover lies on its glyph, which shows while it loads, and where the device has none. */}}
+{{define "entry-art"}}<span class="art" id="e{{.N}}">{{.Glyph}}{{with .Art}}<img src="{{.}}" alt=""{{if not $.Eager}} loading="lazy"{{end}} decoding="async">{{end}}</span>{{end}}
+
+{{define "pager"}}{{if or .Newer .Older}}<nav class="pager" aria-label="Pages">
+{{with .Newer}}<a class="icon" href="{{.}}" title="Previous page" aria-label="Previous page">{{icon "prev"}}</a>{{else}}<span class="icon off"></span>{{end}}
+<span class="meta">{{num .From}}–{{num .To}} of {{num .Total}}</span>
+{{with .Older}}<a class="icon" href="{{.}}" title="Next page" aria-label="Next page">{{icon "chevron"}}</a>{{else}}<span class="icon off"></span>{{end}}
+</nav>
+{{end}}{{end}}
+
+{{/* The room's queue: a tap plays a track; the one playing has its name in the accent; its ✕ removes it at once
+   (by its place, with the queue's change counter, rev, so a changed queue is refused, not cut). */}}
+{{define "queue"}}{{template "top" .}}
+{{template "bar" .}}
+<main class="rows">
+{{template "notes" .}}{{if .Entries}}<form class="list" method="post" action="/queue/jump"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="rev" value="{{.Rev}}">
+{{range .Items}}<div class="row split{{if .On}} on{{end}}"><button class="pick" name="n" value="{{.Pos}}"{{if .On}} aria-current="true"{{end}}>{{template "entry-art" .}}<span class="txt"><span class="t">{{.E.Title}}</span>{{with .Detail}}<span class="meta">{{.}}</span>{{end}}</span></button>{{if $.Rev}}<button class="x" name="n" value="{{.Pos}}" formaction="/queue/remove" title="Remove from the queue" aria-label="Remove {{.E.Title}} from the queue">{{icon "close"}}</button>{{end}}</div>
+{{end}}</form>
+{{else if not .Err}}<p class="empty">{{if .HasRoom}}The queue is empty.{{else}}No Sonos rooms found.{{end}}</p>
+{{end}}</main>
+{{template "pager" .}}{{template "bottom" .}}{{end}}

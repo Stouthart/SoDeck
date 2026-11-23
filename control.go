@@ -1,0 +1,723 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// What Deck tells the speakers: the transport, the volume and the queue, always on a group's coordinator.
+
+const (
+	batchSize = 16  // the most AddMultipleURIsToQueue takes per call
+	maxQueue  = 500 // tracks per play: an album at once, and a long list in a window from the tapped track
+	restartS  = 5   // past this, Previous goes back to the track's start, as in most players
+	volStep   = 2   // per press of − or +, unless the device chose another (Settings › Volume step), as the apps' buttons
+	noTrack   = 711 // the speakers' answer to a step past either end of the queue
+)
+
+const (
+	startTries = 20                     // a track just started is waited for (untilPlaying) this many times,
+	startEvery = 150 * time.Millisecond // this far apart: 3 s at most
+)
+
+// pick is a random start in a list of n, for Play all and Replace queue while shuffle is on; a test's is fixed.
+var pick = rand.IntN
+
+// shuffleAside turns shuffle off while the queue changes, as the speaker counts queue positions in its shuffled
+// order, so a track's number in the order added would play another; shuffled: it was on. back puts it as it was,
+// once a track just started (started) plays: shuffle on while it's still starting may have the speaker start another
+// of the queue's, as the Sonos app doesn't.
+func shuffleAside(ctx context.Context, g room) (shuffled bool, back func(started bool), err error) {
+	m, err := readMode(ctx, g)
+	if err != nil || !m.Shuffle {
+		return false, func(bool) {}, nil // a mode that can't be read is left as it is
+	}
+	if err := setMode(ctx, g, mode{Repeat: m.Repeat}); err != nil {
+		return true, func(bool) {}, err
+	}
+	return true, func(started bool) {
+		c := context.WithoutCancel(ctx)
+		if started {
+			untilPlaying(c, g)
+		}
+		setMode(c, g, m)
+	}, nil
+}
+
+// untilPlaying waits for g to play, startTries times at most.
+func untilPlaying(ctx context.Context, g room) {
+	for range startTries {
+		if s, err := transportState(ctx, g); err != nil || s == "PLAYING" {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(startEvery):
+		}
+	}
+}
+
+func avt(ctx context.Context, host, action, args string, names ...string) ([]string, error) {
+	return soap(ctx, "http://"+host+"/MediaRenderer/AVTransport/Control", "AVTransport", action,
+		"<InstanceID>0</InstanceID>"+args, names...)
+}
+
+// avtSlow is avt for a call the speaker answers only once its work is done (lanSlow).
+func avtSlow(ctx context.Context, host, action, args string, names ...string) ([]string, error) {
+	return soapWith(ctx, lanSlow, "http://"+host+"/MediaRenderer/AVTransport/Control", "AVTransport", action,
+		"<InstanceID>0</InstanceID>"+args, names...)
+}
+
+func transportState(ctx context.Context, g room) (string, error) {
+	out, err := avt(ctx, g.Host, "GetTransportInfo", "", "CurrentTransportState")
+	if err != nil {
+		return "", err
+	}
+	return out[0], nil
+}
+
+// toggle pauses what plays, else plays: the state is read right before, never trusted from an earlier page.
+func toggle(ctx context.Context, g room) error {
+	s, err := transportState(ctx, g)
+	if err != nil {
+		return err
+	}
+	if s == "PLAYING" || s == "TRANSITIONING" {
+		stop := "Pause" // a stream that can't pause, stops
+		if acts, err := transportActions(ctx, g); err == nil && stopOnly(acts) {
+			stop = "Stop"
+		}
+		_, err = avt(ctx, g.Host, stop, "")
+	} else {
+		_, err = avt(ctx, g.Host, "Play", "<Speed>1</Speed>")
+	}
+	return err
+}
+
+// next goes to the next track; on the last one, with repeat off, there's none, and nothing happens.
+func next(ctx context.Context, g room) error {
+	if _, err := avt(ctx, g.Host, "Next", ""); upnpCode(err) != noTrack {
+		return err
+	}
+	return nil
+}
+
+// previous goes back to the track's start once it has played more than restartS, else to the track before; on the
+// first track, its start too. Only where the track has a length to seek in: a stream or the TV gets Previous as is.
+func previous(ctx context.Context, g room) error {
+	pos, err := avt(ctx, g.Host, "GetPositionInfo", "", "TrackDuration", "RelTime")
+	if err != nil {
+		return err
+	}
+	seeks := seconds(pos[0]) > 0
+	if seeks && seconds(pos[1]) > restartS {
+		return seek(ctx, g, 0)
+	}
+	_, err = avt(ctx, g.Host, "Previous", "")
+	if seeks && upnpCode(err) == noTrack {
+		return seek(ctx, g, 0)
+	}
+	return err
+}
+
+func seek(ctx context.Context, g room, s int) error {
+	_, err := avt(ctx, g.Host, "Seek", "<Unit>REL_TIME</Unit><Target>"+hms(s)+"</Target>")
+	return err
+}
+
+// skip moves the track s seconds on, or back when negative, from where it is: the speaker stops at the start, and past
+// the end goes on to the next track. Taps in quick succession add up, each from where the last left it.
+func skip(ctx context.Context, g room, s int) error {
+	sign := "+"
+	if s < 0 {
+		sign, s = "-", -s
+	}
+	_, err := avt(ctx, g.Host, "Seek", "<Unit>TIME_DELTA</Unit><Target>"+sign+hms(s)+"</Target>")
+	return err
+}
+
+// hms is "H:MM:SS" for the speaker.
+func hms(s int) string {
+	return fmt.Sprintf("%d:%02d:%02d", s/3600, s/60%60, s%60)
+}
+
+// rc calls RenderingControl on one player; grc GroupRenderingControl on a group's coordinator.
+func rc(ctx context.Context, host, action, args string, names ...string) ([]string, error) {
+	return soap(ctx, "http://"+host+"/MediaRenderer/RenderingControl/Control", "RenderingControl", action,
+		"<InstanceID>0</InstanceID><Channel>Master</Channel>"+args, names...)
+}
+
+func grc(ctx context.Context, host, action, args string, names ...string) ([]string, error) {
+	return soap(ctx, "http://"+host+"/MediaRenderer/GroupRenderingControl/Control", "GroupRenderingControl", action,
+		"<InstanceID>0</InstanceID>"+args, names...)
+}
+
+// volume is the group's volume, or the room's own; -1 when unknown.
+func volume(ctx context.Context, g room) int {
+	var out []string
+	var err error
+	if g.Members > 0 {
+		out, err = grc(ctx, g.Host, "GetGroupVolume", "", "CurrentVolume")
+	} else {
+		out, err = rc(ctx, g.Own, "GetVolume", "", "CurrentVolume")
+	}
+	if err != nil {
+		return -1
+	}
+	v, err := strconv.Atoi(out[0])
+	if err != nil {
+		return -1
+	}
+	return v
+}
+
+// setVolume sets the room's volume. A group's is absolute, unlike the Sonos app's: every speaker gets v itself,
+// side by side; one that doesn't answer doesn't keep the others from theirs.
+func setVolume(ctx context.Context, g room, v int) error {
+	d := "<DesiredVolume>" + strconv.Itoa(min(max(v, 0), 100)) + "</DesiredVolume>"
+	if g.Members == 0 {
+		_, err := rc(ctx, g.Own, "SetVolume", d)
+		return err
+	}
+	errs := make([]error, len(g.Players))
+	var wg sync.WaitGroup
+	for i, p := range g.Players {
+		wg.Go(func() { _, errs[i] = rc(ctx, p, "SetVolume", d) })
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// stepVolume moves the volume by d from what it is right now.
+func stepVolume(ctx context.Context, g room, d int) error {
+	v := volume(ctx, g)
+	if v < 0 {
+		return errors.New("no volume from " + g.Name)
+	}
+	return setVolume(ctx, g, v+d)
+}
+
+func muted(ctx context.Context, g room) bool {
+	var out []string
+	var err error
+	if g.Members > 0 {
+		out, err = grc(ctx, g.Host, "GetGroupMute", "", "CurrentMute")
+	} else {
+		out, err = rc(ctx, g.Own, "GetMute", "", "CurrentMute")
+	}
+	return err == nil && out[0] == "1"
+}
+
+// toggleMute mutes or unmutes, from the state read right before.
+func toggleMute(ctx context.Context, g room) error {
+	d := "<DesiredMute>1</DesiredMute>"
+	if muted(ctx, g) {
+		d = "<DesiredMute>0</DesiredMute>"
+	}
+	var err error
+	if g.Members > 0 {
+		_, err = grc(ctx, g.Host, "SetGroupMute", d)
+	} else {
+		_, err = rc(ctx, g.Own, "SetMute", d)
+	}
+	return err
+}
+
+// mode is Sonos's play mode split into its two switches; repeat is "", "all" or "one".
+type mode struct {
+	Shuffle bool
+	Repeat  string
+}
+
+func parseMode(m string) mode {
+	md := mode{Shuffle: strings.HasPrefix(m, "SHUFFLE")}
+	switch m {
+	case "REPEAT_ALL", "SHUFFLE":
+		md.Repeat = "all"
+	case "REPEAT_ONE", "SHUFFLE_REPEAT_ONE":
+		md.Repeat = "one"
+	}
+	return md
+}
+
+func (m mode) upnp() string {
+	switch {
+	case m.Repeat == "all" && m.Shuffle:
+		return "SHUFFLE"
+	case m.Repeat == "all":
+		return "REPEAT_ALL"
+	case m.Repeat == "one" && m.Shuffle:
+		return "SHUFFLE_REPEAT_ONE"
+	case m.Repeat == "one":
+		return "REPEAT_ONE"
+	case m.Shuffle:
+		return "SHUFFLE_NOREPEAT"
+	}
+	return "NORMAL"
+}
+
+func readMode(ctx context.Context, g room) (mode, error) {
+	out, err := avt(ctx, g.Host, "GetTransportSettings", "", "PlayMode")
+	if err != nil {
+		return mode{}, err
+	}
+	return parseMode(out[0]), nil
+}
+
+func setMode(ctx context.Context, g room, m mode) error {
+	_, err := avt(ctx, g.Host, "SetPlayMode", "<NewPlayMode>"+m.upnp()+"</NewPlayMode>")
+	return err
+}
+
+// queueURI is the room's own queue, as the speaker names it.
+func queueURI(g room) string { return "x-rincon-queue:" + g.ID + "#0" }
+
+// queued: the room plays its queue, rather than a station or the TV.
+func queued(ctx context.Context, g room) (bool, error) {
+	out, err := avt(ctx, g.Host, "GetMediaInfo", "", "CurrentURI")
+	if err != nil {
+		return false, err
+	}
+	return out[0] == queueURI(g), nil
+}
+
+// jump plays queue position n (from 1), switching the room to its queue first when it plays something else.
+func jump(ctx context.Context, g room, n int, isQueued bool) error {
+	if !isQueued {
+		if _, err := avt(ctx, g.Host, "SetAVTransportURI", "<CurrentURI>"+esc(queueURI(g))+
+			"</CurrentURI><CurrentURIMetaData></CurrentURIMetaData>"); err != nil {
+			return err
+		}
+	}
+	if _, err := avt(ctx, g.Host, "Seek", "<Unit>TRACK_NR</Unit><Target>"+strconv.Itoa(n)+"</Target>"); err != nil {
+		return err
+	}
+	_, err := avt(ctx, g.Host, "Play", "<Speed>1</Speed>")
+	return err
+}
+
+// fillState is a room's queue changes, by its coordinator: they take turns, so their batches never interleave, and a
+// newer play stops a fill still going at its next batch, as those tracks are about to go anyway.
+type fillState struct {
+	mu   sync.Mutex
+	turn atomic.Int64
+}
+
+var fills sync.Map // coordinator host → *fillState
+
+func fillOf(g room) *fillState {
+	f, _ := fills.LoadOrStore(g.Host, &fillState{})
+	return f.(*fillState)
+}
+
+// takeTurn reserves g's next change of what plays (a play, Play now, Replace queue, a favourite, Clear queue) as it's
+// asked for, before anything is read for it: one asked for after it takes over, and this one then changes nothing,
+// however long its tracks take to come. The function says whether it still holds.
+func takeTurn(g room) func() bool {
+	f := fillOf(g)
+	mine := f.turn.Add(1)
+	return func() bool { return f.turn.Load() == mine }
+}
+
+// always is the turn of a change that takes none (Play next, Add to end of queue): it waits for the others, as they
+// take turns, but none stops it.
+func always() bool { return true }
+
+// playTracks replaces g's queue with tracks and plays the one at index k (-1: see replace) as soon as its batch is
+// in; the rest go in after it, while it plays, in a goroutine of their own (ctx must outlive the request). It returns
+// once the track plays, or with the error that kept it from playing. Only while wanted (takeTurn) holds: a newer play
+// for the room stops this one before it begins, or before its next batch.
+func playTracks(ctx context.Context, g room, tracks []entry, k int, wanted func() bool) error {
+	f := fillOf(g)
+	started := make(chan error, 1)
+	go func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if !wanted() {
+			started <- nil // overtaken before it began: the newer one plays
+			return
+		}
+		err := replace(ctx, g, tracks, k, wanted, func() { started <- nil })
+		select {
+		case started <- err:
+		default: // it played already; a later batch failed
+		}
+	}()
+	return <-started
+}
+
+// replace empties the queue and fills it with tracks, ready once the one at k plays; k -1 (Play all, Replace queue)
+// is the first, or with shuffle on a random one, as the Sonos app starts. Shuffle is off while the queue fills, and
+// back on once all are in (shuffleAside).
+func replace(ctx context.Context, g room, tracks []entry, k int, wanted func() bool, ready func()) error {
+	isQueued, err := queued(ctx, g)
+	if err != nil || !wanted() {
+		return err
+	}
+	shuffled, back, err := shuffleAside(ctx, g)
+	started := false
+	defer func() { back(started) }()
+	if err != nil {
+		return err
+	}
+	if k < 0 {
+		k = 0
+		if shuffled {
+			k = pick(len(tracks))
+		}
+	}
+	if _, err := avt(ctx, g.Host, "RemoveAllTracksFromQueue", ""); err != nil {
+		return err
+	}
+	var batches [][]entry
+	for i := 0; i < len(tracks); i += batchSize {
+		batches = append(batches, tracks[i:min(i+batchSize, len(tracks))])
+	}
+	return fill(batches, k, wanted, func(n int) error {
+		if err := jump(ctx, g, n, isQueued); err != nil {
+			return err
+		}
+		started = true
+		ready()
+		return nil
+	}, func(b []entry, pos int) (int, error) { return enqueue(ctx, g, b, pos, false) })
+}
+
+// fill puts batches into an empty queue. The batch holding the item at index play goes in first and plays at once
+// (ready, with its position); then the next batch, so Next finds the tapped track's successor at once; then the
+// earlier batches before it and the rest after, each at its own place, so the queue ends in the list's order. A track
+// far down a long list doesn't wait for the batches before it. enqueue puts a batch at a position (0 for the end)
+// and gives the position its first item took.
+func fill[T any](batches [][]T, play int, wanted func() bool, ready func(int) error,
+	enqueue func([]T, int) (int, error)) error {
+	offsets := make([]int, len(batches)+1) // where each batch starts in the list
+	for i, b := range batches {
+		offsets[i+1] = offsets[i] + len(b)
+	}
+	k := 0
+	for k < len(batches)-1 && play >= offsets[k+1] {
+		k++
+	}
+	if len(batches) == 0 || !wanted() {
+		return nil
+	}
+	start, err := enqueue(batches[k], 0)
+	if err != nil {
+		return err
+	}
+	if !wanted() {
+		return nil
+	}
+	if err := ready(start + play - offsets[k]); err != nil {
+		return err
+	}
+	order := make([]int, 0, len(batches))
+	if k+1 < len(batches) {
+		order = append(order, k+1)
+	}
+	for j := range k {
+		order = append(order, j)
+	}
+	for j := k + 2; j < len(batches); j++ {
+		order = append(order, j)
+	}
+	inside := make([]bool, len(batches))
+	inside[k] = true
+	for _, j := range order {
+		if !wanted() {
+			return nil
+		}
+		pos := start // after those in so far that come before it in the list
+		for i := range j {
+			if inside[i] {
+				pos += len(batches[i])
+			}
+		}
+		n, err := enqueue(batches[j], pos)
+		if err != nil {
+			return err
+		}
+		if n != pos {
+			return fmt.Errorf("queued at %d, not %d", n, pos)
+		}
+		inside[j] = true
+	}
+	return nil
+}
+
+// enqueue puts batch at queue position pos (0 for the end): the position its first track took.
+func enqueue(ctx context.Context, g room, batch []entry, pos int, next bool) (int, error) {
+	uris := make([]string, len(batch))
+	metas := make([]string, len(batch))
+	for i, e := range batch {
+		uris[i] = strings.ReplaceAll(e.Res.URL, " ", "%20") // the lists are space-separated
+		metas[i] = trackDIDL(e)
+	}
+	call := avt
+	if slices.ContainsFunc(batch, func(e entry) bool { return e.Res.ProtocolInfo == spotifyProtocol }) {
+		call = avtSlow // the speaker looks Spotify's tracks up before it answers
+	}
+	out, err := call(ctx, g.Host, "AddMultipleURIsToQueue", "<UpdateID>0</UpdateID><NumberOfURIs>"+
+		strconv.Itoa(len(batch))+"</NumberOfURIs><EnqueuedURIs>"+esc(strings.Join(uris, " "))+
+		"</EnqueuedURIs><EnqueuedURIsMetaData>"+esc(strings.Join(metas, " "))+"</EnqueuedURIsMetaData><ContainerURI>"+
+		"</ContainerURI><ContainerMetaData></ContainerMetaData><DesiredFirstTrackNumberEnqueued>"+strconv.Itoa(pos)+
+		"</DesiredFirstTrackNumberEnqueued><EnqueueAsNext>"+map[bool]string{true: "1", false: "0"}[next]+"</EnqueueAsNext>",
+		"FirstTrackNumberEnqueued")
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.Atoi(out[0])
+	if err != nil {
+		return 0, errors.New("no queue position")
+	}
+	return n, nil
+}
+
+// trackDIDL is a track's metadata as the speaker shows it, and hands its rate and bit depth back for Now Playing.
+func trackDIDL(e entry) string {
+	r := e.Res
+	attrs := ""
+	if r.Duration != "" {
+		attrs += ` duration="` + esc(r.Duration) + `"`
+	}
+	if r.Hz > 0 {
+		attrs += ` sampleFrequency="` + strconv.Itoa(r.Hz) + `"`
+	}
+	if r.Bits > 0 {
+		attrs += ` bitsPerSample="` + strconv.Itoa(r.Bits) + `"`
+	}
+	art := ""
+	if e.Art != "" {
+		art = "<upnp:albumArtURI>" + esc(e.Art) + "</upnp:albumArtURI>"
+	}
+	id, desc := e.ID, ""
+	if r.ProtocolInfo == spotifyProtocol { // as the Sonos app queues a Spotify track: Sonos's id, the service's tag
+		id, desc = spotifyItem(e.ID), spotifyDesc(r.URL)
+	}
+	return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" ` +
+		`xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="` + esc(id) + `" parentID="-1" restricted="1">` +
+		"<dc:title>" + esc(cmpOr(e.File, e.Title)) + "</dc:title><dc:creator>" + esc(e.Artist) + "</dc:creator><upnp:album>" +
+		esc(e.Album) + "</upnp:album>" + art + "<upnp:class>object.item.audioItem.musicTrack</upnp:class>" +
+		`<res protocolInfo="` + esc(r.ProtocolInfo) + `"` + attrs + ">" + esc(r.URL) + "</res>" + desc + "</item></DIDL-Lite>"
+}
+
+// queueTracks puts tracks in the room's queue as the Sonos app's choices say (how): "now", right after the track
+// playing and played at once; "next", right after it; "end", at the queue's end. While the room plays something else
+// (the radio, the TV), it has no track playing: they go at the end, and Play now switches to the queue. Play now
+// holds the room's turn (wanted, from takeTurn), as a play does, and has shuffle off while its tracks go in; the
+// others pass always. It returns once the first batch is in (and plays), the rest following.
+func queueTracks(ctx context.Context, g room, tracks []entry, how string, wanted func() bool) error {
+	f := fillOf(g)
+	started := make(chan error, 1)
+	go func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if !wanted() {
+			started <- nil // overtaken before it began: the newer one plays
+			return
+		}
+		err := insert(ctx, g, tracks, how, wanted, func() { started <- nil })
+		select {
+		case started <- err:
+		default: // the first batch went in; a later one failed
+		}
+	}()
+	return <-started
+}
+
+func insert(ctx context.Context, g room, tracks []entry, how string, wanted func() bool, ready func()) error {
+	isQueued, err := queued(ctx, g)
+	if err != nil {
+		return err
+	}
+	started := false
+	if how == "now" {
+		_, back, err := shuffleAside(ctx, g)
+		defer func() { back(started) }()
+		if err != nil {
+			return err
+		}
+	}
+	pos, next := 0, false // 0: at the end
+	if how != "end" && isQueued {
+		out, err := avt(ctx, g.Host, "GetPositionInfo", "", "Track")
+		if err != nil {
+			return err
+		}
+		if n, _ := strconv.Atoi(out[0]); n > 0 {
+			pos, next = n+1, true
+		}
+	}
+	for i := 0; i < len(tracks); i += batchSize {
+		if !wanted() {
+			return nil
+		}
+		b := tracks[i:min(i+batchSize, len(tracks))]
+		n, err := enqueue(ctx, g, b, pos, next)
+		if err != nil {
+			return err
+		}
+		if i == 0 {
+			if how == "now" && wanted() {
+				if err := jump(ctx, g, n, isQueued); err != nil {
+					return err
+				}
+				started = true
+			}
+			ready()
+		}
+		if pos > 0 {
+			pos = n + len(b)
+		}
+	}
+	return nil
+}
+
+// playFavorite plays a Sonos favourite: a playlist or album replaces the queue and plays from its first track;
+// anything else, as a station, plays at once. As a play, only while it holds the room's turn (wanted, from
+// takeTurn).
+func playFavorite(ctx context.Context, g room, f favorite, wanted func() bool) error {
+	fs := fillOf(g)
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if !wanted() {
+		return nil // overtaken: the newer one plays
+	}
+	uri, md := esc(f.URI), esc(f.Meta)
+	container := false
+	for _, p := range []string{"x-rincon-cpcontainer:", "x-rincon-playlist:", "file:"} {
+		container = container || strings.HasPrefix(f.URI, p)
+	}
+	if !container {
+		if _, err := avt(ctx, g.Host, "SetAVTransportURI", "<CurrentURI>"+uri+"</CurrentURI><CurrentURIMetaData>"+md+
+			"</CurrentURIMetaData>"); err != nil {
+			return err
+		}
+		_, err := avt(ctx, g.Host, "Play", "<Speed>1</Speed>")
+		return err
+	}
+	isQueued, err := queued(ctx, g)
+	if err != nil {
+		return err
+	}
+	if _, err := avt(ctx, g.Host, "RemoveAllTracksFromQueue", ""); err != nil {
+		return err
+	}
+	first, _, err := addContainer(ctx, g, f.URI, f.Meta, 0, false)
+	if err != nil {
+		return err
+	}
+	return jump(ctx, g, first, isQueued) // from where the speaker put it: another controller may have queued since
+}
+
+// addContainer puts a whole album or playlist in the queue by its own link, at position pos (0 for the end): one
+// request, and the speaker queues its tracks itself. The position its first track took, and how many it took.
+func addContainer(ctx context.Context, g room, uri, meta string, pos int, next bool) (int, int, error) {
+	out, err := avtSlow(ctx, g.Host, "AddURIToQueue", "<EnqueuedURI>"+esc(uri)+"</EnqueuedURI><EnqueuedURIMetaData>"+
+		esc(meta)+"</EnqueuedURIMetaData><DesiredFirstTrackNumberEnqueued>"+strconv.Itoa(pos)+
+		"</DesiredFirstTrackNumberEnqueued><EnqueueAsNext>"+map[bool]string{true: "1", false: "0"}[next]+"</EnqueueAsNext>",
+		"FirstTrackNumberEnqueued", "NumTracksAdded") // slow: a service's, as Spotify's, the speaker reads from it first
+	if err != nil {
+		return 0, 0, err
+	}
+	first, err := strconv.Atoi(out[0])
+	if err != nil || first <= 0 {
+		return 0, 0, errors.New("no queue position")
+	}
+	n, _ := strconv.Atoi(out[1])
+	return first, max(n, 1), nil
+}
+
+// queueContainer puts a whole Spotify album or playlist in the room's queue by its own link (spotifyContainer), as
+// the Sonos app's choices say (how, as queueTracks's, and "replace"): one request, however long it is. Play now and
+// Replace queue hold the room's turn (wanted, from takeTurn; the others pass always) and play its first track
+// (Replace queue with shuffle on, a random one, as the Sonos app starts), with shuffle off while it goes in.
+func queueContainer(ctx context.Context, g room, uri, meta, how string, wanted func() bool) error {
+	f := fillOf(g)
+	plays := how == "now" || how == "replace"
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !wanted() {
+		return nil // overtaken before it began: the newer one plays
+	}
+	isQueued, err := queued(ctx, g)
+	if err != nil {
+		return err
+	}
+	shuffled, started := false, false
+	if plays {
+		var back func(bool)
+		shuffled, back, err = shuffleAside(ctx, g)
+		defer func() { back(started) }()
+		if err != nil {
+			return err
+		}
+	}
+	pos, next := 0, false // 0: at the end
+	switch {
+	case how == "replace":
+		if _, err := avt(ctx, g.Host, "RemoveAllTracksFromQueue", ""); err != nil {
+			return err
+		}
+	case how != "end" && isQueued: // after the track playing; while the room plays something else, there's none
+		out, err := avt(ctx, g.Host, "GetPositionInfo", "", "Track")
+		if err != nil {
+			return err
+		}
+		if n, _ := strconv.Atoi(out[0]); n > 0 {
+			pos, next = n+1, true
+		}
+	}
+	if !wanted() {
+		return nil
+	}
+	first, n, err := addContainer(ctx, g, uri, meta, pos, next)
+	if err != nil || !plays || !wanted() {
+		return err
+	}
+	if how == "replace" && shuffled {
+		first += pick(n)
+	}
+	if err := jump(ctx, g, first, isQueued); err != nil {
+		return err
+	}
+	started = true
+	return nil
+}
+
+// allTracks reads a container's playable tracks over its pages from start, up to maxQueue, only forward and a
+// bounded number of pages: a server can't keep it going, or send it back. total is the container's size.
+func allTracks(ctx context.Context, s *server, id string, start int, known func(string) bool) ([]entry, int, error) {
+	parse := parseFunc(s, known)
+	var out []entry
+	total := 0
+	for pages := 0; len(out) < maxQueue && pages < 50; pages++ {
+		p, err := browse(ctx, s.Control, id, browseFilter, start, 100, parse)
+		if err != nil {
+			return nil, 0, err
+		}
+		total = p.Total
+		for _, e := range p.Entries {
+			if !e.Container && e.Playable() {
+				out = append(out, e)
+			}
+		}
+		if p.Returned <= 0 {
+			break
+		}
+		start += p.Returned
+		if start >= p.Total {
+			break
+		}
+	}
+	return out[:min(len(out), maxQueue)], total, nil
+}

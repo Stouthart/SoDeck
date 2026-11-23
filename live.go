@@ -1,0 +1,260 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"sync"
+	"time"
+)
+
+// Live: what a room plays, pushed to its open pages as it changes. A room's speaker is asked at the polling interval
+// (-poll, 2 s unless told otherwise), only while at least one page follows it (one asking for every
+// page on it), and a change made from Deck is asked at once. The pages get it as server-sent events and move the
+// progress themselves every second; with no script, they show what was read when they loaded, as before.
+
+const (
+	pollDefault     = 2 * time.Second
+	pollMin         = time.Second
+	pollMax         = 10 * time.Second
+	liveDrift       = 2                // seconds a position may move otherwise than by playing before the pages hear of it
+	liveBeat        = 20 * time.Second // a comment on a quiet stream, so nothing between closes it as idle
+	streamWriteWait = 5 * time.Second  // a write to a stream, so a page that stopped reading can't hold it
+)
+
+// liveState is what a page shows of what plays.
+type liveState struct {
+	Room     string `json:"room"`
+	Failed   bool   `json:"failed"`
+	Playing  bool   `json:"playing"`
+	Title    string `json:"title"`
+	By       string `json:"by"`
+	Album    string `json:"album"`
+	Cover    string `json:"cover"` // the cover's address on Deck, or ""
+	Source   string `json:"source"`
+	Format   string `json:"format"`
+	Lossless bool   `json:"lossless"`
+	Elapsed  int    `json:"elapsed"`
+	Length   int    `json:"length"`
+	Index    int    `json:"index"`
+	Volume   int    `json:"volume"`
+	Muted    bool   `json:"muted"`
+	HasMode  bool   `json:"hasMode"`
+	Shuffle  bool   `json:"shuffle"`
+	Repeat   string `json:"repeat"`
+	Heart    string `json:"heart"`
+	Favs     string `json:"favs"`     // the favourites' change counter: their open page reads them again when it moves
+	Groups   string `json:"groups"`   // the grouping in short (groupsKey): open pages read their room lists again when it moves
+	Gone     bool   `json:"gone"`     // the room isn't in the household any more: its pages come anew, with the rooms there are
+	Can      can    `json:"can"`      // what the buttons may do now, as the speaker allows it
+	StopOnly bool   `json:"stopOnly"` // Play/Pause stops what plays: it shows Stop
+}
+
+func stateOf(n nowPlaying) liveState {
+	return liveState{n.Room, n.Failed, n.Playing, n.Title, n.By, n.Album, artPath(n.Cover), n.Source, n.Format,
+		n.Lossless, n.Elapsed, n.Length, n.Index, n.Volume, n.Muted, n.HasMode, n.Mode.Shuffle, n.Mode.Repeat, n.Heart, "", "",
+		false, n.Can, n.StopOnly}
+}
+
+// live follows rooms for their pages: a watcher per room followed.
+type live struct {
+	h        *household
+	every    time.Duration // the polling interval
+	mu       sync.Mutex
+	watchers map[string]*watcher // by the room's id
+}
+
+func newLive(h *household, every time.Duration) *live {
+	return &live{h: h, every: every, watchers: map[string]*watcher{}}
+}
+
+// watcher asks one room what plays while pages follow it, and tells them when that changes.
+type watcher struct {
+	room string
+	subs map[chan []byte]bool
+	last []byte    // the last state sent, whole
+	was  liveState // and as read, to tell a change from playing on
+	at   time.Time // when it was read
+	kick chan struct{}
+	// kicks counts the changes made from Deck (kick, under l.mu); told, those the last state sent was read after. A
+	// state read after a kick goes out whatever it is: a seek within the drift (2s) too.
+	kicks, told uint64
+}
+
+// follow adds a page to room's followers, with the last state known if any; the returned function lets it go.
+func (l *live) follow(room string) (<-chan []byte, func()) {
+	ch := make(chan []byte, 1)
+	l.mu.Lock()
+	w, ok := l.watchers[room]
+	if !ok {
+		w = &watcher{room: room, subs: map[chan []byte]bool{}, kick: make(chan struct{}, 1)}
+		l.watchers[room] = w
+		go l.run(w)
+	}
+	w.subs[ch] = true
+	if w.last != nil {
+		ch <- w.last
+	}
+	l.mu.Unlock()
+	return ch, func() {
+		l.mu.Lock()
+		delete(w.subs, ch)
+		l.mu.Unlock()
+	}
+}
+
+// kick asks room at once, after a change made from Deck: its pages hear of it without waiting for the next second,
+// even of a place moved within the drift, as a short seek's.
+func (l *live) kick(room string) {
+	l.mu.Lock()
+	w := l.watchers[room]
+	if w != nil {
+		w.kicks++
+	}
+	l.mu.Unlock()
+	if w != nil {
+		select {
+		case w.kick <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// run asks w's room at the polling interval, or when kicked, until no page follows it.
+func (l *live) run(w *watcher) {
+	t := time.NewTicker(l.every)
+	defer t.Stop()
+	for {
+		l.poll(w)
+		select {
+		case <-t.C:
+		case <-w.kick:
+		}
+		l.mu.Lock()
+		if len(w.subs) == 0 {
+			delete(l.watchers, w.room)
+			l.mu.Unlock()
+			return
+		}
+		l.mu.Unlock()
+	}
+}
+
+// poll reads what w's room plays and sends it to the pages when it changed: anything but the position, or the
+// position otherwise than by playing, as after a seek; and whatever it is when read after a kick, which a read under
+// way then doesn't stand for. A room that left the household (Gone) is said once.
+func (l *live) poll(w *watcher) {
+	l.mu.Lock()
+	kicks := w.kicks // the kicks before this read: it answers them
+	l.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), lanDeadline)
+	defer cancel()
+	snap := l.h.snapshot(ctx)
+	var s liveState
+	if g, ok := snap.Topo.group(w.room); ok {
+		n := readNow(ctx, g, snap.Names, snap.Models[g.ID], true)
+		var favs string
+		n.Heart, favs = l.h.favState(ctx, snap.Favorites, n.item)
+		s = stateOf(n)
+		s.Favs = favs
+	} else {
+		s.Gone = true
+	}
+	s.Groups = snap.Topo.groupsKey()
+	now := time.Now()
+	moved := s.Elapsed - w.was.Elapsed
+	if w.was.Playing {
+		moved -= int(now.Sub(w.at).Round(time.Second) / time.Second)
+	}
+	same := s
+	same.Elapsed = w.was.Elapsed
+	if w.last != nil && kicks == w.told && same == w.was && moved <= liveDrift && moved >= -liveDrift {
+		return
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return
+	}
+	w.was, w.at, w.told = s, now, kicks
+	l.mu.Lock()
+	w.last = b
+	for ch := range w.subs {
+		select { // the newest only: one a page hasn't taken yet gives way
+		case <-ch:
+		default:
+		}
+		ch <- b
+	}
+	l.mu.Unlock()
+}
+
+// events streams what a room plays to its page, as it changes (server-sent events): the page's own room (?room=),
+// whatever another tab chose since; without one, the device's.
+func (w *web) events(rw http.ResponseWriter, r *http.Request) {
+	// Right after a start (an update), its page asking again: the first search ends first, however long it takes,
+	// so a room not found yet isn't told gone; after it, none means none is there.
+	if !w.h.searched(r.Context()) {
+		return
+	}
+	snap := w.h.snapshot(r.Context())
+	room, ok := r.URL.Query().Get("room"), false
+	if room == "" {
+		_, room, ok = chosenGroup(r, snap)
+	} else {
+		_, ok = snap.Topo.group(room)
+	}
+	if !ok {
+		rw.WriteHeader(http.StatusNoContent) // no such room: the page stops asking, and comes anew (live.js)
+		return
+	}
+	rc := http.NewResponseController(rw)
+	hd := rw.Header()
+	hd.Set("Content-Type", "text/event-stream")
+	hd.Set("Cache-Control", "no-store")
+	rc.SetWriteDeadline(time.Now().Add(streamWriteWait))
+	rw.WriteHeader(http.StatusOK)
+	if err := rc.Flush(); err != nil {
+		return
+	}
+	rc.SetWriteDeadline(time.Time{}) // idle streams have no deadline
+	ch, done := w.live.follow(room)
+	defer done()
+	beat := time.NewTicker(liveBeat)
+	defer beat.Stop()
+	var buf bytes.Buffer
+	for {
+		var b []byte
+		select {
+		case <-r.Context().Done():
+			return
+		case <-w.stopping:
+			return
+		case b = <-ch:
+		case <-beat.C:
+		}
+		rc.SetWriteDeadline(time.Now().Add(streamWriteWait))
+		if b != nil {
+			buf.Reset()
+			buf.WriteString("data: ")
+			buf.Write(b)
+			buf.WriteString("\n\n")
+			if _, err := rw.Write(buf.Bytes()); err != nil {
+				return
+			}
+		} else {
+			if _, err := io.WriteString(rw, ": \n\n"); err != nil {
+				return
+			}
+		}
+		if err := rc.Flush(); err != nil {
+			return
+		}
+		rc.SetWriteDeadline(time.Time{})
+	}
+}
+
+// inPlace: the form was sent by the page's script, which stays on the page: it gets 204, or the error's text, not a
+// new page.
+func inPlace(r *http.Request) bool { return r.Header.Get("X-Deck") == "1" }

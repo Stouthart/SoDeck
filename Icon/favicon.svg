@@ -1,0 +1,8 @@
+<!-- UPnP Deck's browser-tab icon: Material Icons "queue_music" (Apache 2.0) alone on a transparent
+     ground, the lines in Deck's grey, #8C8C8C, the note in the dark theme's accent blue, #297AA0, both readable on light
+     and dark tab bars (3.4:1 and 4.9:1 on white, 5.3:1 and 3.5:1 on a dark bar). The view box leaves one unit around
+     the symbol, so it fills the tab's 16 px. Icon/render.swift draws favicon.png from it. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="2 2 22 22">
+  <path fill="#8C8C8C" d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2z"/>
+  <path fill="#297AA0" d="M17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z"/>
+</svg>

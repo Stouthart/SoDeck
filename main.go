@@ -1,0 +1,88 @@
+// Command upnp-deck plays a home network's music on Sonos speakers from a browser: it finds the rooms and the UPnP
+// servers, browses MinimServer, the Sonos music library and favourites, and serves it all as a web page. Every
+// request to a device goes from here; the browser only talks to Deck.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+)
+
+// version is Deck's version, shown in Settings.
+const version = "1.0"
+
+func main() {
+	addr := flag.String("addr", ":8788", "listen `address`")
+	data := flag.String("data", "data.nosync", "`folder` for Deck's own data: the settings and the logo")
+	poll := flag.Duration("poll", pollDefault, "how often a room open in a page is asked what plays: the polling `interval`, 1s to 10s")
+	coverSize := flag.String("covers", coverLimit, "what the covers' copies may take in the data folder: a `size` such as 1GB or 500MB, or 0 for none")
+	cert := flag.String("cert", "", "TLS certificate `file` (PEM); plain HTTP without it")
+	key := flag.String("key", "", "TLS private key `file` (PEM)")
+	flag.Parse()
+	if *poll < pollMin || *poll > pollMax {
+		log.Fatalf("-poll %v: from %v to %v", *poll, pollMin, pollMax)
+	}
+	if (*cert == "") != (*key == "") {
+		log.Fatal("-cert and -key go together")
+	}
+	limit, err := parseSize(*coverSize)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	st, err := openStore(*data)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	h := newHousehold()
+	go h.run(ctx)
+	w := newWeb(h, st, *poll)
+	w.stopping = ctx.Done() // at shutdown, open streams end; other requests get up to 5 seconds to finish
+	w.covers.mu.Lock()
+	w.covers.limit = limit
+	w.covers.trim()
+	w.covers.mu.Unlock()
+	go w.covers.run(ctx)
+
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           w.routes(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       time.Minute,
+		WriteTimeout:      time.Minute,
+		IdleTimeout:       2 * time.Minute,
+	}
+	shutdown := make(chan error, 1) // main waits for it, rather than end with requests still running
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		shutdown <- srv.Shutdown(sctx)
+	}()
+	log.Printf("upnp-deck listening on %s", *addr)
+	if *cert != "" {
+		err = srv.ListenAndServeTLS(*cert, *key)
+	} else {
+		err = srv.ListenAndServe()
+	}
+	if !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+	if err := <-shutdown; err != nil {
+		log.Printf("HTTP shutdown: %v", err)
+		if err := srv.Close(); err != nil {
+			log.Printf("closing HTTP server: %v", err)
+		}
+	}
+}

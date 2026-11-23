@@ -1,0 +1,129 @@
+<!-- 1.0 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+
+# UPnP Deck, a web player for Sonos rooms
+
+A player in one binary: it finds your **Sonos** rooms and your **UPnP music servers** on the home network, and serves them as a web app you can install on a phone, tablet or Mac. Browse a server such as MinimServer, the Sonos music library, your Sonos favourites and **Spotify**, and play on any room or group, with what plays shown live on every device. It's built to run on a small always-on box such as a home router, on the home network and over a VPN. No account, no cloud service in between: every request to a speaker or server goes from Deck, and the browser only talks to Deck.
+
+<p align="center"><img src="docs/screenshot-mac-artists.png" width="800" alt="UPnP Deck installed in the Dock on a Mac, in dark mode: the sidebar with the Kitchen, an Era 300, and the Living Room, a Beam Ultra, the Living Room chosen, then Favorites, MinimServer, the Music library and Spotify with its account name blurred; MinimServer's 104 artists as tiles with their covers; and Nomad's Nocturne from Whispers of Rain in the player at the foot, with the heart, Previous, Play and Next, and the volume at 20"></p>
+
+This is **version 1.0**. The [release notes](RELEASE.md) list each version's highlights.
+
+## What it does
+
+- **Rooms** in the sidebar, or in a panel behind the room's name on a phone or tablet: tap one to play there, tap its circle to group it with the room you're on. Before a room that plays something else joins, Deck asks. A grouping made here, on another device or in the Sonos app shows on every open page within seconds.
+- **Sources**: your Sonos **Favorites**, every UPnP server on the network (two with the same name get a number), the Sonos **Music library**, and **Spotify** once linked. As tiles or a list, a hundred per page, with **‹** and **›** for the rest.
+- **Playing**: a tap on a track plays it, with the rest of its level queued around it. **Play all** plays a level from the top. A track's, album's or playlist's **⋮** offers the Sonos app's choices: **Play now**, **Play next**, **Add to end of queue** and **Replace queue**. With shuffle on, a tapped track or Play now plays that track, and Play all or Replace queue starts at a random one. A track above 48 kHz, which Sonos doesn't play, is greyed out, its format in orange.
+- **Albums** show each track's number before its name. A track's line gives the artist, its length and its format, such as `FLAC 96 kHz 24-bit`. A file without a title tag, or a playlist file, shows its file name as a name: `Artist_-_Title.mp3` as **Artist - Title**.
+- **The player** at the foot of every page: the cover, what plays and the room, Play/Pause and the volume, with the heart where four tiles fit across and Previous and Next where five do. On a phone, the cover, what plays and Play/Pause; where three tiles fit across, the heart too, and on a tablet the volume.
+- **Now Playing**: the cover as large as the screen allows, what plays, where it comes from and in what format (in green when it's lossless), a bar to seek, Shuffle and Repeat, and **Quick skip** if you set it. A button the speaker doesn't take for what plays, such as Pause, Next or Shuffle on the TV, is greyed out; for a stream that stops rather than pauses, Play/Pause shows **Stop**. At the foot, as in the player: the queue, the heart, and the volume; on a wide screen a volume slider under the progress bar.
+- **Quality**: for a track from a service's queue, such as Spotify's, or from the music library, Now Playing asks the speaker what it plays, such as `Lossless 44.1 kHz 24-bit`; for a soundbar's TV input, what the TV sends, such as `Dolby Atmos (MAT)`.
+- **Queue**: the room's queue, with a tap to play a track, a **✕** to take one out, and **Clear queue**, which asks first.
+- **Favorites**: the heart saves what plays as a Sonos favourite, as the Sonos app does (a track from a server, the music library or Spotify, or a station), and fills in green while it is one; a tap on the filled heart removes it. On the Favorites page, a **✕** takes one out. Saved elsewhere, a favourite shows within seconds.
+- **Sort**: Custom (as the service sends it), Title or Artist, for Spotify's levels (an album's tracks keep the album's order) and for Favorites, per device.
+- **Room settings** (the sliders by **Rooms**): Trueplay, EQ (bass, treble, height level, loudness), Volume limit, Sub audio, Home theater (Speech Enhancement, Night Sound, TV dialog sync) and Hardware (Status Light, Touch controls), as far as the room has them.
+- **Media controls** (Settings, phones and tablets): what plays, with its cover, on the lock screen and in the media notification, with play, pause or stop, previous, next and seeking, as far as the speaker takes them for what plays. A browser shows them only for a page that plays audio, so Deck plays silence on the device while the room plays: other audio on it pauses, and its volume buttons don't change the room.
+- **Settings**: Network (Search again, and the covers Deck keeps), Spotify, Volume step, Quick skip, Media controls, Appearance (System, Light or Dark), the sidebar's Logo, and the keyboard shortcuts. The choices are per device. It's at the sidebar's foot, or the gear at the end of the header on every page of a phone or tablet, lit while Settings is open; either, or ⌃⌥, again, goes back to the page it was opened from.
+- **Keyboard**: Space plays or pauses, ⌥ and the arrows skip tracks and change the volume, ⇧⌘↓ mutes, ⌥⇧J opens Now Playing, ⌥⇧R the rooms, ⌥⇧B the heart, Esc closes a panel or goes up; Settings lists them all, and the buttons' tooltips name theirs. On Windows, ⌘ is Ctrl.
+
+## Requirements
+
+- **Go 1.27** or newer, to build it. It uses the standard library alone, so it cross-compiles without a C compiler.
+- **Sonos speakers**, and Deck on the **same network** as they are: it finds them by a multicast search, which doesn't cross a VPN or a router.
+- A **UPnP music server** such as MinimServer, to browse your own files that way; the Sonos music library (shares indexed by Sonos) shows without one.
+- For **Spotify**: Spotify linked to your Sonos system in the Sonos app.
+- A machine to run it on: anything Go builds for. Developed on a Mac and run on a **GL.iNet Flint 2** router (OpenWrt, arm64).
+- **HTTPS with a certificate your devices trust**, to install it as an app (see [Certificate](#certificate)). Without one it serves plain HTTP, which works in a browser tab.
+
+## Building
+
+```bash
+git clone https://github.com/Stouthart/UPnP-Deck.git
+cd UPnP-Deck
+go test ./...                                  # the unit tests
+go test -run '^$' -bench BenchmarkPages .      # how long its pages take, against fake speakers that answer at once
+go build -o build.nosync/upnp-deck .           # for this machine
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags timetzdata -ldflags='-s -w' -o build.nosync/upnp-deck-linux-arm64 .
+```
+
+The second build is a static binary of about 11 MB for an arm64 Linux box such as the Flint 2. The web pages, styles, script and icons are built into the binary, and so is the time zone database (`-tags timetzdata`), because OpenWrt has none.
+
+## Running
+
+```bash
+./upnp-deck                                                    # plain HTTP on :8788, data in data.nosync
+./upnp-deck -data /mnt/usb/deck/data -cert home.crt -key home.key
+```
+
+| Option    | Default       | What                                                                                       |
+| --------- | ------------- | ------------------------------------------------------------------------------------------ |
+| `-addr`   | `:8788`       | Address and port to listen on                                                              |
+| `-data`   | `data.nosync` | Folder for Deck's own data: the settings (the Spotify sign-in and the key that signs the cover addresses among them), the logo and the [cover copies](#cover-cache) |
+| `-cert`   |               | TLS certificate (PEM); without it, plain HTTP                                              |
+| `-key`    |               | TLS private key (PEM)                                                                      |
+| `-poll`   | `2s`          | How often a room open in a page is asked what plays, `1s` to `10s`                          |
+| `-covers` | `1GB`         | Most the [cover copies](#cover-cache) may take, such as `500MB`; `0` for none              |
+
+It stops cleanly on Ctrl+C or `SIGTERM`, finishing requests for up to 5 seconds. It logs to standard error: when it starts, what it found, and what a speaker or server refused.
+
+## Certificate
+
+Installing a web app needs HTTPS, and with HTTPS the browser needs a certificate it trusts. The simplest is a public one for a name of your own domain that resolves at home only, such as `deck.home.example.com`: Let's Encrypt issues it with a DNS challenge, so the name needs no public address, and every device trusts it without installing anything. One certificate for `*.home.example.com` covers every app at home; give each app its own name rather than one name with several ports, since browsers keep cookies per name, not per port. Deck reads the certificate when it starts, so restart it after a renewal.
+
+Over HTTPS, Deck tells the browser to keep to HTTPS for its name for a year (HSTS): an `http://` address you type goes to `https://` by itself.
+
+## Installing it on your devices
+
+Open Deck's address and install it:
+
+| Device       | Install the app                      |
+| ------------ | ------------------------------------ |
+| Android      | Edge: ⋯ › Add to phone › **Install** |
+| iPhone, iPad | Share › **Add to Home Screen**       |
+| Mac          | Safari: File › **Add to Dock**       |
+
+Each device keeps its own choices: the room it plays, Appearance, Volume step, Quick skip, Media controls, List or Tiles, and the sort. Spotify's sign-in and the logo are Deck's, for every device.
+
+On Android 17, a browser needs permission to reach the home network: allow **Nearby devices** (or **Local network**) in Settings › Apps › the browser › Permissions.
+
+## How it talks to the speakers
+
+- It searches for rooms and servers at start, every five minutes, and when you tap **Search again** in Settings; the grouping is read again every ten seconds while pages are open.
+- A room is asked what plays every two seconds (`-poll`) while at least one page follows it, once however many pages do, and at once after a change made from Deck. The pages get it as a stream (server-sent events) and move the progress themselves. A page in a tab behind others stops following, unless its media controls are on.
+- Changes to a room's queue take turns: a long list starts playing as soon as its tapped track is in, the rest following, and a play asked for later stops one that's filling. A Spotify album or playlist goes in whole, in one request, however long it is.
+- A page acts on what it shows: its own room, whatever another tab or device chooses, and the queue and grouping as it read them. When another device or the Sonos app changes those in between, a removal, Clear queue or a grouping is refused, and the page shows the queue or the rooms as they are. A page whose room leaves the household reloads, with the rooms there are.
+- Every request to a speaker or server goes to an address on the home network only, checked again when connecting. The only requests leaving it go to Sonos's Spotify service and Spotify's image servers, over HTTPS; the Spotify sign-in goes to an HTTPS address on sonos.com alone, whatever a speaker names.
+
+## Spotify
+
+Spotify comes through your Sonos system's own Spotify service. **Link** in Settings signs Deck in with Spotify's sign-in page, as the Sonos app does; Deck keeps that sign-in in its data folder, and **Unlink** forgets it (the Sonos app keeps its own). Your Spotify library shows as a source, with Play all, the **⋮** choices and Sort on every level. A track Spotify says can't play here, such as one gone from the service, is greyed out. A hearted Spotify track is saved as the Sonos app saves one, with Spotify's own cover, so it shows and plays there too.
+
+## Cover cache
+
+A cover comes through Deck: the first time a browser asks for one, Deck fetches it from the speaker, server or Spotify, keeps a copy in a `covers` folder in its data folder, and sends that. From then on any device gets the copy, so a speaker makes each cover once, rather than for every device every day.
+
+- At most eight are fetched at a time, two at most from one device, and one cover once, however many pages ask for it together. A device has 10 seconds to start its answer.
+- A Music library file's cover can come from any of your speakers: each keeps the library's index. Deck asks whichever speaker with a place free has been answering quickest, and keeps one copy, whichever sent it. When a speaker breaks a cover off or doesn't answer, another is asked; whether a file has a cover, the speaker whose list it came from decides. A speaker's record is forgotten five minutes after its last answer, so one that was slow, while it played for instance, gets another chance.
+- A copy is kept for 30 days from when Deck fetched it, however often it shows. The copies take at most `-covers`, 1 GB unless you say otherwise: about 7,000 covers, at the 140 kB a server's large cover takes on average. Past it, the copies fetched longest ago go first.
+- When the drive has less than 1 GB free, covers show without being kept. Settings says how many Deck keeps, and their size.
+- A cover the device hasn't got isn't asked for again at that address for a day.
+- It keeps JPEG, PNG, GIF, WebP and AVIF, by their first bytes. Not SVG: it's a document, which can hold scripts.
+- A cover's address in a page carries Deck's signature, so only a cover Deck put in a page can be fetched through it, never an address someone else makes up.
+
+## Notes
+
+- **No login.** Deck is meant for your home network and VPN: anyone who can reach it can play, change the volume and the room settings, and edit the favourites. Its forms only accept posts from its own pages, and its pages run its own script alone.
+- **One small script** makes the pages live (what plays, the player's buttons in place, the keys, the sliders). Without it, every page works by its forms and links alone.
+- Pages are compressed (gzip) and never cached: going back reads a page afresh. On the Flint 2, a page of a hundred tracks takes Deck 35 to 40 ms, most of it reading the server's answer and filling in the page. The stylesheet, the script and the icons are cached for good: their addresses change with every build. A page's first six covers load at once, the others as they come into view.
+- Build output and the data go to `build.nosync` and `data.nosync` folders, which iCloud Drive doesn't sync.
+
+## Credits
+
+The icons are Google's Material Icons `add`, `arrow_back`, `check_circle`, `chevron_left`, `chevron_right`, `close`, `favorite`, `favorite_border`, `folder`, `grid_view`, `library_music`, `more_vert`, `music_note`, `open_in_full`, `pause`, `play_arrow`, `playlist_add`, `playlist_play`, `queue_music`, `queue_play_next`, `radio_button_unchecked`, `refresh`, `remove`, `repeat`, `repeat_one`, `replay`, `settings`, `shuffle`, `skip_next`, `skip_previous`, `sort`, `speaker`, `tune`, `view_list`, `volume_off` and `volume_up`, under the Apache License 2.0. The soundbar, sub, portable, amplifier and Spotify icons are Deck's own.
+
+## License
+
+Copyright (C) 2026 Stouthart. All rights reserved.
+
+_The source code in this repository is free for personal use. However, it is NOT published under a software license. This implies - as stated in the [GitHub Docs] - that standard copyright law applies, meaning the owner retains all rights to the source code and no one may reproduce, distribute, or create derivative works from this work._
+
+[GitHub Docs]: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/licensing-a-repository

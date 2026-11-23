@@ -1,0 +1,653 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// The forms that change what plays: each acts on the group the device controls, then goes back to the page it came
+// from. What went wrong shows there once (fail).
+
+// chosenGroup is the group the device controls: its room's (kept in the room cookie), else the first room's; and
+// the room's id. A page read again in place names its own room (X-Deck-Room, from live.js), whatever another tab
+// chose since: that room's, or none when it's gone.
+func chosenGroup(r *http.Request, snap snapshot) (room, string, bool) {
+	if id := r.Header.Get("X-Deck-Room"); id != "" {
+		if g, ok := snap.Topo.group(id); ok {
+			return g, id, true
+		}
+		return room{}, "", false
+	}
+	chosen := ""
+	if c, err := r.Cookie("room"); err == nil {
+		chosen = c.Value
+	}
+	if _, known := snap.Topo.GroupOf[chosen]; !known && len(snap.Topo.Rooms) > 0 {
+		chosen = snap.Topo.Rooms[0].ID
+	}
+	g, ok := snap.Topo.group(chosen)
+	return g, chosen, ok
+}
+
+// fail goes back with msg as the page's note; done goes back to where the form came from, at anchor if any. A form
+// the page's script sent (inPlace) stays where it is: it gets msg as text, or 204.
+func fail(rw http.ResponseWriter, r *http.Request, msg string) {
+	if inPlace(r) {
+		http.Error(rw, msg, http.StatusBadGateway)
+		return
+	}
+	setChoice(rw, r, "note", url.QueryEscape(msg))
+	http.Redirect(rw, r, back(r), http.StatusSeeOther)
+}
+
+func done(rw http.ResponseWriter, r *http.Request, anchor string) {
+	if inPlace(r) {
+		rw.WriteHeader(http.StatusNoContent)
+		return
+	}
+	to := back(r)
+	if anchor != "" {
+		to += "#" + anchor
+	}
+	http.Redirect(rw, r, to, http.StatusSeeOther)
+}
+
+// played is done after a change to what plays: the room's pages hear of it at once.
+func (w *web) played(rw http.ResponseWriter, r *http.Request, anchor string) {
+	if room := formRoom(r); room != "" {
+		w.live.kick(room)
+	}
+	done(rw, r, anchor)
+}
+
+// formRoom is the room a form acts on: the one its page showed (the form's room, which the page's script adds to
+// what it sends too), else the device's (its room cookie), as a page without either showed.
+func formRoom(r *http.Request) string {
+	if room := r.FormValue("room"); room != "" {
+		return room
+	}
+	if c, err := r.Cookie("room"); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
+// formGroup is the group a form acts on: the group of the room its page showed (formRoom), not the one another tab
+// chose since; a room that's gone is refused, not taken for another. With no room named, the first, as its page
+// showed. False after it said why there's none.
+func (w *web) formGroup(rw http.ResponseWriter, r *http.Request) (room, snapshot, bool) {
+	snap := w.h.snapshot(r.Context())
+	id := formRoom(r)
+	if _, known := snap.Topo.GroupOf[id]; !known {
+		if id != "" {
+			fail(rw, r, "That room isn't there any more.")
+			return room{}, snap, false
+		}
+		if len(snap.Topo.Rooms) > 0 {
+			id = snap.Topo.Rooms[0].ID
+		}
+	}
+	g, ok := snap.Topo.group(id)
+	if !ok {
+		fail(rw, r, "No Sonos room to play in.")
+	}
+	return g, snap, ok
+}
+
+// play plays a level's tracks in the room, replacing its queue: from the track t ("place id", its place in the
+// level and its id), or from the first for Play all. A level longer than maxQueue goes in as a window from t.
+func (w *web) play(rw http.ResponseWriter, r *http.Request) {
+	g, snap, ok := w.formGroup(rw, r)
+	if !ok {
+		return
+	}
+	s := snap.server(r.FormValue("src"))
+	id := r.FormValue("id")
+	if s == nil || s.Kind == kindFavorites || id == "" {
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	at, track, _ := strings.Cut(r.FormValue("t"), " ")
+	place, _ := strconv.Atoi(at)
+	// The turn as it's asked for: a newer play or clear, while its tracks load, wins.
+	wanted := takeTurn(g)
+	ctx := context.WithoutCancel(r.Context()) // the queue fills on after the answer
+	order := orderOf(r, "tracks")
+	if s.Kind == kindSpotify && track == "" && (order == orderCustom || !sorts(s, id)) {
+		// Play all of a Spotify album or playlist, in its own order: by its own link, one request however long.
+		if uri, meta, ok := w.sp.container(id, r.FormValue("title")); ok {
+			if err := queueContainer(ctx, g, uri, meta, "replace", wanted); err != nil {
+				log.Printf("play on %s: %v", g.Name, err)
+				fail(rw, r, g.Name+" didn't play it: "+err.Error()+".")
+				return
+			}
+			w.played(rw, r, "")
+			return
+		}
+	}
+	read := func(start int) ([]entry, int, error) {
+		if s.Kind == kindSpotify {
+			return w.sp.tracks(ctx, snap.Player, id, start)
+		}
+		return allTracks(ctx, s, id, start, w.h.known)
+	}
+	var tracks []entry
+	var total int
+	var err error
+	if sorts(s, id) && order != orderCustom {
+		// In the order shown: the level whole, put in order, then a window from the tapped track when it's long.
+		var es []entry
+		if es, err = w.sp.allKept(ctx, snap.Player, id); err == nil { // as its page showed it, kept a minute
+			if order == orderArtist && !artists(es) {
+				order = orderTitle
+			}
+			inOrder(es, order)
+			for _, e := range es {
+				if !e.Container && e.Playable() {
+					tracks = append(tracks, e)
+				}
+			}
+			if i := slices.IndexFunc(tracks, func(e entry) bool { return e.ID == track }); i > 0 && len(tracks) > maxQueue {
+				tracks = tracks[i:]
+			}
+			tracks = tracks[:min(len(tracks), maxQueue)]
+		}
+	} else if tracks, total, err = read(0); err == nil && total > maxQueue && track != "" {
+		tracks, _, err = read(max(place, 0))
+	}
+	if err != nil {
+		log.Printf("play %s: %v", s.Name, err)
+		fail(rw, r, s.Name+" didn't answer: "+err.Error()+".")
+		return
+	}
+	k := 0
+	if track != "" {
+		k = -1
+		for i, e := range tracks {
+			if e.ID == track {
+				k = i
+				break
+			}
+		}
+		if k < 0 {
+			fail(rw, r, "That track can't be played here, or the list changed meanwhile.")
+			return
+		}
+	}
+	if len(tracks) == 0 {
+		fail(rw, r, "Nothing here can be played.")
+		return
+	}
+	if track == "" {
+		k = -1 // Play all: the first, or with shuffle on a random one
+	}
+	if err := playTracks(ctx, g, tracks, k, wanted); err != nil {
+		log.Printf("play on %s: %v", g.Name, err)
+		fail(rw, r, g.Name+" didn't play it: "+err.Error()+".")
+		return
+	}
+	anchor := ""
+	if track != "" {
+		anchor = "e" + at
+	}
+	w.played(rw, r, anchor)
+}
+
+// playFav plays the favourite id.
+func (w *web) playFav(rw http.ResponseWriter, r *http.Request) {
+	g, snap, ok := w.formGroup(rw, r)
+	if !ok {
+		return
+	}
+	id := r.FormValue("id")
+	if snap.Favorites == nil || !strings.HasPrefix(id, "FV:2/") {
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	wanted := takeTurn(g) // as it's asked for, before the favourites are read
+	ctx := r.Context()
+	s := snap.Favorites
+	p, err := favoritesAll(ctx, s, w.h.known) // all of them, as their page lists them: the 101st plays too
+	if err != nil {
+		fail(rw, r, "Favorites didn't answer: "+err.Error()+".")
+		return
+	}
+	for i, e := range p.Entries {
+		if e.ID != id {
+			continue
+		}
+		if !e.Playable() {
+			fail(rw, r, e.Title+" is a shortcut to a page of a service, which only the Sonos app can open.")
+			return
+		}
+		if err := playFavorite(ctx, g, *e.Fav, wanted); err != nil {
+			log.Printf("favourite on %s: %v", g.Name, err)
+			fail(rw, r, g.Name+" didn't play "+e.Title+": "+err.Error()+".")
+			return
+		}
+		w.played(rw, r, "e"+strconv.Itoa(i))
+		return
+	}
+	fail(rw, r, "That favourite is gone.")
+}
+
+// control is the player's buttons: do names the one pressed.
+func (w *web) control(rw http.ResponseWriter, r *http.Request) {
+	g, _, ok := w.formGroup(rw, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	var err error
+	switch r.FormValue("do") {
+	case "toggle":
+		err = toggle(ctx, g)
+	case "next":
+		err = next(ctx, g)
+	case "previous":
+		err = previous(ctx, g)
+	case "down":
+		err = stepVolume(ctx, g, -stepOf(r))
+	case "up":
+		err = stepVolume(ctx, g, stepOf(r))
+	case "mute":
+		err = toggleMute(ctx, g)
+	case "back", "forward": // Quick skip's buttons, and the keys, which skip 5 s while it's off
+		s := cmp.Or(skipOf(r), 5)
+		if r.FormValue("do") == "back" {
+			s = -s
+		}
+		err = skip(ctx, g, s)
+	case "volume": // Now Playing's volume slider: a level, 0 to 100
+		v, convErr := strconv.Atoi(r.FormValue("to"))
+		if convErr != nil || v < 0 || v > 100 {
+			http.Error(rw, "Bad form.", http.StatusBadRequest)
+			return
+		}
+		err = setVolume(ctx, g, v)
+	case "seek":
+		s, convErr := strconv.Atoi(r.FormValue("to"))
+		if convErr != nil || s < 0 {
+			http.Error(rw, "Bad form.", http.StatusBadRequest)
+			return
+		}
+		err = seek(ctx, g, s)
+	case "shuffle", "repeat":
+		var m mode
+		if m, err = readMode(ctx, g); err == nil {
+			if r.FormValue("do") == "shuffle" {
+				m.Shuffle = !m.Shuffle
+			} else {
+				m.Repeat = map[string]string{"": "all", "all": "one", "one": ""}[m.Repeat]
+			}
+			err = setMode(ctx, g, m)
+		}
+	default:
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		log.Printf("%s on %s: %v", r.FormValue("do"), g.Name, err)
+		if upnpCode(err) != 0 { // it answered, and refused: as Pause on the TV (701)
+			fail(rw, r, "Not supported on this source.")
+			return
+		}
+		if _, ok := errors.AsType[*statusError](err); ok { // it answered, with an HTTP error alone
+			fail(rw, r, g.Name+" refused the command: "+err.Error()+".")
+			return
+		}
+		fail(rw, r, g.Name+" didn't answer: "+err.Error()+".")
+		return
+	}
+	w.played(rw, r, "")
+}
+
+// skipSteps are Quick skip's choices, in seconds; 0 is off.
+var skipSteps = []int{0, 5, 10, 15, 30, 60}
+
+// skipOf is the device's Quick skip (Settings): 0 for off, as at first.
+func skipOf(r *http.Request) int {
+	if c, err := r.Cookie("skip"); err == nil {
+		if n, err := strconv.Atoi(c.Value); err == nil && slices.Contains(skipSteps, n) {
+			return n
+		}
+	}
+	return 0
+}
+
+// mediaOn: the device chose to show what plays in its media controls (Settings › Media controls); off at first, as
+// the silence it takes, while the room plays, pauses the device's other audio.
+func mediaOn(r *http.Request) bool {
+	c, err := r.Cookie("media")
+	return err == nil && c.Value == "on"
+}
+
+// setMedia keeps the device's choice of media controls.
+func (w *web) setMedia(rw http.ResponseWriter, r *http.Request) {
+	v := r.FormValue("media")
+	if v != "on" && v != "off" {
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	setChoice(rw, r, "media", map[bool]string{true: "on", false: ""}[v == "on"])
+	done(rw, r, "media")
+}
+
+// setSkip keeps the device's Quick skip.
+func (w *web) setSkip(rw http.ResponseWriter, r *http.Request) {
+	n, err := strconv.Atoi(r.FormValue("skip"))
+	if err != nil || !slices.Contains(skipSteps, n) {
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	setChoice(rw, r, "skip", strconv.Itoa(n))
+	done(rw, r, "skip")
+}
+
+// stepOf is the device's volume step (Settings › Volume step): 1 to 5, volStep at first.
+func stepOf(r *http.Request) int {
+	if c, err := r.Cookie("step"); err == nil {
+		if n, err := strconv.Atoi(c.Value); err == nil && n >= 1 && n <= 5 {
+			return n
+		}
+	}
+	return volStep
+}
+
+// setStep keeps the device's volume step.
+func (w *web) setStep(rw http.ResponseWriter, r *http.Request) {
+	n, err := strconv.Atoi(r.FormValue("step"))
+	if err != nil || n < 1 || n > 5 {
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	setChoice(rw, r, "step", strconv.Itoa(n))
+	done(rw, r, "volume")
+}
+
+// queue shows the room's queue, a page of pageSize from ?start=, with the track that plays marked; a tap plays one.
+func (w *web) queue(rw http.ResponseWriter, r *http.Request) {
+	start, _ := strconv.Atoi(r.URL.Query().Get("start"))
+	start = max(start, 0)
+	var p page
+	var err error
+	var isQueued bool
+	v, _ := w.start(r, "queue", func(snap snapshot) {
+		g, _, ok := chosenGroup(r, snap)
+		if !ok {
+			return
+		}
+		ctx := r.Context()
+		control := "http://" + g.Host + "/MediaServer/ContentDirectory/Control"
+		check := queueCheck(g, w.h.known)
+		p, err = browse(ctx, control, "Q:0", browseFilter, start, pageSize,
+			func(doc string) []entry { return parseDIDL(doc, check) })
+		isQueued, _ = queued(ctx, g)
+	})
+	v.Title, v.Parent, v.Up = "Queue", "Now Playing", "/now" // Now Playing, with its own way back if it had one
+	if b := r.URL.Query().Get("back"); strings.HasPrefix(b, "/now") {
+		v.Up = back(r)
+	}
+	v.Entries, v.Start, v.Count, v.Total, v.Rev = p.Entries, start, p.Total, p.Total, p.Update
+	if err != nil {
+		v.Err = v.Group.Name + " didn't answer: " + err.Error() + "."
+	}
+	if v.Plays = isQueued; !isQueued {
+		v.Now.Index = 0 // it plays something else: no track of the queue is the one playing
+	}
+	w.pager(&v, r, start, p)
+	w.render(rw, r, "queue", v)
+}
+
+// queueCheck vets the URLs in a queue: covers on the room's player or a device Deck found; a track's link as it is,
+// as only the speaker plays it (a server's file, a shared folder's, a service's).
+func queueCheck(g room, known func(string) bool) func(string) string {
+	base := &url.URL{Scheme: "http", Host: g.Host, Path: "/"}
+	return func(raw string) string {
+		if !strings.HasPrefix(raw, "http") && !strings.HasPrefix(raw, "/") {
+			return raw
+		}
+		if u := onDevice(base, raw); u != "" {
+			return u
+		}
+		if u, err := url.Parse(raw); err == nil && u.Scheme == "http" && known(u.Host) {
+			return u.String()
+		}
+		return ""
+	}
+}
+
+// queueAdd puts an album's or playlist's tracks (id), or one track (id, in level, with track), in the room's queue
+// as the ⋮ menu's choice says (how): Play now, Play next, Add to end of queue, or Replace queue, as the Sonos app's.
+func (w *web) queueAdd(rw http.ResponseWriter, r *http.Request) {
+	g, snap, ok := w.formGroup(rw, r)
+	if !ok {
+		return
+	}
+	how, id, level, title := r.FormValue("how"), r.FormValue("id"), r.FormValue("level"), r.FormValue("title")
+	s := snap.server(r.FormValue("src"))
+	if s == nil || s.Kind == kindFavorites || id == "" || !slices.Contains([]string{"now", "next", "end", "replace"}, how) {
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	wanted := always // Play next, Add to end of queue: in turn, but nothing stops them
+	if how == "now" || how == "replace" {
+		wanted = takeTurn(g) // as a play, as it's asked for: a newer one while the tracks load wins
+	}
+	ctx := context.WithoutCancel(r.Context()) // the queue fills on after the answer
+	if s.Kind == kindSpotify && r.FormValue("track") != "1" {
+		// A Spotify album or playlist whole: by its own link, one request however long (spotifyContainer).
+		if uri, meta, ok := w.sp.container(id, title); ok {
+			if err := queueContainer(ctx, g, uri, meta, how, wanted); err != nil {
+				log.Printf("queue on %s: %v", g.Name, err)
+				fail(rw, r, g.Name+" didn't take it: "+err.Error()+".")
+				return
+			}
+			w.played(rw, r, "")
+			return
+		}
+	}
+	read := func(container string) ([]entry, error) {
+		if s.Kind == kindSpotify {
+			es, _, err := w.sp.tracks(ctx, snap.Player, container, 0)
+			return es, err
+		}
+		es, _, err := allTracks(ctx, s, container, 0, w.h.known)
+		return es, err
+	}
+	var tracks []entry
+	var err error
+	if r.FormValue("track") == "1" { // one track: as its level lists it, with its link and metadata
+		n, _ := strconv.Atoi(r.FormValue("n"))
+		sorted := sorts(s, level) && orderOf(r, "tracks") != orderCustom
+		tracks, err = w.oneTrack(ctx, s, snap.Player, level, id, n, sorted)
+		if err == nil && len(tracks) == 0 { // not where its row was (the level changed): among its first maxQueue
+			var es []entry
+			if es, err = read(level); err == nil {
+				if i := slices.IndexFunc(es, func(e entry) bool { return e.ID == id }); i >= 0 {
+					tracks = es[i : i+1]
+				}
+			}
+		}
+	} else {
+		tracks, err = read(id)
+	}
+	if err != nil {
+		log.Printf("queue %s: %v", s.Name, err)
+		fail(rw, r, s.Name+" didn't answer: "+err.Error()+".")
+		return
+	}
+	if len(tracks) == 0 {
+		fail(rw, r, "Couldn't play "+cmp.Or(title, "that")+".")
+		return
+	}
+	if how == "replace" {
+		err = playTracks(ctx, g, tracks, -1, wanted) // the first, or with shuffle on a random one
+	} else {
+		err = queueTracks(ctx, g, tracks, how, wanted)
+	}
+	if err != nil {
+		log.Printf("queue on %s: %v", g.Name, err)
+		fail(rw, r, g.Name+" didn't take it: "+err.Error()+".")
+		return
+	}
+	w.played(rw, r, "")
+}
+
+// clearQueue empties the room's queue, as Clear queue asks once confirmed. As a play, it takes the room's turn: a
+// queue still filling stops, and a play or clear made elsewhere meanwhile, arriving first, isn't undone by this one.
+func (w *web) clearQueue(rw http.ResponseWriter, r *http.Request) {
+	g, _, ok := w.formGroup(rw, r)
+	if !ok {
+		return
+	}
+	if !w.queueAsShown(rw, r, g) { // before its turn: refused, it stops no fill under way
+		return
+	}
+	wanted := takeTurn(g)
+	fs := fillOf(g)
+	fs.mu.Lock()
+	var err error
+	// Again under the queue's lock, right before: a change of Deck's own meanwhile is caught too, and a speaker that
+	// doesn't answer refuses it, as before its turn. A play asked for after it goes instead, also one that took its
+	// turn during that read.
+	if wanted() && !w.queueAsShown(rw, r, g) {
+		fs.mu.Unlock()
+		return
+	}
+	if wanted() {
+		_, err = avt(r.Context(), g.Host, "RemoveAllTracksFromQueue", "")
+	}
+	fs.mu.Unlock()
+	if err != nil {
+		log.Printf("clear queue on %s: %v", g.Name, err)
+		fail(rw, r, g.Name+" didn't clear the queue: "+err.Error()+".")
+		return
+	}
+	w.played(rw, r, "")
+}
+
+// unqueue removes queue track n (from 1), that one alone, as its row's ✕ asks: by its place, with the queue's change
+// counter (rev) as the page read it, so the speaker refuses it when the queue changed meanwhile and another track
+// is at that place now, rather than taking that one.
+func (w *web) unqueue(rw http.ResponseWriter, r *http.Request) {
+	g, _, ok := w.formGroup(rw, r)
+	if !ok {
+		return
+	}
+	n, err := strconv.Atoi(r.FormValue("n"))
+	rev, revErr := strconv.ParseUint(r.FormValue("rev"), 10, 32)
+	if err != nil || n < 1 || revErr != nil || rev < 1 {
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	if _, err := avt(r.Context(), g.Host, "RemoveTrackFromQueue", "<ObjectID>Q:0/"+strconv.Itoa(n)+
+		"</ObjectID><UpdateID>"+strconv.FormatUint(rev, 10)+"</UpdateID>"); err != nil {
+		log.Printf("remove queue track %d on %s: %v", n, g.Name, err)
+		msg := g.Name + " didn't answer: " + err.Error() + "."
+		if upnpCode(err) > 0 {
+			msg = "The queue changed meanwhile; here it is as it is now."
+		}
+		fail(rw, r, msg)
+		return
+	}
+	w.played(rw, r, "")
+}
+
+// jumpTo plays queue position n (from 1), as long as the queue is as its page showed it (queueAsShown).
+func (w *web) jumpTo(rw http.ResponseWriter, r *http.Request) {
+	g, _, ok := w.formGroup(rw, r)
+	if !ok {
+		return
+	}
+	n, err := strconv.Atoi(r.FormValue("n"))
+	if err != nil || n < 1 {
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	if !w.queueAsShown(rw, r, g) {
+		return
+	}
+	ctx := r.Context()
+	isQueued, err := queued(ctx, g)
+	if err == nil {
+		err = jump(ctx, g, n, isQueued)
+	}
+	if err != nil {
+		fail(rw, r, g.Name+" didn't answer: "+err.Error()+".")
+		return
+	}
+	w.played(rw, r, "e"+strconv.Itoa(n-1))
+}
+
+// queueAsShown: the room's queue is as the form's page showed it, by its change counter (rev), so a jump or a clear
+// acts on the queue the page showed, not one changed since; else it says so, and its page shows the queue as it is.
+// A form without it, or with one that isn't a number, is refused: every page sends it. Checked right before the
+// command: no check can be one with it, as another controller may change the queue between them. A jump doesn't
+// wait for a fill under way (the queue's lock): it changes nothing in the queue, and would wait seconds for a long
+// list.
+func (w *web) queueAsShown(rw http.ResponseWriter, r *http.Request, g room) bool {
+	rev, err := strconv.ParseUint(r.FormValue("rev"), 10, 32)
+	if err != nil {
+		fail(rw, r, "The queue couldn't be checked; here it is as it is now.")
+		return false
+	}
+	now, err := queueRev(r.Context(), g)
+	switch {
+	case err != nil:
+		fail(rw, r, g.Name+" didn't answer: "+err.Error()+".")
+		return false
+	case now != rev:
+		fail(rw, r, "The queue changed meanwhile; here it is as it is now.")
+		return false
+	}
+	return true
+}
+
+// queueRev is the room's queue's change counter (its UpdateID) as the speaker has it now.
+func queueRev(ctx context.Context, g room) (uint64, error) {
+	p, err := browse(ctx, "http://"+g.Host+"/MediaServer/ContentDirectory/Control", "Q:0", browseFilter, 0, 1,
+		func(string) []entry { return nil })
+	if err != nil {
+		return 0, err
+	}
+	rev, err := strconv.ParseUint(p.Update, 10, 32)
+	if err != nil {
+		return 0, errors.New("no valid queue version in the speaker's reply")
+	}
+	return rev, nil
+}
+
+// oneTrack is track id of level where its row showed it, at place n of the level: read there, one entry, or, for a
+// level in another order than the service's (a sorted Spotify level, sorted), found in the whole level. None when
+// it isn't there now, or can't play.
+func (w *web) oneTrack(ctx context.Context, s *server, host, level, id string, n int, sorted bool) ([]entry, error) {
+	var es []entry
+	var err error
+	switch {
+	case s.Kind == kindSpotify && sorted:
+		es, err = w.sp.allKept(ctx, host, level)
+	case s.Kind == kindSpotify:
+		var p page
+		p, err = w.sp.browse(ctx, host, level, max(n, 0), 1)
+		es = p.Entries
+	default:
+		var p page
+		p, err = browse(ctx, s.Control, level, browseFilter, max(n, 0), 1, parseFunc(s, w.h.known))
+		es = p.Entries
+	}
+	if err != nil {
+		return nil, err
+	}
+	if i := slices.IndexFunc(es, func(e entry) bool { return e.ID == id && e.Playable() }); i >= 0 {
+		return es[i : i+1], nil
+	}
+	return nil, nil
+}
