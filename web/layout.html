@@ -19,6 +19,7 @@
 <title>UPnP Deck › {{with .Parent}}{{.}} › {{end}}{{.Title}}</title>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 <div class="edge"></div>
 <div class="app">
 {{template "side" .}}
@@ -51,19 +52,28 @@
    group (✓) or takes it out (○). The last room of the group stays. */}}
 {{/* Room settings, from the Rooms heading, and ⌃⌥R; on Room settings, the way
    back, so a second press closes it, as Settings' ⌃⌥,. */}}
+{{/* A pop-up's ✕, at the end of its head: the browser closes it, no script needed. */}}
+{{define "close"}}<button class="close" popovertarget="{{.}}" popovertargetaction="hide" title="Close · Esc" aria-label="Close">{{icon "close"}}</button>{{end}}
+
 {{define "tune"}}{{if .Rooms}}<a class="tune{{if eq .Page "rooms"}} on{{end}}" href="{{.RoomsLink}}" accesskey="r" title="{{if eq .Page "rooms"}}Close Room settings{{else}}Room settings{{end}} · ⌃⌥R" aria-label="{{if eq .Page "rooms"}}Close Room settings{{else}}Room settings{{end}}">{{icon "tune"}}</a>{{end}}{{end}}
 
 {{/* The app's icon: its middle, as a launcher shows it; its gradient's id apart per use (side, bar), as one in a
    hidden part (the sidebar on a phone) wouldn't paint. */}}
 {{define "mark"}}<svg class="mark" viewBox="18 18 72 72" aria-hidden="true"><defs><linearGradient id="mark-{{.}}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="108" y2="108"><stop offset="0" stop-color="#3A3B3D"/><stop offset=".55" stop-color="#232426"/><stop offset="1" stop-color="#111213"/></linearGradient></defs><rect width="108" height="108" fill="url(#mark-{{.}})"/><g transform="translate(28.65 28.65) scale(1.95)"><path fill="#FFF" d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2z"/><path fill="#48A0C7" d="M17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z"/></g></svg>{{end}}
 
-{{define "room-row"}}<div class="row room split{{if .Chosen}} on{{end}}"><button class="pick" name="id" value="{{.ID}}"{{if .Chosen}} aria-current="true"{{end}}><span class="art">{{icon .Icon}}</span><span class="txt"><span class="t">{{.Name}}</span>{{with .Model}}<span class="meta">{{.}}</span>{{end}}</span></button>{{if .Circle}}<button class="check{{if .In}} in{{end}}" name="id" value="{{.ID}}" formaction="/group?do={{if .In}}leave{{else}}join{{end}}" title="Group {{.Name}}" aria-label="Group {{.Name}}" aria-pressed="{{.In}}"{{if and .In .Only}} disabled{{end}}>{{if .In}}{{icon "check"}}{{else}}{{icon "circle"}}{{end}}</button>{{end}}</div>{{end}}
+{{/* A room: a tap on it chooses it, its circle groups it with the chosen room. In the sidebar, a room that leads a
+   group says how many more are in it, "Living Room + 1", as the sidebar has no other sign of the grouping; the
+   panel names each room alone, its circles saying the rest, and has each room's Room settings before its circle
+   (the sidebar has them by its Rooms). */}}
+{{define "room-row"}}<div class="row room split{{if .Chosen}} on{{end}}"><button class="pick" name="id" value="{{.ID}}"{{if .Chosen}} aria-current="true"{{end}}><span class="art">{{icon .Icon}}</span><span class="txt"><span class="t">{{.Name}}{{with .Plus}}<span class="plus"> + {{.}}</span>{{end}}</span>{{with .Model}}<span class="meta">{{.}}</span>{{end}}</span></button><a class="opts{{if .SetOn}} on{{end}}" href="{{.Set}}" title="{{if .SetOn}}Close Room settings{{else}}Room settings{{end}}" aria-label="{{if .SetOn}}Close Room settings{{else}}Room settings of {{.Name}}{{end}}">{{icon "tune"}}</a>{{if .Circle}}<button class="check{{if .In}} in{{end}}" name="id" value="{{.ID}}" formaction="/group?do={{if .In}}leave{{else}}join{{end}}" title="Group {{.Name}}" aria-label="Group {{.Name}}" aria-pressed="{{.In}}"{{if and .In .Only}} disabled{{end}}>{{if .In}}{{icon "check"}}{{else}}{{icon "circle"}}{{end}}</button>{{end}}</div>{{end}}
 
 {{/* The pane's header: a way up from a level below, the trail (the level above where there's room, the page's own
    name), the icons, and on a phone or tablet the sources as chips and Settings. There (without the sidebar) the
    app's icon leads, as the way home; no Up arrow, as the device's own back swipe does it; the rooms come from the
-   player's room name; a level that sorts has one ⋮ button for both its view and its sort; and Settings is the gear at
-   the end on every page, lit on Settings itself, where it closes them. On a tablet the trail starts with UPnP Deck where no level is
+   player's room name; a level that sorts has one ⋮ button for both its view and its sort; the browse pages have the
+   sources as chips and end on Settings' gear; the others (Now Playing, the Queue, Settings, Room settings) end on a
+   ✕ back to where they were opened from (round, as the gear) and have no chips; Settings' ✕ has its key (⌃⌥,), the
+   others keep it on a link seen only when focused. On a tablet the trail starts with UPnP Deck where no level is
    above, so it has two parts at most. */}}
 {{define "bar"}}<header class="bar"><div class="in">
 <div class="lead"><a class="home phone" href="/" title="Favorites · ⌥⇧H" aria-label="Favorites">{{template "mark" "bar"}}</a>{{with .Up}}<a class="icon desk" href="{{.}}" title="{{or $.UpLabel "Up"}} · Esc" aria-label="{{or $.UpLabel "Up a level"}}" aria-keyshortcuts="Escape">{{icon "back"}}</a>{{end}}<h1>{{if not .Parent}}<a class="brand phone wide" href="/" title="Favorites · ⌥⇧H">UPnP Deck</a><span class="sep phone wide">&nbsp;›</span>{{end}}{{with .Parent}}<a class="parent wide" href="{{$.Up}}">{{.}}</a><span class="sep wide">&nbsp;›</span>{{end}}<span class="title">{{.Title}}</span>{{with .Count}}<span class="count">{{num .}}</span>{{end}}{{with .Of}}<span class="count">{{.}}</span>{{end}}</h1></div>
@@ -74,9 +84,9 @@
 {{end}}{{if and .Entries (eq .Page "browse")}}<button class="icon phone" popovertarget="order" aria-haspopup="dialog" title="View{{if .Sorts}} and sort{{end}}" aria-label="View{{if .Sorts}} and sort{{end}}">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button>
 <form class="desk" method="post" action="/view"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="kind" value="{{.Kind}}"><button class="icon" accesskey="v" title="{{if .Tiles}}List{{else}}Tiles{{end}} · ⌃⌥V" aria-label="Show as {{if .Tiles}}a list{{else}}tiles{{end}}">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button></form>
 {{end}}{{if and (eq .Page "queue") .Entries}}<button class="link" popovertarget="clear" aria-haspopup="dialog">Clear queue</button>
-{{end}}<a class="icon phone{{if eq .Page "settings"}} on{{end}}" href="{{.SettingsLink}}" accesskey="," title="{{if eq .Page "settings"}}Close Settings{{else}}Settings{{end}} · ⌃⌥," aria-label="{{if eq .Page "settings"}}Close Settings{{else}}Settings{{end}}">{{icon "settings"}}</a>
+{{end}}{{if eq .Page "browse"}}<a class="icon phone" href="{{.SettingsLink}}" accesskey="," title="Settings · ⌃⌥," aria-label="Settings">{{icon "settings"}}</a>{{else if eq .Page "settings"}}<a class="icon phone" href="{{or .Up "/"}}" accesskey="," title="Close Settings · ⌃⌥," aria-label="Close Settings">{{icon "close"}}</a>{{else}}<a class="icon phone" href="{{or .Up "/"}}" title="Close · Esc" aria-label="Close">{{icon "close"}}</a><a class="phone shortcut" href="{{.SettingsLink}}" accesskey="," tabindex="-1">Settings</a>{{end}}
 </div>
-{{if .Sources}}<nav class="chips phone" aria-label="Sources">
+{{if and .Sources (eq .Page "browse")}}<nav class="chips phone" aria-label="Sources">
 {{range .Sources}}{{if eq .Path "/"}}<a class="chip heart{{if .On}} on{{end}}" href="/" title="Favorites" aria-label="Favorites"{{if .On}} aria-current="{{if $.Parent}}true{{else}}page{{end}}"{{end}}>{{if .On}}{{icon "heart-on"}}{{else}}{{icon "heart"}}{{end}}</a>
 {{else}}<a class="chip{{if .On}} on{{end}}" href="{{.Path}}"{{if .On}} aria-current="{{if $.Parent}}true{{else}}page{{end}}"{{end}}>{{.Name}}</a>
 {{end}}{{end}}</nav>{{end}}
@@ -112,7 +122,7 @@
 {{/* Mute, then the volume a step down or up, with the level between: what the group's speakers are set to. */}}
 {{define "volume"}}<button class="icon flat mute{{if .Muted}} on{{end}}" name="do" value="mute" title="{{if .Muted}}Unmute{{else}}Mute{{end}} · ⇧⌘↓" aria-label="{{if .Muted}}Unmute{{else}}Mute{{end}}" aria-keyshortcuts="Shift+Meta+ArrowDown" aria-pressed="{{.Muted}}">{{icon "volume"}}{{icon "volume-off"}}</button><span class="step"><button class="icon flat" name="do" value="down" title="Volume down · ⌥↓" aria-label="Volume down" aria-keyshortcuts="Alt+ArrowDown">{{icon "minus"}}</button><span class="level" role="status" aria-label="Volume">{{if ge .Volume 0}}{{.Volume}}{{else}}–{{end}}</span><button class="icon flat" name="do" value="up" title="Volume up · ⌥↑" aria-label="Volume up" aria-keyshortcuts="Alt+ArrowUp">{{icon "plus"}}</button></span>{{end}}
 
-{{/* The heart, with what plays: outlined while it isn't a Sonos favourite, filled in green while it is; hidden for
+{{/* The heart, with what plays: outlined while it isn't a Sonos favorite, filled in green while it is; hidden for
    what can't be one. It sends the page's one #save form. */}}
 {{define "heart"}}{{$on := eq .Heart "on"}}<button class="icon flat fave{{if $on}} on{{end}}" form="save" name="do" value="{{if $on}}remove{{else}}save{{end}}" title="{{if $on}}Remove from{{else}}Save to{{end}} Favorites · ⌥⇧B" aria-label="{{if $on}}Remove from{{else}}Save to{{end}} Favorites" aria-keyshortcuts="Alt+Shift+B"{{if not .Heart}} hidden{{end}}>{{icon "heart"}}{{icon "heart-on"}}</button>{{end}}
 
@@ -121,7 +131,7 @@
 {{/* The rooms as a panel over the page (the browser's own popover, no script): from the player's room name and the
    room on Now Playing. A tap outside it or Escape closes it; a room chosen comes back to this page. */}}
 {{define "rooms-panel"}}{{if .Rooms}}<div class="pop" id="rooms" popover role="dialog" aria-labelledby="rooms-title"{{if .Pop}} data-open{{end}}>
-<div class="list-head"><h2 id="rooms-title">Rooms</h2>{{template "tune" .}}</div>
+<div class="pop-head"><h2 id="rooms-title">Rooms</h2>{{template "close" "rooms"}}</div>
 <form class="list" method="post" action="/room"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="pop" value="1"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="with" value="{{.Group.ID}}">
 {{range .Rooms}}{{template "room-row" .}}
 {{end}}</form>
@@ -131,32 +141,39 @@
 {{/* Before a room that plays joins the group: a panel over the page, without a script too (open as it comes); Cancel
    closes it, Group sends the answer. */}}
 {{define "ask"}}{{with .Ask}}<dialog class="pop ask confirm" open aria-labelledby="ask-title">
-<h2 id="ask-title">Group {{.Name}}?</h2>
+<div class="pop-head"><h2 id="ask-title">Group {{.Name}}?</h2><form method="dialog"><button class="close" title="Close · Esc" aria-label="Close">{{icon "close"}}</button></form></div>
 <p class="meta">{{.Name}} is playing something else. It will stop that and play along with {{.Group}}.</p>
 <div class="inline end"><form method="dialog"><button class="pill" autofocus>Cancel</button></form><form method="post" action="/group"><input type="hidden" name="back" value="{{$.Here}}"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="with" value="{{.With}}"><input type="hidden" name="room" value="{{$.RoomID}}"><input type="hidden" name="sure" value="1"><input type="hidden" name="do" value="join">{{if .Pop}}<input type="hidden" name="pop" value="1">{{end}}<button class="pill primary">Group</button></form></div>
 </dialog>
 {{end}}{{end}}
 
-{{/* A level's sort, from the sort button in the header, as a panel as the rooms': Custom (as the service sends it),
-   Title, and Artist where rows have one; per device, once for lists of tracks and once for the rest. On a phone or
-   tablet, every level's view button (the view it would switch to, as the desktop's Tiles/List) opens it, with the view
-   (List or Tiles) above it. */}}
-{{define "order-panel"}}{{if and .Entries (eq .Page "browse")}}<div class="pop" id="order" popover role="dialog" aria-labelledby="{{if .Sorts}}order-title{{else}}view-title{{end}}">
-<div class="part phone"><h2 id="view-title">View</h2>
-<form class="segs" method="post" action="/view" aria-labelledby="view-title"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="kind" value="{{.Kind}}"><button class="seg{{if not .Tiles}} on{{end}}" name="view" value="list" aria-pressed="{{not .Tiles}}">List</button><button class="seg{{if .Tiles}} on{{end}}" name="view" value="tiles" aria-pressed="{{.Tiles}}">Tiles</button></form></div>
-{{if .InLibrary}}<div class="part phone"><h2 id="scan-title">Music library</h2>
-<form method="post" action="/library/scan"><input type="hidden" name="back" value="{{.Here}}"><button class="pill"{{if .Scanning}} disabled{{end}}>{{if .Scanning}}Scanning for new content…{{else}}Scan for new content{{end}}</button></form></div>
-{{end}}{{if .Sorts}}<div class="part"><h2 id="order-title">Sort</h2>
-<form class="segs" method="post" action="/order" aria-labelledby="order-title"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="kind" value="{{.Kind}}">
-<button class="seg{{if eq .Order 0}} on{{end}}" name="order" value="custom" aria-pressed="{{eq .Order 0}}">Custom</button><button class="seg{{if eq .Order 1}} on{{end}}" name="order" value="title" aria-pressed="{{eq .Order 1}}">Title</button>{{if .Artists}}<button class="seg{{if eq .Order 2}} on{{end}}" name="order" value="artist" aria-pressed="{{eq .Order 2}}">Artist</button>{{end}}
-</form></div>
+{{/* A level's view and sort, as the Queue's panel: a card of rows, each with its glyph, the chosen one in the accent
+   as the chosen room's; the head the first section's name and the ✕, the next sections' names above their cards, as
+   the sidebar's lists. Sort, from the sort button in the header: Custom (as the service sends it), Title, and Artist
+   where rows have one; per device, once for lists of tracks and once for the rest. On a phone or tablet, every
+   level's view button (the view it would switch to, as the desktop's Tiles/List) opens it, with View (Tiles, then
+   List) first, and on the Music library's top level its scan. */}}
+{{define "order-panel"}}{{if and .Entries (eq .Page "browse")}}<div class="pop" id="order" popover role="dialog" aria-labelledby="order-head">
+<div class="pop-head"><h2 id="order-head"><span class="phone">View</span>{{if .Sorts}}<span class="desk">Sort</span>{{end}}</h2>{{template "close" "order"}}</div>
+<form class="list phone" method="post" action="/view" aria-label="View"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="kind" value="{{.Kind}}">
+<button class="row{{if .Tiles}} on{{end}}" name="view" value="tiles" aria-pressed="{{.Tiles}}"><span class="art">{{icon "grid"}}</span><span class="txt"><span class="t">Tiles</span></span></button>
+<button class="row{{if not .Tiles}} on{{end}}" name="view" value="list" aria-pressed="{{not .Tiles}}"><span class="art">{{icon "list"}}</span><span class="txt"><span class="t">List</span></span></button>
+</form>
+{{if .Library}}<h2 class="phone">Music library</h2>
+<form class="list phone" method="post" action="/library/scan"><input type="hidden" name="back" value="{{.Here}}"><button class="row"{{if .Scanning}} disabled{{end}}><span class="art">{{icon "refresh"}}</span><span class="txt"><span class="t">{{if .Scanning}}Scanning for new content…{{else}}Scan for new content{{end}}</span></span></button></form>
+{{end}}{{if .Sorts}}<h2 class="phone">Sort</h2>
+<form class="list" method="post" action="/order" aria-label="Sort"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="kind" value="{{.Kind}}">
+<button class="row{{if eq .Order 0}} on{{end}}" name="order" value="custom" aria-pressed="{{eq .Order 0}}"><span class="art">{{icon "sort"}}</span><span class="txt"><span class="t">Custom</span></span></button>
+<button class="row{{if eq .Order 1}} on{{end}}" name="order" value="title" aria-pressed="{{eq .Order 1}}"><span class="art">{{icon "title"}}</span><span class="txt"><span class="t">Title</span></span></button>
+{{if .Artists}}<button class="row{{if eq .Order 2}} on{{end}}" name="order" value="artist" aria-pressed="{{eq .Order 2}}"><span class="art">{{icon "person"}}</span><span class="txt"><span class="t">Artist</span></span></button>
+{{end}}</form>
 {{end}}</div>
 {{end}}{{end}}
 
 {{/* Clear queue, asked first, as the Sonos app asks: when the room plays its queue, the music stops. */}}
 {{define "clear-panel"}}{{if and (eq .Page "queue") .Entries}}<div class="pop confirm" id="clear" popover role="dialog" aria-labelledby="clear-title">
-<h2 id="clear-title">Clear queue</h2>
-<p class="meta">Are you sure you want to remove all tracks in the queue?{{if .Plays}} The playback will stop.{{end}}</p>
+<div class="pop-head"><h2 id="clear-title">Clear queue</h2>{{template "close" "clear"}}</div>
+<p class="meta">Are you sure you want to remove all tracks in the queue?{{if .Plays}} Playback will stop.{{end}}</p>
 <div class="inline end"><button class="pill" popovertarget="clear" popovertargetaction="hide">Cancel</button><form method="post" action="/queue/clear"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="rev" value="{{.Rev}}"><button class="pill primary">Clear all</button></form></div>
 </div>
 {{end}}{{end}}
@@ -165,7 +182,7 @@
    choices as rows under it, each with its glyph, as the rooms'; the script fills in the item and opens it; without
    the script, the page with it open (?act=), and a way back. */}}
 {{define "act-panel"}}{{if and .Entries (eq .Page "browse") (not .Fav)}}{{if .Act}}<dialog class="pop ask act" open aria-labelledby="act-title">{{else}}<div class="pop act" id="act" popover role="dialog" aria-labelledby="act-title">{{end}}
-<h2 id="act-title">Queue</h2>
+<div class="pop-head"><h2 id="act-title">Queue</h2>{{if .Act}}<a class="close" href="{{.ActBack}}" title="Close · Esc" aria-label="Close">{{icon "close"}}</a>{{else}}{{template "close" "act"}}{{end}}</div>
 <form class="list acts" method="post" action="/queue/add"><input type="hidden" name="back" value="{{.ActBack}}"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="n" value="{{if .Act}}{{.ActN}}{{end}}"><input type="hidden" name="src" value="{{.Slug}}"><input type="hidden" name="level" value="{{.Level}}"><input type="hidden" name="id" value="{{with .Act}}{{.ID}}{{end}}"><input type="hidden" name="track" value="{{with .Act}}{{if .Container}}0{{else}}1{{end}}{{end}}"><input type="hidden" name="title" value="{{with .Act}}{{.Title}}{{end}}">
 <button class="row" name="how" value="now"><span class="art">{{icon "play"}}</span><span class="txt"><span class="t">Play now</span></span></button>
 <button class="row" name="how" value="next"><span class="art">{{icon "queue-next"}}</span><span class="txt"><span class="t">Play next</span></span></button>

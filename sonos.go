@@ -235,8 +235,8 @@ type nowPlaying struct {
 	HasMode         bool
 	Can             can     // what the speaker takes now (full); all, when not read
 	StopOnly        bool    // what plays stops rather than pauses: it takes Stop but not Pause (full)
-	Heart           string  // "on" for a favourite, "off" for what could be one, "" for neither (see heart)
-	item            playing // to save it as a favourite
+	Heart           string  // "on" for a favorite, "off" for what could be one, "" for neither (see heart)
+	item            playing // to save it as a favorite
 }
 
 // can is what the player's buttons may do now, as the speaker allows it (GetCurrentTransportActions): Play/Pause,

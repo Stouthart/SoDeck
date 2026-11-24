@@ -84,11 +84,11 @@ func TestSpotifyHeart(t *testing.T) {
 	for _, want := range []string{esc(saved), "<r:description>Spotify</r:description>", spotifyProtocol,
 		esc(`id="10032028spotify%3Atrack%3A0iASDY9Yk0u77K6lrRq8tt"`), "SA_RINCON2311_X_#Svc2311-cc4aaf16-Token"} {
 		if !strings.Contains(d, want) {
-			t.Errorf("saved favourite lacks %q:\n%s", want, d)
+			t.Errorf("saved favorite lacks %q:\n%s", want, d)
 		}
 	}
 	if spotifyFav("x-sonos-vli:RINCON_X:2,spotify:abc", "Spotify", "", "0") != "" {
-		t.Error("Spotify Connect saved as a favourite")
+		t.Error("Spotify Connect saved as a favorite")
 	}
 	if m := spotifyTag.FindStringSubmatch("<desc>SA_RINCON2311_X_#Svc2311-cc4aaf16-Token</desc>"); m == nil || m[3] != "cc4aaf16" {
 		t.Errorf("account %v", m)

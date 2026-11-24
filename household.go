@@ -27,7 +27,7 @@ const (
 	kindSpotify
 )
 
-// server is a source to browse: a UPnP media server, or the household's music library or favourites, which a player
+// server is a source to browse: a UPnP media server, or the household's music library or favorites, which a player
 // serves. Slug is its address in Deck, as /minimserver.
 type server struct {
 	Slug, Name, Detail string
@@ -61,7 +61,7 @@ type household struct {
 
 	scanMu sync.Mutex // one search at a time
 	titles sync.Map   // titleKey → node: what browsing has seen, for the trail
-	favs   favs       // what the heart knows of the favourites
+	favs   favs       // what the heart knows of the favorites
 	svc    services   // the music services' names
 	sp     *spotify   // Spotify, a source while linked
 }
@@ -125,7 +125,7 @@ func (h *household) wait(ctx context.Context, d time.Duration) {
 	}
 }
 
-// scan searches the network for Sonos players and media servers. The household (rooms, music library, favourites)
+// scan searches the network for Sonos players and media servers. The household (rooms, music library, favorites)
 // comes from the first player that answers; every server's description is read side by side.
 func (h *household) scan(ctx context.Context) {
 	h.scanMu.Lock()
@@ -358,7 +358,7 @@ func (h *household) known(host string) bool {
 	return false
 }
 
-// server is the source at slug; "" is the favourites.
+// server is the source at slug; "" is the favorites.
 func (s snapshot) server(slug string) *server {
 	if slug == "" {
 		return s.Favorites

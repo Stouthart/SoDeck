@@ -8,9 +8,11 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"html/template"
+	"io"
 	"io/fs"
 	"log"
 	"maps"
@@ -65,7 +67,7 @@ type view struct {
 	Now       nowPlaying
 	// The browse pages.
 	Slug      string
-	Fav       bool   // the favourites: their entries play as favourites
+	Fav       bool   // the favorites: their entries play as favorites
 	Level     string // the level's container id, for Play
 	Start     int    // the page's first entry's place in its level
 	Group     room   // the group the player controls
@@ -90,23 +92,23 @@ type view struct {
 	UpLabel   string // what Up does, for a screen reader: "Up a level" unless it says otherwise
 	Logo      string // the logo's address, while it shows in the sidebar; "" for none
 	LogoV     string // Settings: the logo's address, shown or not
-	LogoOn    bool   // Settings: it shows
+	LogoOn    bool   // Settings: it shows on this device
 	LogoIs    string // Settings: its type and size
 	Step      int    // Settings: the device's volume step
 	Skip      int    // the device's Quick skip: Now Playing's buttons, and Settings; 0 for off
 	Ask       *ask   // a question before a room joins the group, or nil
 	Pop       bool   // the rooms panel opens again, after a room was grouped from it
-	Favs      string // the favourites' page: their change counter as read, which the page's script follows
-	Of        string // after the title, in grey: Room settings' room
+	Favs      string // the favorites' page: their change counter as read, which the page's script follows
+	Of        string // after the title, in gray: Room settings' room
 	Rev       string // the queue's change counter as read, which a ✕ sends along
 	Plays     bool   // the room plays its queue: clearing it stops the music
 	Covers    string // Settings: the covers' copies, how many and how much
-	CoversAre string // its colour: good while copies are kept, warn while the drive is too full for new ones
+	CoversAre string // its color: good while copies are kept, warn while the drive is too full for new ones
 	Media     bool   // the device shows what plays in its media controls (Settings › Media controls; live.js)
 	Act       *entry // the entry whose queue choices show as a page (?act=, without the script), or nil
 	ActBack   string // this page without them, where those choices come back to
-	Library   bool   // the Music library's top level: its Scan for new content as a header icon (with the sidebar)
-	InLibrary bool   // any level of it: the scan in the ⋮ panel, and whether one runs
+	Library   bool   // the Music library's top level: its Scan for new content (a header icon, or a row in the ⋮ panel)
+	InLibrary bool   // any level of it: whether a scan runs
 	Scanning  bool
 	Chain     bool // a Spotify level: its links carry its path (Trail, see Link)
 	Sorts     bool // the level can be put in order: its order (Custom order, Title or Artist), and whether Artist can
@@ -125,6 +127,9 @@ type view struct {
 type roomRow struct {
 	ID, Name, Model, Icon    string
 	Chosen, In, Circle, Only bool
+	Plus                     int    // the other rooms in the group this one leads, the sidebar's "+ 1"; 0 for none
+	Set                      string // its Room settings, from its row in the rooms panel; on them, the way back
+	SetOn                    bool   // its Room settings are open
 }
 
 type sourceRow struct {
@@ -286,7 +291,7 @@ func newWeb(h *household, st *store, poll time.Duration) *web {
 
 func (w *web) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", w.browse) // the favourites
+	mux.HandleFunc("GET /{$}", w.browse) // the favorites
 	mux.HandleFunc("GET /{slug}", w.browse)
 	mux.HandleFunc("GET /now", w.now)
 	mux.HandleFunc("POST /room", w.chooseRoom)
@@ -315,9 +320,11 @@ func (w *web) routes() http.Handler {
 	mux.HandleFunc("GET /art", w.art)
 	// The tab's icon where a browser looks for it first, as some do, before the page names it: the same PNG.
 	mux.HandleFunc("GET /favicon.ico", func(rw http.ResponseWriter, r *http.Request) {
-		rw.Header().Set("Content-Type", "image/png")
-		rw.Header().Set("Cache-Control", "public, max-age=86400")
-		rw.Write(w.favicon)
+		hd := rw.Header()
+		hd.Set("Content-Type", "image/png")
+		hd.Set("Cache-Control", "public, max-age=86400")
+		hd.Set("ETag", `"`+w.assetHash+`"`) // so asking whether it changed gets a 304
+		http.ServeContent(rw, r, "", time.Time{}, bytes.NewReader(w.favicon))
 	})
 	mux.HandleFunc("POST /play", w.play)
 	mux.HandleFunc("POST /play/favorite", w.playFav)
@@ -338,7 +345,44 @@ func (w *web) routes() http.Handler {
 		}
 		w.static.ServeHTTP(rw, r)
 	})))
-	return http.NewCrossOriginProtection().Handler(headers(gzipped(mux)))
+	// The security headers on every answer, a refused cross-site post's too.
+	return headers(http.NewCrossOriginProtection().Handler(smallForms(gzipped(mux), "/settings/logo")))
+}
+
+// maxForm is the most a form other than an upload may send: far more than any of them does.
+const maxForm = 64 << 10
+
+// smallForms reads every posted form but an upload whole before its handler does, 64 KB at most: FormValue would read
+// a post of any size (a file part in it even onto the disk, which on the router is its memory) and leave out what it
+// couldn't parse. A form too large is refused (413), and one that isn't well-formed (400); the uploads keep their own
+// limits.
+func smallForms(h http.Handler, uploads ...string) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && !slices.Contains(uploads, r.URL.Path) {
+			r.Body = http.MaxBytesReader(rw, r.Body, maxForm)
+			// A plain form first: ParseMultipartForm alone would drop its error for ErrNotMultipart. Then the rest of
+			// the body, which the multipart parser leaves after the closing boundary: the whole of it counts.
+			err := r.ParseForm()
+			if err == nil {
+				if err = r.ParseMultipartForm(maxForm); errors.Is(err, http.ErrNotMultipart) {
+					err = nil
+				}
+			}
+			if err == nil {
+				_, err = io.Copy(io.Discard, r.Body)
+			}
+			var tooLarge *http.MaxBytesError
+			switch {
+			case errors.As(err, &tooLarge):
+				http.Error(rw, "That form is too large.", http.StatusRequestEntityTooLarge)
+				return
+			case err != nil:
+				http.Error(rw, "Bad form.", http.StatusBadRequest)
+				return
+			}
+		}
+		h.ServeHTTP(rw, r)
+	})
 }
 
 // headers adds the security headers every response gets: Deck's own script alone, and a referrer for Deck itself alone.
@@ -366,8 +410,8 @@ func (w *web) start(r *http.Request, page string, work func(snapshot)) (view, sn
 	w.h.wait(ctx, firstWait)
 	snap := w.h.snapshot(ctx)
 	v := view{Page: page, Here: r.URL.RequestURI(), Searching: !snap.Scanned, Skip: skipOf(r), Media: mediaOn(r)}
-	if s := w.st.get(); s.Logo != "" {
-		v.LogoV, v.LogoOn, v.LogoIs = "/logo?v="+s.LogoV, !s.HideLogo, logoKind(s)
+	if lg, _ := w.st.logo(); lg.File != "" { // the logo, unless this device hides it
+		v.LogoV, v.LogoOn, v.LogoIs = "/logo?v="+lg.V, !logoHidden(r), logoKind(lg)
 		if v.LogoOn {
 			v.Logo = v.LogoV
 		}
@@ -375,10 +419,18 @@ func (w *web) start(r *http.Request, page string, work func(snapshot)) (view, sn
 	g, chosen, ok := chosenGroup(r, snap)
 	v.HasRoom, v.Group, v.Groups, v.RoomID = ok, g, snap.Topo.groupsKey(), chosen
 	members := snap.Topo.members(g.ID)
+	leads := map[string]int{} // a group's leading room, with the other rooms in it
+	for _, gr := range snap.Topo.Groups {
+		leads[gr.ID] = gr.Members
+	}
 	for _, rm := range snap.Topo.Rooms {
 		model := snap.Models[rm.ID]
-		v.Rooms = append(v.Rooms, roomRow{rm.ID, rm.Name, model, product(model), rm.ID == chosen,
-			slices.Contains(members, rm.ID), len(snap.Topo.Rooms) > 1, len(members) == 1})
+		v.Rooms = append(v.Rooms, roomRow{ID: rm.ID, Name: rm.Name, Model: model, Icon: product(model),
+			Chosen: rm.ID == chosen, In: slices.Contains(members, rm.ID), Circle: len(snap.Topo.Rooms) > 1,
+			Only: len(members) == 1, Plus: leads[rm.ID]})
+	}
+	if page != "rooms" { // Room settings makes its own, back to where they were opened from
+		v.roomSetLinks("", v.Here)
 	}
 	if snap.Favorites != nil {
 		v.Sources = append(v.Sources, sourceRow{Path: "/", Name: "Favorites", Icon: "heart"})
@@ -548,8 +600,8 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 		v.Kind = "tracks"
 	}
 	v.Tiles = tiles(r, v.Kind)
-	// The scan is the whole library's: in a phone's or tablet's ⋮ panel on every level (InLibrary), as a header icon
-	// with the sidebar on the top level alone (Library); a scan running shows on every level.
+	// The scan is the whole library's, offered on its top level alone (Library): a header icon with the sidebar, a row
+	// in a phone's or tablet's ⋮ panel without; a scan running shows on every level (InLibrary).
 	v.Library = s.Kind == kindLibrary && level == "0"
 	if v.InLibrary = s.Kind == kindLibrary; v.InLibrary {
 		var said string
@@ -844,7 +896,7 @@ func theme(r *http.Request) string {
 	return ""
 }
 
-// back is where a form comes back to: a path on this site, or the favourites.
+// back is where a form comes back to: a path on this site, or the favorites.
 func back(r *http.Request) string {
 	v := r.FormValue("back")
 	if !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") || strings.ContainsAny(v, "\\\t\r\n") {

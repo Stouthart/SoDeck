@@ -1,5 +1,5 @@
 // Command upnp-deck plays a home network's music on Sonos speakers from a browser: it finds the rooms and the UPnP
-// servers, browses MinimServer, the Sonos music library and favourites, and serves it all as a web page. Every
+// servers, browses MinimServer, the Sonos music library and favorites, and serves it all as a web page. Every
 // request to a device goes from here; the browser only talks to Deck.
 package main
 
@@ -16,7 +16,7 @@ import (
 )
 
 // version is Deck's version, shown in Settings.
-const version = "1.0"
+const version = "1.1"
 
 func main() {
 	addr := flag.String("addr", ":8788", "listen `address`")

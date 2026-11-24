@@ -189,7 +189,7 @@ func attr(e xml.StartElement, name string) string {
 }
 
 // device is a UPnP device as its description has it: a media server, or a Sonos player's own, which serves the
-// household's music library and favourites.
+// household's music library and favorites.
 type device struct {
 	UDN, Name, Host string
 	Control         string // its ContentDirectory's control URL
@@ -341,10 +341,10 @@ type page struct {
 	Entries  []entry
 	Returned int
 	Total    int
-	Update   string // the container's change counter (UpdateID), as the favourites' page follows them
+	Update   string // the container's change counter (UpdateID), as the favorites' page follows them
 }
 
-// browseFilter is only what the rows and playback use: a server that honours it leaves genre and date off the wire.
+// browseFilter is only what the rows and playback use: a server that honors it leaves genre and date off the wire.
 const browseFilter = "dc:title,dc:creator,upnp:artist,upnp:album,upnp:class,upnp:albumArtURI," +
 	"upnp:albumArtURI@dlna:profileID,upnp:originalTrackNumber,upnp:originalDiscNumber,res,res@protocolInfo," +
 	"res@sampleFrequency,res@bitsPerSample,res@duration,@childCount"

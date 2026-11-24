@@ -159,7 +159,7 @@ func (sp *spotify) all(ctx context.Context, host, id string) ([]entry, error) {
 	return out, nil
 }
 
-// favoritesAll reads the household's favourites whole, over their pages, only forward; with the first page's change
+// favoritesAll reads the household's favorites whole, over their pages, only forward; with the first page's change
 // counter, which their page follows.
 func favoritesAll(ctx context.Context, s *server, known func(string) bool) (page, error) {
 	var out page

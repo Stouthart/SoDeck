@@ -59,7 +59,7 @@ const didlHead = `<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/
 	`xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/">`
 
 // benchTrack is track i of an album on MinimServer at ms: a CD's, every fourth one a 96 kHz file (too high for the
-// speakers, greyed out).
+// speakers, grayed out).
 func benchTrack(ms string, i int, id string) string {
 	hz, bits := "44100", "16"
 	if i%4 == 0 {
@@ -99,7 +99,7 @@ func newBench(b *testing.B) (http.Handler, func()) {
 		meta := didlHead + `<item id="album` + fmt.Sprint(i) + `" parentID="0"><dc:title>Album ` + fmt.Sprint(i) +
 			`</dc:title><upnp:class>object.container.album.musicAlbum</upnp:class><desc id="cdudn" ` +
 			`nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">uuid:minim</desc></item></DIDL-Lite>`
-		favs.WriteString(`<item id="FV:2/` + fmt.Sprint(i) + `" parentID="FV:2" restricted="false"><dc:title>Favourite ` +
+		favs.WriteString(`<item id="FV:2/` + fmt.Sprint(i) + `" parentID="FV:2" restricted="false"><dc:title>Favorite ` +
 			fmt.Sprint(i) + `</dc:title><upnp:class>object.itemobject.item.sonos-favorite</upnp:class><r:ordinal>` +
 			fmt.Sprint(i) + `</r:ordinal><res protocolInfo="x-rincon-cpcontainer:*:*:*">x-rincon-cpcontainer:album` +
 			fmt.Sprint(i) + `</res><upnp:albumArtURI>http://` + ms + `/a/` + fmt.Sprint(i) + `.jpg</upnp:albumArtURI>` +

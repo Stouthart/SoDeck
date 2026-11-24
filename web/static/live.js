@@ -1,5 +1,5 @@
 // Deck's one script. What plays follows the room as it changes (server-sent events from /events), the progress moves
-// every second, the player's buttons, the heart and a tap on a track or favourite act without a new page, Now Playing
+// every second, the player's buttons, the heart and a tap on a track or favorite act without a new page, Now Playing
 // seeks, and the player has its keys. Without it, every page works by its forms and links alone, with their access
 // keys.
 "use strict";
@@ -18,7 +18,7 @@
   let st = null;     // the room's last state, as /events sent it
   let at = 0;        // when it came, to move the position on from
   let seeking = -1;  // the position the seek bar is dragged to, or -1
-  let seekCancelled = false; // the drag under way was ended (cancelSeek): the rest of it moves nothing
+  let seekCanceled = false; // the drag under way was ended (cancelSeek): the rest of it moves nothing
   let seekPreview = null;    // a seek sent, { to, from, at }: the bar shows it till the room answers (below)
   let volTo = null, volBusy = false, volTimer = 0; // Now Playing's volume slider (below)
   let heartBusy = false;     // the heart's tap on its way: another one waits for its answer
@@ -31,7 +31,7 @@
   // cancelSeek ends a drag without a seek: the track changed under it, the room no longer seeks, or the page was
   // read again.
   function cancelSeek() {
-    if (seeking >= 0) seekCancelled = true;
+    if (seeking >= 0) seekCanceled = true;
     seeking = -1;
   }
 
@@ -99,7 +99,7 @@
 
   // show puts a new state on the page; one that needs other parts (the room failing, answering again, or gone from
   // the household) a new page. Another track, or seeking no longer taken, ends a drag; the queue's row is marked
-  // again when the track moves; the favourites are read again unless a new grouping has the page read already.
+  // again when the track moves; the favorites are read again unless a new grouping has the page read already.
   function show(s) {
     const was = st;
     st = s;
@@ -139,7 +139,7 @@
     label(".play", !s.playing ? "Play" : s.stopOnly ? "Stop" : "Pause", "Space");
     flag(".mute", "on", s.muted);
     label(".mute", s.muted ? "Unmute" : "Mute", "⇧⌘↓");
-    // What the speaker takes now: the rest greys out, as the TV input's Pause, Previous and Next; the play mode is the
+    // What the speaker takes now: the rest grays out, as the TV input's Pause, Previous and Next; the play mode is the
     // queue's alone. A state without it (an older Deck) leaves every button as it is.
     const can = s.can || {};
     each(".play", e => e.disabled = can.toggle === false);
@@ -251,7 +251,7 @@
   // are now; a note showing stays. Asked while a read is under way, it reads once more after it, one read for all
   // asking then (followup), so what changed meanwhile isn't lost. false when it couldn't.
   let reading = null, followup = null, queueRemoving = false;
-  const gone = new Set(); // favourites whose ✕ was tapped, while their removal is on its way: their rows stay gone
+  const gone = new Set(); // favorites whose ✕ was tapped, while their removal is on its way: their rows stay gone
   function reread() {
     if (followup) return followup;
     if (reading) {
@@ -286,16 +286,18 @@
       if (queueRemoving) restRemovals(n, true);
       cancelSeek();
       const note = document.getElementById("live-note");
+      const focused = document.activeElement === m; // by Skip to content: the new main takes it, where it is
       m.replaceWith(document.adoptNode(n));
+      if (focused) n.focus({ preventScroll: true });
       if (note) (n.querySelector(".cover-fit") || n).prepend(note); // where it was: Now Playing's on the cover
       document.querySelector(".bar h1").replaceWith(document.adoptNode(h));
       for (const sel of [".side-body", ".bar .chips", ".bar .actions"]) {
         const o = document.querySelector(sel), x = d.querySelector(sel);
         if (o && x) o.replaceWith(document.adoptNode(x));
       }
-      // The rooms panel's rows, in place: it stays open, if it is.
-      const ro = document.getElementById("rooms"), rx = d.getElementById("rooms");
-      if (ro && rx) ro.replaceChildren(...Array.from(rx.childNodes, c => document.adoptNode(c)));
+      // The rooms panel's rows, in place: it stays open, if it is, and its head (a focused ✕) as it is.
+      const ro = document.querySelector("#rooms > form"), rx = d.querySelector("#rooms > form");
+      if (ro && rx) ro.replaceWith(document.adoptNode(rx));
       // The pager after main, and the hidden forms and Clear queue's question, as the page has them now (the queue's
       // change counter, the room): replaced, gone or new; an open question stays as it is.
       const po = document.querySelector("main + .pager"), px = d.querySelector("main + .pager");
@@ -322,7 +324,7 @@
     }
   }
 
-  // The favourites' page, open while they change (by the heart, a ✕, or elsewhere, as in the Sonos app): its list
+  // The favorites' page, open while they change (by the heart, a ✕, or elsewhere, as in the Sonos app): its list
   // and count are read again; while a read is under way, after it (reread), as the stream sends a change once.
   function favs(rev) {
     if (rev && document.getElementById("unfav") && document.querySelector("main")?.dataset.favs !== rev) reread();
@@ -388,7 +390,10 @@
     // On Now Playing it goes after a few seconds.
     if (n.closest(".now-page")) {
       clearTimeout(note.timer); // the fade's either stage, an earlier note's: this one stays its four seconds
-      note.timer = setTimeout(() => { n.classList.add("going"); note.timer = setTimeout(() => n.remove(), 300); }, 4000);
+      note.timer = setTimeout(() => {
+        n.classList.add("going"); // then gone once it has faded: its fade's length is style.css's (0 for less motion)
+        note.timer = setTimeout(() => n.remove(), parseFloat(getComputedStyle(n).transitionDuration) * 1000);
+      }, 4000);
     }
   }
 
@@ -414,8 +419,8 @@
     }
   }
 
-  // The player's buttons, the heart, a track or favourite, a queue's track: in place. The heart turns at once, then
-  // shows the favourites as Deck read them after the save, or as it was when it failed. Other forms (a room,
+  // The player's buttons, the heart, a track or favorite, a queue's track: in place. The heart turns at once, then
+  // shows the favorites as Deck read them after the save, or as it was when it failed. Other forms (a room,
   // grouping, the view, Settings) still bring a new page.
   document.addEventListener("submit", async e => {
     const f = e.target, b = e.submitter;
@@ -439,7 +444,7 @@
       }
       return;
     }
-    // A favourite's ✕: the row goes at once; the list comes back as it is when the removal fails. The forms go by
+    // A favorite's ✕: the row goes at once; the list comes back as it is when the removal fails. The forms go by
     // their id attribute: the ✕ buttons, named id, shadow f.id.
     if (f.matches("#unfav") && b) {
       const id = b.value;
@@ -493,7 +498,7 @@
   // The rooms panel opens again after a room was grouped from it (not with the sidebar, which has the rooms).
   { const p = document.querySelector("[popover][data-open]"); if (p && !(p.id === "rooms" && sided())) p.showPopover(); }
 
-  // allowed: whether the speaker takes the player's do now, as the page's buttons show it (greyed out or not): none
+  // allowed: whether the speaker takes the player's do now, as the page's buttons show it (grayed out or not): none
   // for a room not answering, seeking only with a length; all before the first state.
   function allowed(name) {
     if (!document.documentElement.dataset.room) return false;
@@ -511,7 +516,7 @@
   }
 
   // press presses the player's button do, where the page has one (it fades until the room answers, as clicked), or
-  // sends it; one the speaker doesn't take now (allowed) does nothing, as its greyed button.
+  // sends it; one the speaker doesn't take now (allowed) does nothing, as its grayed button.
   function press(name) {
     if (!allowed(name) || !document.querySelector(".ctl, .controls")) return;
     const b = document.querySelector(".ctl button[value='" + name + "'], .controls button[value='" + name + "']");
@@ -665,14 +670,14 @@
 
   // Seeking: dragging shows where it would go; letting go (or a key) goes there. Listened for on the document, as a
   // page read again in place (reread) brings a new seek bar.
-  document.addEventListener("pointerdown", e => { if (e.target.matches(".seek")) seekCancelled = false; });
+  document.addEventListener("pointerdown", e => { if (e.target.matches(".seek")) seekCanceled = false; });
   document.addEventListener("keydown", e => {
-    if (e.target.matches(".seek") && !e.repeat && /^(Arrow|Home$|End$|Page)/.test(e.key)) seekCancelled = false;
+    if (e.target.matches(".seek") && !e.repeat && /^(Arrow|Home$|End$|Page)/.test(e.key)) seekCanceled = false;
   });
   document.addEventListener("pointercancel", e => { if (e.target.matches(".seek")) { cancelSeek(); tick(); } });
   document.addEventListener("input", e => {
     if (!e.target.matches(".seek") || !allowed("seek")) return;
-    if (!seekCancelled) seeking = +e.target.value;
+    if (!seekCanceled) seeking = +e.target.value;
     tick();
   });
   // The bar shows the place sent (seekPreview) till the room answers: taken, it's the room's place from then on, heard

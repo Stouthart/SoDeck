@@ -33,7 +33,7 @@ var (
 )
 
 // quality is a track's as the speaker plays it: its bit depth and rate as it reports them, and whether it's lossless;
-// and its cover on Spotify's servers, as the Sonos app saves a favourite of it, when the reply has one.
+// and its cover on Spotify's servers, as the Sonos app saves a favorite of it, when the reply has one.
 type quality struct {
 	bits, hz int
 	lossless bool
@@ -98,7 +98,7 @@ func (qs *qualities) of(ctx context.Context, g room, uri string) (quality, bool)
 	qs.mu.Lock()
 	defer qs.mu.Unlock()
 	switch {
-	case err != nil && ctx.Err() != nil: // the page asking left: nothing learnt
+	case err != nil && ctx.Err() != nil: // the page asking left: nothing learned
 	case err != nil:
 		delete(qs.groups, g.Host)
 		qs.again[g.Host] = time.Now().Add(map[bool]time.Duration{true: qualityRefused, false: qualityAgain}[errors.Is(err, errKey)])

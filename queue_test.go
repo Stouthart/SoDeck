@@ -161,7 +161,7 @@ func TestControlRefused(t *testing.T) {
 	req.AddCookie(&http.Cookie{Name: "note", Value: url.QueryEscape("Not supported on this source.")})
 	page := httptest.NewRecorder()
 	app.ServeHTTP(page, req)
-	if !strings.Contains(page.Body.String(), `<main class="now-page">
+	if !strings.Contains(page.Body.String(), `<main class="now-page" id="main" tabindex="-1">
 <p class="note err" role="alert">Not supported on this source.</p>`) {
 		t.Errorf("Now Playing without its note:\n%.600s", page.Body.String()[strings.Index(page.Body.String(), "<main"):])
 	}

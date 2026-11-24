@@ -357,7 +357,7 @@ func (sp *spotify) start(ctx context.Context, host string) error {
 	return nil
 }
 
-// wait asks whether l's page has given its sign-in, until it has, it's cancelled, or linkFor is up.
+// wait asks whether l's page has given its sign-in, until it has, it's canceled, or linkFor is up.
 func (sp *spotify) wait(ctx context.Context, l *spotifyLink) {
 	t := time.NewTicker(linkEvery)
 	defer t.Stop()
@@ -403,7 +403,7 @@ func (sp *spotify) finish(l *spotifyLink, login *spotifyLogin, why string) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if sp.pending != l {
-		return // cancelled, or another started
+		return // canceled, or another started
 	}
 	sp.pending = nil
 	if login == nil {
@@ -487,7 +487,7 @@ func (sp *spotify) call(ctx context.Context, action, args string) ([]byte, spoti
 }
 
 // learn finds the household's Spotify account, as its number in the speakers' own Spotify links (sn=2): in the
-// queue of the player at host, else its favourites. Kept once found; while none has one, Sonos puts its own in.
+// queue of the player at host, else its favorites. Kept once found; while none has one, Sonos puts its own in.
 func (sp *spotify) learn(ctx context.Context, host string, l spotifyLogin) {
 	re := regexp.MustCompile(`[?&](?:amp;)?sid=` + strconv.Itoa(l.Service) + `&(?:amp;)?flags=\d+&(?:amp;)?sn=(\d{1,5})(?:\D|$)`)
 	for _, where := range []string{"Q:0", "FV:2"} {
@@ -509,7 +509,7 @@ func (sp *spotify) learn(ctx context.Context, host string, l spotifyLogin) {
 }
 
 // browse reads a page of id's children from start, at most count (100). At the top, the household's account is
-// learnt from the player at host while it isn't known.
+// learned from the player at host while it isn't known.
 func (sp *spotify) browse(ctx context.Context, host, id string, start, count int) (page, error) {
 	if l, ok := sp.login(); ok && id == spotifyRoot && start == 0 && l.Account <= 0 && host != "" {
 		sp.learn(ctx, host, l)
@@ -637,7 +637,7 @@ func spotifyContainer(id, title string, service, account int) (uri, didl string,
 	return "x-rincon-cpcontainer:" + item + "?sid=" + strconv.Itoa(service) + "&flags=8300&sn=" + strconv.Itoa(account), didl, true
 }
 
-// cover is a Spotify track's cover on Spotify's servers, as the service gives it (getMediaMetadata), for a favourite
+// cover is a Spotify track's cover on Spotify's servers, as the service gives it (getMediaMetadata), for a favorite
 // saved as the Sonos app saves one; "" when it gives none, or none there.
 func (sp *spotify) cover(ctx context.Context, id string) string {
 	b, _, err := sp.call(ctx, "getMediaMetadata", "<id>"+esc(id)+"</id>")

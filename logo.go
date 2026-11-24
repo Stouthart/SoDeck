@@ -2,18 +2,26 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"hash/fnv"
+	"hash/crc32"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Deck's own data, outside the program: the logo and the settings that are the household's, not a device's, in a
@@ -24,25 +32,41 @@ const maxLogo = 2 << 20 // a logo of 700px wide is far smaller; a 2 MB one is a 
 // logoTypes are the images a logo may be, by MIME type, with the file's extension.
 var logoTypes = map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/svg+xml": ".svg"}
 
-// settings are kept in settings.json in the data folder.
+// logoName is a logo file's name as Deck writes it, logo-<hash>.<ext>, or logo.<ext> as the first ones were: the file
+// names itself. A new logo is written whole under its own name and the old one goes after, so whatever fails on the
+// way, the logo shown stays whole; at a start the newest such file that's a whole image is the logo, and any other
+// goes then; Remove removes them all. Its address with its hash is the one kept for good, and always has its bytes;
+// any other ?v= gets the logo there is now, which a browser asks for again (no-cache). Each device shows or hides it
+// for itself (a cookie, as its other choices). A file that can't be removed is said in the log.
+var logoName = regexp.MustCompile(`^logo(-[0-9a-f]{16})?\.(png|jpg|webp|svg)$`)
+
+// settings are kept in settings.json in the data folder. (Its logo's name and Show or Hide, from before, are left
+// out when it's read, and gone when it's written next.)
 type settings struct {
-	Logo     string        `json:"logo,omitempty"`     // the logo's file name in the data folder, "" for none
-	LogoType string        `json:"logoType,omitempty"` // its MIME type
-	LogoSize int           `json:"logoSize,omitempty"`
-	LogoV    string        `json:"logoV,omitempty"` // its content's hash, in its address, so a browser keeps it until it changes
-	HideLogo bool          `json:"hideLogo,omitempty"`
-	Spotify  *spotifyLogin `json:"spotify,omitempty"` // Deck's Spotify sign-in, the household's (see spotify.go)
-	ArtKey   string        `json:"artKey,omitempty"`  // signs the cover addresses in Deck's pages (artPath)
+	Spotify *spotifyLogin `json:"spotify,omitempty"` // Deck's Spotify sign-in, the household's (see spotify.go)
+	ArtKey  string        `json:"artKey,omitempty"`  // signs the cover addresses in Deck's pages (artPath)
 }
 
-// store is the data folder and the settings in it.
+// logoInfo is the logo as the pages show it: its file, and its type, size and hash, read from the image.
+type logoInfo struct {
+	File string // "" for none
+	Type string
+	Size int
+	V    string // the image's hash, in its address, so a browser keeps it until it changes
+}
+
+// store is the data folder and the settings in it, with the logo and its image in memory.
 type store struct {
-	dir string
-	mu  sync.RWMutex
-	s   settings
+	dir     string
+	mu      sync.RWMutex
+	s       settings
+	lg      logoInfo   // the logo, set with its image (under mu)
+	logoImg []byte     // never changed once set
+	logoMu  sync.Mutex // one logo change at a time, from start to end: an upload or Remove
 }
 
-// openStore makes the folder when it isn't there and reads the settings; a missing settings file is the defaults.
+// openStore makes the folder when it isn't there, reads the settings (a missing settings file is the defaults) and
+// finds the logo.
 func openStore(dir string) (*store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -51,14 +75,107 @@ func openStore(dir string) (*store, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "settings.json"))
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return st, nil
 	case err != nil:
 		return nil, err
+	default:
+		if err := json.Unmarshal(b, &st.s); err != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Join(dir, "settings.json"), err)
+		}
 	}
-	if err := json.Unmarshal(b, &st.s); err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, "settings.json"), err)
+	if err := st.loadLogo(); err != nil {
+		return nil, err
 	}
 	return st, nil
+}
+
+// loadLogo finds the logo in the data folder: of the logo files there, newest first, the first that's an image of
+// its kind. Only then do the others go: older ones, left by an upload that couldn't remove the one before, and newer
+// ones that aren't images. Without one that is, nothing goes, and there's no logo till an upload.
+func (st *store) loadLogo() error {
+	files, err := logoFiles(st.dir)
+	if err != nil {
+		return err
+	}
+	for i, name := range files {
+		b, t, err := readLogo(filepath.Join(st.dir, name))
+		if err != nil {
+			log.Printf("logo: %v; not the logo", err)
+			continue
+		}
+		for j, other := range files {
+			if j != i {
+				dropFile(filepath.Join(st.dir, other))
+			}
+		}
+		st.lg, st.logoImg = describeLogo(name, t, b), b
+		break
+	}
+	return nil
+}
+
+// logoFiles are the logo files in dir, by their names, newest first.
+func logoFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	type found struct {
+		name string
+		at   time.Time
+	}
+	var files []found
+	for _, e := range entries {
+		if !logoName.MatchString(e.Name()) {
+			continue
+		}
+		if fi, err := e.Info(); err == nil {
+			files = append(files, found{e.Name(), fi.ModTime()})
+		}
+	}
+	slices.SortFunc(files, func(a, b found) int { return b.at.Compare(a.at) })
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = f.name
+	}
+	return names, nil
+}
+
+// readLogo reads a logo file: a plain file of 2 MB at most, which is a PNG, JPEG, WebP or SVG; with its type.
+func readLogo(path string) ([]byte, string, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, "", err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > maxLogo {
+		return nil, "", fmt.Errorf("%s isn't a logo file of 2 MB at most", path)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", err
+	}
+	t := logoType(b)
+	if t == "" {
+		return nil, "", fmt.Errorf("%s isn't a PNG, JPEG, WebP or SVG", path)
+	}
+	return b, t, nil
+}
+
+// describeLogo is what the pages show of an image of type t (logoType's, found once).
+func describeLogo(file, t string, b []byte) logoInfo {
+	return logoInfo{File: file, Type: t, Size: len(b), V: logoHash(b)}
+}
+
+// logoHash names an image: the first 16 hex digits of its SHA-256.
+func logoHash(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:8])
+}
+
+// logo is the logo and its image, as one.
+func (st *store) logo() (logoInfo, []byte) {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	return st.lg, st.logoImg
 }
 
 func (st *store) get() settings {
@@ -84,13 +201,72 @@ func (st *store) update(f func(*settings)) error {
 	return nil
 }
 
+// setLogo makes b, of type t, the logo: its file first, whole, then the old one goes.
+func (st *store) setLogo(b []byte, t string) error {
+	st.logoMu.Lock()
+	defer st.logoMu.Unlock()
+	name := "logo-" + logoHash(b) + logoTypes[t]
+	old, _ := st.logo()
+	if name != old.File {
+		if err := writeFile(filepath.Join(st.dir, name), b); err != nil {
+			return err // the old logo stays
+		}
+	}
+	st.mu.Lock()
+	st.lg, st.logoImg = describeLogo(name, t, b), b
+	st.mu.Unlock()
+	if old.File != "" && old.File != name {
+		dropFile(filepath.Join(st.dir, old.File))
+	}
+	return nil
+}
+
+// removeLogo forgets the logo and removes every logo file, any left behind by an upload too, the logo's own last: one
+// that can't be removed is an error, as it would be the logo again at the next start, and the logo stays till then.
+func (st *store) removeLogo() error {
+	st.logoMu.Lock()
+	defer st.logoMu.Unlock()
+	files, err := logoFiles(st.dir)
+	if err != nil {
+		return err
+	}
+	old, _ := st.logo()
+	files = append(slices.DeleteFunc(files, func(n string) bool { return n == old.File }), old.File)
+	for _, name := range files {
+		if name == "" {
+			continue
+		}
+		if err := os.Remove(filepath.Join(st.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	st.mu.Lock()
+	st.lg, st.logoImg = logoInfo{}, nil
+	st.mu.Unlock()
+	return nil
+}
+
+// logoHidden is the device's Show or Hide for the logo: hidden while its cookie says so; shown, the default, without.
+func logoHidden(r *http.Request) bool {
+	c, err := r.Cookie("logo")
+	return err == nil && c.Value == "hide"
+}
+
+// dropFile removes a file that's no longer needed, saying in the log when it can't: one left behind takes room, but
+// the logo shown doesn't change.
+func dropFile(path string) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Print(err) // remove <path>: why
+	}
+}
+
 // writeFile writes b to name by way of a file beside it, so a crash leaves the old one or the new one, never half.
 func writeFile(name string, b []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(name), ".tmp-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name()) // gone already once renamed
+	defer dropFile(tmp.Name()) // gone already once renamed
 	if _, err := tmp.Write(b); err != nil {
 		tmp.Close()
 		return err
@@ -101,36 +277,158 @@ func writeFile(name string, b []byte) error {
 	return os.Rename(tmp.Name(), name)
 }
 
-// logoType is what b is as a logo: a PNG, JPEG or WebP by its first bytes, or an SVG whose first element is <svg>,
-// without a DTD; "" for anything else.
+// logoType is what b is as a logo: a PNG, JPEG or WebP by its first bytes, when it's whole (wholeImage), or an SVG:
+// a well-formed document whose one root element is <svg> in SVG's namespace, without a DTD or entities, and nothing
+// but white space beside it; "" for anything else.
 func logoType(b []byte) string {
-	if t := http.DetectContentType(b); t == "image/png" || t == "image/jpeg" || t == "image/webp" {
+	switch t := http.DetectContentType(b); t {
+	case "image/png", "image/jpeg", "image/webp":
+		if !wholeImage(t, b) {
+			return ""
+		}
 		return t
 	}
 	if !plainXML(b) {
 		return ""
 	}
 	d := xml.NewDecoder(bytes.NewReader(b))
+	depth, root := 0, false
 	for {
 		tok, err := d.Token()
+		if err == io.EOF && root && depth == 0 {
+			return "image/svg+xml"
+		}
 		if err != nil {
 			return ""
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			if t.Name.Local == "svg" {
-				return "image/svg+xml"
+			if depth == 0 {
+				if root || t.Name.Local != "svg" || t.Name.Space != "http://www.w3.org/2000/svg" {
+					return ""
+				}
+				root = true
 			}
+			depth++
+		case xml.EndElement:
+			depth--
+		case xml.Directive:
 			return ""
 		case xml.CharData:
-			if len(bytes.TrimSpace(t)) > 0 {
+			if depth == 0 && len(bytes.TrimSpace(t)) > 0 {
 				return ""
 			}
 		}
 	}
 }
 
-// uploadLogo takes the logo sent with Settings' form, shows it, and goes back.
+// wholeImage says whether b, a PNG, JPEG or WebP by its first bytes, is all there, as a damaged or cut-short copy
+// isn't: its header valid, and each of its parts where the one before says, up to its end. A PNG's chunks from IHDR
+// by an IDAT to IEND, the checksum right of each that's needed to show it (a browser passes over one that isn't, as
+// libpng does); a JPEG's markers, each segment by its length and a scan's data to the marker after it, up to its end
+// (EOI) after a scan; a WebP's chunks to its RIFF length, the image among them. It reads no pixels, so a large image
+// costs no memory.
+func wholeImage(t string, b []byte) bool {
+	switch t {
+	case "image/png":
+		if _, err := png.DecodeConfig(bytes.NewReader(b)); err != nil {
+			return false
+		}
+		idat := false
+		for b, first := b[8:], true; len(b) >= 12; first = false {
+			n := binary.BigEndian.Uint32(b)
+			if uint64(n) > uint64(len(b)-12) {
+				return false
+			}
+			kind, needed := string(b[4:8]), b[4]&0x20 == 0 // a capital first: IHDR, PLTE, IDAT, IEND
+			if needed && crc32.ChecksumIEEE(b[4:8+n]) != binary.BigEndian.Uint32(b[8+n:]) || first != (kind == "IHDR") {
+				return false
+			}
+			switch kind {
+			case "IDAT":
+				idat = true
+			case "IEND":
+				return idat
+			}
+			b = b[12+n:]
+		}
+	case "image/jpeg":
+		if _, err := jpeg.DecodeConfig(bytes.NewReader(b)); err != nil {
+			return false
+		}
+		scan := false
+		for i := 2; i+1 < len(b); {
+			m := b[i+1]
+			switch {
+			case b[i] != 0xFF || m == 0x00: // stray bytes, 0xFF 0x00 too, which libjpeg and Go pass over
+				i++
+				continue
+			case m == 0xFF: // a fill byte
+				i++
+				continue
+			case m == 0xD9: // the end (EOI); anything after it is left as it is
+				return scan
+			case m == 0x01 || m >= 0xD0 && m <= 0xD7: // a marker on its own
+				i += 2
+				continue
+			}
+			if i+4 > len(b) {
+				return false
+			}
+			n := int(binary.BigEndian.Uint16(b[i+2:]))
+			if n < 2 || i+2+n > len(b) {
+				return false
+			}
+			i += 2 + n
+			// A scan: its data runs to the next marker, as 0xFF 0x00 is a 0xFF in it, and a restart, also after fill
+			// bytes, is part of it. i stops at the marker's first 0xFF.
+			if m == 0xDA {
+				scan = true
+				for i < len(b) {
+					if b[i] != 0xFF {
+						i++
+						continue
+					}
+					j := i + 1
+					for j < len(b) && b[j] == 0xFF {
+						j++
+					}
+					if j == len(b) || b[j] != 0x00 && (b[j] < 0xD0 || b[j] > 0xD7) {
+						break
+					}
+					i = j + 1
+				}
+			}
+		}
+	case "image/webp":
+		if len(b) < 12 {
+			return false
+		}
+		n := uint64(binary.LittleEndian.Uint32(b[4:])) + 8
+		if n < 12 || n > uint64(len(b)) { // at least WEBP, and no longer than the file
+			return false
+		}
+		img := false
+		for b, first := b[12:n], true; len(b) > 0; first = false {
+			if len(b) < 8 {
+				return false
+			}
+			kind, size := string(b[:4]), uint64(binary.LittleEndian.Uint32(b[4:]))
+			if size > uint64(len(b)-8) || first && kind != "VP8 " && kind != "VP8L" && kind != "VP8X" {
+				return false
+			}
+			img = img || kind == "VP8 " || kind == "VP8L" || kind == "ANMF"
+			b = b[8+size:]
+			if size%2 == 1 && len(b) > 0 {
+				b = b[1:] // a chunk's padding to an even length
+			}
+		}
+		return img
+	}
+	return false
+}
+
+// uploadLogo takes the logo sent with Settings' form, shows it on this device, and goes back.
 func (w *web) uploadLogo(rw http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(rw, r.Body, maxLogo+64<<10) // the form around it
 	f, _, err := r.FormFile("logo")
@@ -149,37 +447,24 @@ func (w *web) uploadLogo(rw http.ResponseWriter, r *http.Request) {
 		fail(rw, r, "That isn't a PNG, JPEG, WebP or SVG.")
 		return
 	}
-	name := "logo" + logoTypes[t]
-	if err := writeFile(filepath.Join(w.st.dir, name), b); err != nil {
+	if err := w.st.setLogo(b, t); err != nil {
 		log.Print(err)
 		fail(rw, r, "The logo couldn't be saved: "+err.Error()+".")
 		return
 	}
-	h := fnv.New64a()
-	h.Write(b)
-	old := w.st.get().Logo
-	if err := w.st.update(func(s *settings) {
-		s.Logo, s.LogoType, s.LogoSize, s.LogoV, s.HideLogo = name, t, len(b), fmt.Sprintf("%016x", h.Sum64()), false
-	}); err != nil {
-		log.Print(err)
-		fail(rw, r, "The logo couldn't be saved: "+err.Error()+".")
-		return
-	}
-	if old != "" && old != name {
-		os.Remove(filepath.Join(w.st.dir, old)) // the one before, of another type
-	}
+	setChoice(rw, r, "logo", "")
 	done(rw, r, "logo")
 }
 
-// showLogo shows or hides the logo.
+// showLogo shows or hides the logo on this device; Show, the default, forgets the choice.
 func (w *web) showLogo(rw http.ResponseWriter, r *http.Request) {
-	v := r.FormValue("logo")
-	if v != "show" && v != "hide" {
+	switch r.FormValue("logo") {
+	case "show":
+		setChoice(rw, r, "logo", "")
+	case "hide":
+		setChoice(rw, r, "logo", "hide")
+	default:
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
-		return
-	}
-	if err := w.st.update(func(s *settings) { s.HideLogo = v == "hide" }); err != nil {
-		fail(rw, r, "The setting couldn't be saved: "+err.Error()+".")
 		return
 	}
 	done(rw, r, "logo")
@@ -187,50 +472,44 @@ func (w *web) showLogo(rw http.ResponseWriter, r *http.Request) {
 
 // removeLogo forgets the logo and removes its file.
 func (w *web) removeLogo(rw http.ResponseWriter, r *http.Request) {
-	old := w.st.get().Logo
-	if err := w.st.update(func(s *settings) { s.Logo, s.LogoType, s.LogoSize, s.LogoV, s.HideLogo = "", "", 0, "", false }); err != nil {
-		fail(rw, r, "The setting couldn't be saved: "+err.Error()+".")
+	if err := w.st.removeLogo(); err != nil {
+		log.Print(err)
+		fail(rw, r, "The logo couldn't be removed: "+err.Error()+".")
 		return
-	}
-	if old != "" {
-		os.Remove(filepath.Join(w.st.dir, old))
 	}
 	done(rw, r, "logo")
 }
 
-// logo serves the logo, kept for good under the address that carries its hash. An SVG gets a sandbox, so a script in
-// one never runs, also when it's opened on its own.
+// logo serves the logo from memory, kept for good under the address that carries its hash, and answers a browser
+// that asks whether it changed (ETag). An SVG gets a sandbox, so a script in one never runs, also when it's opened on
+// its own.
 func (w *web) logo(rw http.ResponseWriter, r *http.Request) {
-	s := w.st.get()
-	if s.Logo == "" {
-		http.NotFound(rw, r)
-		return
-	}
-	b, err := os.ReadFile(filepath.Join(w.st.dir, s.Logo))
-	if err != nil {
+	s, b := w.st.logo()
+	if b == nil {
 		http.NotFound(rw, r)
 		return
 	}
 	hd := rw.Header()
-	hd.Set("Content-Type", s.LogoType)
-	if s.LogoType == "image/svg+xml" {
+	hd.Set("Content-Type", s.Type)
+	hd.Set("ETag", `"`+s.V+`"`)
+	if s.Type == "image/svg+xml" {
 		hd.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
 	}
-	if r.URL.Query().Get("v") == s.LogoV {
+	if r.URL.Query().Get("v") == s.V {
 		hd.Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
 		hd.Set("Cache-Control", "no-cache")
 	}
-	rw.Write(b)
+	http.ServeContent(rw, r, "", time.Time{}, bytes.NewReader(b))
 }
 
 // logoKind is the logo's type as Settings names it, with its size.
-func logoKind(s settings) string {
-	kind := strings.ToUpper(strings.TrimPrefix(logoTypes[s.LogoType], "."))
+func logoKind(s logoInfo) string {
+	kind := strings.ToUpper(strings.TrimPrefix(logoTypes[s.Type], "."))
 	if kind == "JPG" {
 		kind = "JPEG"
 	}
-	return kind + " · " + size(s.LogoSize)
+	return kind + " · " + size(s.Size)
 }
 
 // size is a file's size, as "34 kB".

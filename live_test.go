@@ -120,6 +120,61 @@ func TestLive(t *testing.T) {
 	}
 }
 
+// TestLiveJoinsNow: a page that starts following a room another page follows gets where its track is now, not where
+// it was at the last state sent: the latest read, though playing on sent nothing, its place moved on since.
+func TestLiveJoinsNow(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	f := &fakeRoom{state: "PLAYING", elapsed: "0:00:10", volume: "20"}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	host := srv.Listener.Addr().String()
+	h := newHousehold()
+	k := room{ID: "RINCON_K", Name: "Kitchen", Host: host, Own: host, Players: []string{host}}
+	h.topo, h.topoAt = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}}, time.Now()
+	l := newLive(h, pollDefault)
+	first := make(chan []byte, 1)
+	w := &watcher{room: k.ID, subs: map[chan []byte]bool{first: true}}
+	l.watchers[k.ID] = w
+	l.poll(w)
+	if len(first) != 1 {
+		t.Fatal("the first read sent nothing")
+	}
+	<-first
+	// Half a minute on, the track played on: 40s in, as foreseen, so nothing is sent.
+	w.at = w.at.Add(-30 * time.Second)
+	f.mu.Lock()
+	f.elapsed = "0:00:40"
+	f.mu.Unlock()
+	l.poll(w)
+	if len(first) != 0 {
+		t.Fatalf("sent while only the place moved on by playing: %s", <-first)
+	}
+	joined := func() int {
+		t.Helper()
+		ch, done := l.follow(k.ID)
+		defer done()
+		var s liveState
+		select {
+		case b := <-ch:
+			if err := json.Unmarshal(b, &s); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("a page joining got no state")
+		}
+		return s.Elapsed
+	}
+	if got := joined(); got != 40 {
+		t.Errorf("a page joining: %ds in; want 40, not the 10 last sent", got)
+	}
+	l.mu.Lock()
+	w.latestAt = w.latestAt.Add(-5 * time.Second) // the next read isn't due yet: 5s on
+	l.mu.Unlock()
+	if got := joined(); got != 45 {
+		t.Errorf("a page joining 5s after the read: %ds in; want 45", got)
+	}
+}
+
 // TestKickSends: after a change made from Deck (kick), the room's state goes out though only its place moved within
 // the drift, as after a 2s seek while paused, the old place having gone out with a Mute say; a read under way when
 // the kick came, with the old place, doesn't stand for it. Without a kick, such a move says nothing.
@@ -353,6 +408,52 @@ func TestCan(t *testing.T) {
 		stops := c.acts == "Set, Stop, Play, X_DLNA_SeekTime"
 		if n := readNow(t.Context(), g, nil, "Era 300", true); n.Can != c.want || n.StopOnly != stops {
 			t.Errorf("%q: %+v, stop-only %v; want %+v, %v", c.acts, n.Can, n.StopOnly, c.want, stops)
+		}
+	}
+}
+
+// TestNextRead: a room is asked again at the polling interval, or a second after its playing track should end when
+// that's sooner; paused, without a length, or past the end, at the interval.
+func TestNextRead(t *testing.T) {
+	l := newLive(nil, 5*time.Second)
+	read := time.Now()
+	for name, c := range map[string]struct {
+		was   liveState
+		since time.Duration // from the read to now
+		want  time.Duration
+	}{
+		"long track":        {liveState{Playing: true, Elapsed: 10, Length: 200}, 0, 5 * time.Second},
+		"ends in 3s":        {liveState{Playing: true, Elapsed: 197, Length: 200}, 0, 4 * time.Second},
+		"ends in 3s, 1s on": {liveState{Playing: true, Elapsed: 197, Length: 200}, time.Second, 3 * time.Second},
+		"at its end":        {liveState{Playing: true, Elapsed: 200, Length: 200}, 0, time.Second},
+		"paused":            {liveState{Elapsed: 197, Length: 200}, 0, 5 * time.Second},
+		"no length":         {liveState{Playing: true, Elapsed: 30}, 0, 5 * time.Second},
+		"past its end":      {liveState{Playing: true, Elapsed: 199, Length: 200}, 3 * time.Second, 5 * time.Second},
+	} {
+		w := &watcher{was: c.was, at: read}
+		now := read.Add(c.since)
+		if got := l.next(w, now, now); got != c.want {
+			t.Errorf("%s: next read in %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// TestPollingBudget: the interval counts from the start of a read, so a read's own time comes off the wait, and one
+// that took the whole interval or longer is followed at once (never overlapping).
+func TestPollingBudget(t *testing.T) {
+	l := newLive(nil, 5*time.Second)
+	started := time.Now()
+	for _, c := range []struct {
+		read, want time.Duration
+	}{
+		{2 * time.Second, 3 * time.Second},
+		{5 * time.Second, 0},
+		{8 * time.Second, 0},
+	} {
+		now := started.Add(c.read)
+		w := &watcher{was: liveState{Playing: true, Elapsed: 10, Length: 200}, at: now}
+		if got := l.next(w, started, now); got != c.want {
+			t.Errorf("after a %v read: wait %v, want %v", c.read, got, c.want)
 		}
 	}
 }

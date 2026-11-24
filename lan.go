@@ -34,7 +34,7 @@ const (
 var errNotLAN = errors.New("not an address on the home network")
 
 // onLAN reports whether an address is on one of this machine's home networks (lanSubnets). Tests put their own check
-// in lanCheck, as their devices are on loopback: atomically, as a request a test started may still be dialling when
+// in lanCheck, as their devices are on loopback: atomically, as a request a test started may still be dialing when
 // the next test puts its own in.
 func onLAN(a netip.Addr) bool {
 	if f := lanCheck.Load(); f != nil {
@@ -231,7 +231,7 @@ func soapWith(ctx context.Context, c *http.Client, control, service, action, arg
 		return nil, err
 	}
 	req.Header.Set("Content-Type", `text/xml; charset="utf-8"`)
-	req.Header["SOAPACTION"] = []string{`"` + typ + "#" + action + `"`} // as devices expect it, not canonicalised
+	req.Header["SOAPACTION"] = []string{`"` + typ + "#" + action + `"`} // as devices expect it, not canonicalized
 	status, b, err := fetch(c, req)
 	if err != nil {
 		return nil, err

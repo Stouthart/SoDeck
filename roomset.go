@@ -269,17 +269,26 @@ func roomCards(v map[string]int, roomID, back string) []rsCard {
 	return cards
 }
 
-// roomSettings shows Room settings: those of the room the device controls (chosen in the sidebar or the rooms
-// panel), as its player answers now, with its name after the title; with a way back to the page it was opened from
-// (?back=).
+// roomSettings shows Room settings: those of a room from its row in the rooms panel (?room=), or else of the room the
+// device controls (chosen in the sidebar or the rooms panel), as its player answers now, with its name after the
+// title; with a way back to the page it was opened from (?back=). Opening another room's doesn't change the device's.
 func (w *web) roomSettings(rw http.ResponseWriter, r *http.Request) {
 	var open room
 	var vals map[string]int
 	var err error
+	q := r.URL.Query()
+	asked := q.Has("room") // a room's own, from its row: never another's in its place, as one gone since
 	v, _ := w.start(r, "rooms", func(snap snapshot) {
-		_, id, ok := chosenGroup(r, snap)
+		id := q.Get("room")
+		if !asked {
+			_, chosen, ok := chosenGroup(r, snap)
+			if !ok {
+				return
+			}
+			id = chosen
+		}
 		i := slices.IndexFunc(snap.Topo.Rooms, func(x room) bool { return x.ID == id })
-		if !ok || i < 0 {
+		if i < 0 {
 			return
 		}
 		open = snap.Topo.Rooms[i]
@@ -289,7 +298,10 @@ func (w *web) roomSettings(rw http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(v.Up, "/rooms") { // never back to itself
 		v.Up = "/"
 	}
+	v.roomSetLinks(open.ID, v.Up) // the rooms panel's way to each room's settings: back where these were opened from
 	switch {
+	case open.ID == "" && asked:
+		v.Err = "That room is no longer available."
 	case open.ID == "":
 	case err != nil:
 		log.Printf("room settings of %s: %v", open.Name, err)
@@ -322,6 +334,19 @@ func (w *web) setRoom(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	done(rw, r, r.FormValue("card"))
+}
+
+// roomSetLinks gives each room's row in the rooms panel its Room settings, with a way back to here; the open
+// room's (on Room settings itself) is that way back, lit, so a second tap closes them.
+func (v *view) roomSetLinks(open, here string) {
+	back := url.QueryEscape(here)
+	for i := range v.Rooms {
+		if row := &v.Rooms[i]; open != "" && row.ID == open {
+			row.Set, row.SetOn = here, true
+		} else {
+			row.Set = "/rooms?room=" + url.QueryEscape(row.ID) + "&back=" + back
+		}
+	}
 }
 
 // RoomsLink is Room settings' address from this page; on Room settings itself, the way back, so a second tap closes

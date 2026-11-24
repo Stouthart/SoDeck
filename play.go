@@ -200,7 +200,7 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 	w.played(rw, r, anchor)
 }
 
-// playFav plays the favourite id.
+// playFav plays the favorite id.
 func (w *web) playFav(rw http.ResponseWriter, r *http.Request) {
 	g, snap, ok := w.formGroup(rw, r)
 	if !ok {
@@ -211,7 +211,7 @@ func (w *web) playFav(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
 		return
 	}
-	wanted := takeTurn(g) // as it's asked for, before the favourites are read
+	wanted := takeTurn(g) // as it's asked for, before the favorites are read
 	ctx := r.Context()
 	s := snap.Favorites
 	p, err := favoritesAll(ctx, s, w.h.known) // all of them, as their page lists them: the 101st plays too
@@ -228,14 +228,14 @@ func (w *web) playFav(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := playFavorite(ctx, g, *e.Fav, wanted); err != nil {
-			log.Printf("favourite on %s: %v", g.Name, err)
+			log.Printf("favorite on %s: %v", g.Name, err)
 			fail(rw, r, g.Name+" didn't play "+e.Title+": "+err.Error()+".")
 			return
 		}
 		w.played(rw, r, "e"+strconv.Itoa(i))
 		return
 	}
-	fail(rw, r, "That favourite is gone.")
+	fail(rw, r, "That favorite is gone.")
 }
 
 // control is the player's buttons: do names the one pressed.

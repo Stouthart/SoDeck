@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -188,6 +189,31 @@ func TestCoverLimit(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(w.covers.dir, ".tmp-123")); err == nil {
 		t.Error("a half-written file stayed")
+	}
+}
+
+// TestCoverTwoCopies: two copies of one cover at a start (a new one of another kind, the old one not removed): the
+// newer stays, whichever the folder lists first, and only it counts toward the limit; the older goes.
+func TestCoverTwoCopies(t *testing.T) {
+	dir := t.TempDir()
+	key := coverKey("http://speaker/cover")
+	newer, older := filepath.Join(dir, key+".jpg"), filepath.Join(dir, key+".png") // listed first: the newer
+	now := time.Now()
+	for path, made := range map[string]time.Time{newer: now, older: now.Add(-time.Minute)} {
+		if err := os.WriteFile(path, []byte(map[bool]string{true: "the newer cover", false: "old"}[path == newer]), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		os.Chtimes(path, made, made)
+	}
+	cv, err := openCovers(dir, 1_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := cv.have[key]; f.ext != "jpg" || cv.bytes != int64(len("the newer cover")) {
+		t.Errorf("the copy kept: %+v, %d bytes counted; want the jpg alone", f, cv.bytes)
+	}
+	if _, err := os.Stat(older); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the older copy stayed: %v", err)
 	}
 }
 

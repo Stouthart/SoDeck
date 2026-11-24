@@ -101,7 +101,7 @@ func join(sep string, parts ...string) string {
 }
 
 // entry is a container or track from a Browse. Res is the first resource Sonos can play, else the first; Fav is set
-// for a Sonos favourite. File is the title as the server gave it when it's the file's name, which Title shows as a
+// for a Sonos favorite. File is the title as the server gave it when it's the file's name, which Title shows as a
 // name (fileTitle); a speaker gets it back as it was.
 type entry struct {
 	ID, Parent, Title, Class string
@@ -115,11 +115,11 @@ type entry struct {
 	Track, Disc              int // its number on its album and its disc's, from the file's tags; 0 for none
 }
 
-// favorite is what plays a Sonos favourite: its URI and description. A shortcut, to a page in a music service, has
+// favorite is what plays a Sonos favorite: its URI and description. A shortcut, to a page in a music service, has
 // no URI: it can't be played over UPnP.
 type favorite struct{ URI, Meta string }
 
-// Acts: the ⋮ menu's queue choices apply: an album or a playlist, or a track that plays; not a favourite.
+// Acts: the ⋮ menu's queue choices apply: an album or a playlist, or a track that plays; not a favorite.
 func (e entry) Acts() bool {
 	if e.Fav != nil {
 		return false
@@ -163,7 +163,7 @@ func (e entry) Detail() string {
 }
 
 // TooHigh: a track above what Sonos plays over UPnP (48 kHz). Its format is why it can't play, so a row shows it in
-// the warning colour.
+// the warning color.
 func (e entry) TooHigh() bool { return !e.Container && e.Res != nil && e.Res.Hz > maxHz }
 
 // around is a too-high track's detail line in two parts, the format apart, last: "Artist · 5:40 · ", the format.
@@ -369,9 +369,9 @@ func onLibrary(control string) func(string) string {
 	}
 }
 
-// parseFavorites reads the Sonos favourites (FV:2) from the player at control: each by its title, with its service
-// ("90s90s Radio") where the artist goes. The cover is the favourite's, on the player or on a device known has
-// (a server's track, a library track saved on another player); else the player's copy for the favourite's link.
+// parseFavorites reads the Sonos favorites (FV:2) from the player at control: each by its title, with its service
+// ("90s90s Radio") where the artist goes. The cover is the favorite's, on the player or on a device known has
+// (a server's track, a library track saved on another player); else the player's copy for the favorite's link.
 func parseFavorites(doc, control string, known func(host string) bool) []entry {
 	base, err := url.Parse(control)
 	if err != nil || strings.TrimSpace(doc) == "" {

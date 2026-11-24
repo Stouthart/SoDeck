@@ -4,7 +4,11 @@ import (
 	"bytes"
 	"crypto/tls"
 	"errors"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -12,8 +16,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestFormsOverPlainHTTP: a form sent from a page over plain HTTP to a LAN address comes without Sec-Fetch-Site,
@@ -90,14 +96,64 @@ func testStore(t *testing.T) *store {
 	return st
 }
 
-// TestLogo uploads a logo, shows and hides it in the sidebar, refuses what isn't an image, keeps an SVG's script
-// from running, and removes it, file and all.
+// TestSkipToContent: every page starts with Skip to content, to its one main, which can take the focus.
+func TestSkipToContent(t *testing.T) {
+	_, app, _ := newFakeHouse(t)
+	for _, target := range []string{"/", "/now", "/queue", "/settings", "/rooms?room=RINCON_L"} {
+		r := httptest.NewRequest(http.MethodGet, "http://192.168.8.147:8788"+target, nil)
+		r.AddCookie(&http.Cookie{Name: "room", Value: "RINCON_L"})
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, r)
+		page := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(page, "<body>\n<a class=\"skip\" href=\"#main\">Skip to content</a>\n") ||
+			strings.Count(page, "<main") != 1 || strings.Count(page, `<main class="`) != strings.Count(page, `" id="main" tabindex="-1"`) {
+			t.Errorf("%s (%d): Skip to content isn't first, or not to the page's one main", target, rec.Code)
+		}
+	}
+}
+
+// TestSmallForms: a posted form is read whole before its handler, 64 KB at most: one too large is refused (413), and
+// one that isn't well-formed (400), nothing done for either; also a multipart one, whose file part would otherwise
+// go to the disk, and one with more after its closing boundary: the whole body counts. The uploads keep their own
+// limits.
+func TestSmallForms(t *testing.T) {
+	h := func() http.Handler {
+		hh := newHousehold()
+		close(hh.ready)
+		return newWeb(hh, testStore(t), pollDefault).routes()
+	}()
+	file := "--b\r\nContent-Disposition: form-data; name=\"theme\"\r\n\r\ndark\r\n" +
+		"--b\r\nContent-Disposition: form-data; name=\"x\"; filename=\"x\"\r\n\r\n" + strings.Repeat("x", maxForm) + "\r\n--b--\r\n"
+	// A small form, and after its closing boundary more than the rest of the 64 KB, which the parser stops before.
+	tail := "--b\r\nContent-Disposition: form-data; name=\"theme\"\r\n\r\ndark\r\n--b--\r\n" + strings.Repeat("x", maxForm)
+	for _, c := range []struct {
+		body, contentType string
+		want              int
+	}{
+		{"theme=dark", "application/x-www-form-urlencoded", http.StatusSeeOther},
+		{"theme=dark&x=%", "application/x-www-form-urlencoded", http.StatusBadRequest},
+		{"theme=dark&x=" + strings.Repeat("x", maxForm), "application/x-www-form-urlencoded", http.StatusRequestEntityTooLarge},
+		{file, "multipart/form-data; boundary=b", http.StatusRequestEntityTooLarge},
+		{tail, "multipart/form-data; boundary=b", http.StatusRequestEntityTooLarge},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/settings/theme", strings.NewReader(c.body))
+		r.Header.Set("Content-Type", c.contentType)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if got := rec.Header().Get("Set-Cookie"); rec.Code != c.want || (got != "") != (c.want == http.StatusSeeOther) {
+			t.Errorf("%.24q…: %d, cookie %q; want %d, and a cookie only when taken", c.body, rec.Code, got, c.want)
+		}
+	}
+}
+
+// TestLogo uploads a logo, shows and hides it in this device's sidebar alone, refuses what isn't an image, keeps an
+// SVG's script from running, and removes it, file and all.
 func TestLogo(t *testing.T) {
 	h := newHousehold()
 	close(h.ready)
 	st := testStore(t)
 	app := newWeb(h, st, pollDefault).routes()
-	var jar []*http.Cookie
+	jar := map[string]*http.Cookie{} // this device's cookies, as its browser keeps them
 	send := func(method, target string, body io.Reader, ct string) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, "http://deck"+target, body)
@@ -110,7 +166,13 @@ func TestLogo(t *testing.T) {
 		}
 		rec := httptest.NewRecorder()
 		app.ServeHTTP(rec, r)
-		jar = rec.Result().Cookies()
+		for _, c := range rec.Result().Cookies() {
+			if c.MaxAge < 0 {
+				delete(jar, c.Name)
+			} else {
+				jar[c.Name] = c
+			}
+		}
 		return rec
 	}
 	upload := func(b []byte) *httptest.ResponseRecorder {
@@ -133,30 +195,49 @@ func TestLogo(t *testing.T) {
 		}
 		return body[i : i+80]
 	}
+	another := func() bool { // another device's sidebar, without its cookies
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://deck/settings", nil))
+		return strings.Contains(rec.Body.String(), `<div class="side-logo">`)
+	}
 
-	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00")
+	png := wholePNG
 	if rec := upload(png); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/settings#logo" {
 		t.Fatalf("upload: %d %q", rec.Code, rec.Header().Get("Location"))
 	}
-	if s := st.get(); s.Logo != "logo.png" || s.LogoType != "image/png" || sidebar() == "" {
+	pngName := "logo-" + logoHash(png) + ".png"
+	if s, _ := st.logo(); s.File != pngName || s.Type != "image/png" || sidebar() == "" {
 		t.Fatalf("after the upload: %+v, sidebar %q", s, sidebar())
 	}
-	rec := send(http.MethodGet, "/logo?v="+st.get().LogoV, nil, "")
+	lg, _ := st.logo()
+	rec := send(http.MethodGet, "/logo?v="+lg.V, nil, "")
 	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/png" || !strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {
 		t.Errorf("logo: %d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Header().Get("Cache-Control"))
 	}
+	if rec.Body.String() != string(png) {
+		t.Error("the logo's address doesn't have its bytes")
+	}
+	r := httptest.NewRequest(http.MethodGet, "http://deck/logo", nil)
+	r.Header.Set("If-None-Match", rec.Header().Get("ETag"))
+	same := httptest.NewRecorder()
+	app.ServeHTTP(same, r)
+	if same.Code != http.StatusNotModified {
+		t.Errorf("asked whether it changed, with its ETag %q: %d, want 304", rec.Header().Get("ETag"), same.Code)
+	}
+	// Hide: this device's alone, by its cookie; another still shows it.
 	form("/settings/logo/show", url.Values{"logo": {"hide"}, "back": {"/settings"}})
-	if !st.get().HideLogo || sidebar() != "" {
-		t.Error("hidden, the logo still shows")
+	if c := jar["logo"]; c == nil || c.Value != "hide" || sidebar() != "" || !another() {
+		t.Errorf("hidden: cookie %v, in this sidebar %q, in another's %v", c, sidebar(), another())
 	}
 
-	// An SVG replaces it, the PNG's file goes, and it's served in a sandbox.
+	// An SVG replaces it, shown again on the device that sent it; the PNG's file goes, and it's served in a sandbox.
 	svg := []byte(`<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)
+	svgName := "logo-" + logoHash(svg) + ".svg"
 	upload(svg)
-	if s := st.get(); s.Logo != "logo.svg" || s.HideLogo {
-		t.Errorf("after the SVG: %+v", s)
+	if s, _ := st.logo(); s.File != svgName || jar["logo"] != nil || sidebar() == "" {
+		t.Errorf("after the SVG: %+v, cookie %v, sidebar %q", s, jar["logo"], sidebar())
 	}
-	if _, err := os.Stat(filepath.Join(st.dir, "logo.png")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(st.dir, pngName)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the PNG stayed: %v", err)
 	}
 	if csp := send(http.MethodGet, "/logo", nil, "").Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") {
@@ -170,21 +251,278 @@ func TestLogo(t *testing.T) {
 		"HTML": []byte(`<html><svg/></html>`),
 		"big":  append(append([]byte{}, png...), make([]byte, maxLogo)...),
 	} {
-		if rec := upload(b); rec.Code != http.StatusSeeOther || st.get().Logo != "logo.svg" {
-			t.Errorf("%s: %d, logo %q", name, rec.Code, st.get().Logo)
+		if rec := upload(b); rec.Code != http.StatusSeeOther {
+			t.Errorf("%s: %d", name, rec.Code)
+		}
+		if s, _ := st.logo(); s.File != svgName {
+			t.Errorf("%s: the logo became %q", name, s.File)
 		}
 	}
 
 	form("/settings/logo/remove", url.Values{"back": {"/settings"}})
-	if s := st.get(); s != (settings{}) {
+	if s, _ := st.logo(); s != (logoInfo{}) {
 		t.Errorf("after Remove: %+v", s)
 	}
-	if _, err := os.Stat(filepath.Join(st.dir, "logo.svg")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(st.dir, svgName)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the SVG stayed: %v", err)
 	}
+	if _, b := st.logo(); b != nil {
+		t.Error("after Remove, the logo's image is still in memory")
+	}
 	// Read again from the folder, as at a start: the same.
-	if st2, err := openStore(st.dir); err != nil || st2.get() != (settings{}) {
-		t.Errorf("reopened: %+v, %v", st2.get(), err)
+	if st2, err := openStore(st.dir); err != nil {
+		t.Fatal(err)
+	} else if s, _ := st2.logo(); s != (logoInfo{}) {
+		t.Errorf("reopened: %+v", s)
+	}
+}
+
+// TestLogoKept opens a logo saved before the hashed names, logo.svg, with the settings of before naming it and hiding
+// it: the logo, its details read from the image, and the settings' logo left out; a new upload replaces it and
+// removes the old file.
+func TestLogoKept(t *testing.T) {
+	dir := t.TempDir()
+	svg := []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- Generated by an editor -->\n" +
+		`<svg width="650" height="229" viewBox="0 0 650 229" xmlns="http://www.w3.org/2000/svg"><g id="Layer"><path d="M0 0h1v1z"/></g></svg>` + "\n")
+	os.WriteFile(filepath.Join(dir, "logo.svg"), svg, 0o600)
+	os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"logo": "logo.svg", "logoType": "image/png", "logoSize": 1, "logoV": "0", "hideLogo": true, "artKey": "k"}`), 0o600)
+	st, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, b := st.logo(); s.File != "logo.svg" || s.Type != "image/svg+xml" || s.Size != len(svg) || s.V != logoHash(svg) ||
+		string(b) != string(svg) || st.get().ArtKey != "k" {
+		t.Fatalf("the old logo: %+v, settings %+v", s, st.get())
+	}
+	png := wholePNG
+	if err := st.setLogo(png, "image/png"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "logo.svg")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the old logo.svg stayed: %v", err)
+	}
+}
+
+// TestLogoFound: at a start the newest logo file is the logo, and an older one, left by an upload that couldn't
+// remove it, goes; other files stay as they are, and a logo file that isn't an image is no logo.
+func TestLogoFound(t *testing.T) {
+	dir := t.TempDir()
+	png := wholePNG
+	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)
+	older, newer := "logo-"+logoHash(png)+".png", "logo-"+logoHash(svg)+".svg"
+	os.WriteFile(filepath.Join(dir, older), png, 0o600)
+	os.WriteFile(filepath.Join(dir, newer), svg, 0o600)
+	os.WriteFile(filepath.Join(dir, "logo.txt"), []byte("mine"), 0o600)
+	hour := time.Now().Add(-time.Hour)
+	os.Chtimes(filepath.Join(dir, older), hour, hour)
+	st, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := st.logo(); s.File != newer {
+		t.Errorf("the logo: %+v; want %s, the newest", s, newer)
+	}
+	if _, err := os.Stat(filepath.Join(dir, older)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the older logo stayed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "logo.txt")); err != nil {
+		t.Errorf("another file went: %v", err)
+	}
+	// Newer files that aren't whole images, an SVG that isn't one and a PNG cut short: the older logo, and they go.
+	dir = t.TempDir()
+	broken, cut := "logo-0123456789abcdef.svg", "logo-fedcba9876543210.png"
+	os.WriteFile(filepath.Join(dir, older), png, 0o600)
+	os.WriteFile(filepath.Join(dir, broken), []byte("<html><svg/></html>"), 0o600)
+	os.WriteFile(filepath.Join(dir, cut), png[:33], 0o600)
+	os.Chtimes(filepath.Join(dir, older), hour, hour)
+	if st, err := openStore(dir); err != nil {
+		t.Fatal(err)
+	} else if s, _ := st.logo(); s.File != older {
+		t.Errorf("beside a broken newer file: %+v; want %s", s, older)
+	}
+	for _, name := range []string{broken, cut} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s stayed: %v", name, err)
+		}
+	}
+	// No image at all: no logo, and nothing goes.
+	dir = t.TempDir()
+	os.WriteFile(filepath.Join(dir, "logo.svg"), []byte("<html><svg/></html>"), 0o600)
+	if st, err := openStore(dir); err != nil {
+		t.Fatal(err)
+	} else if s, _ := st.logo(); s != (logoInfo{}) {
+		t.Errorf("a logo.svg that isn't one: %+v; want no logo", s)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "logo.svg")); err != nil {
+		t.Errorf("with no logo found, a file went: %v", err)
+	}
+}
+
+// TestLogoRemoveAll: Remove removes every logo file, an older one an upload left behind too, so none comes back at the
+// next start.
+func TestLogoRemoveAll(t *testing.T) {
+	dir := t.TempDir()
+	st, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	png := wholePNG
+	if err := st.setLogo(png, "image/png"); err != nil {
+		t.Fatal(err)
+	}
+	left := filepath.Join(dir, "logo.svg") // an older logo an upload couldn't remove
+	os.WriteFile(left, []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`), 0o600)
+	hour := time.Now().Add(-time.Hour)
+	os.Chtimes(left, hour, hour)
+	if err := st.removeLogo(); err != nil {
+		t.Fatal(err)
+	}
+	if files, _ := logoFiles(dir); len(files) > 0 {
+		t.Errorf("after Remove: %v left", files)
+	}
+	if again, err := openStore(dir); err != nil {
+		t.Fatal(err)
+	} else if s, _ := again.logo(); s != (logoInfo{}) {
+		t.Errorf("after Remove, at a start: %+v; want no logo", s)
+	}
+}
+
+// TestLogoFailsWhole: an upload that can't be written leaves the logo as it was, and a Remove that can't remove the
+// file says so, the logo staying, as it would come back at the next start.
+func TestLogoFailsWhole(t *testing.T) {
+	dir := t.TempDir()
+	st, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	png := wholePNG
+	if err := st.setLogo(png, "image/png"); err != nil {
+		t.Fatal(err)
+	}
+	was, _ := st.logo()
+	os.Chmod(dir, 0o500) // the folder can't be written: nothing new in it, nothing out of it
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	if err := st.setLogo([]byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`), "image/svg+xml"); err == nil {
+		t.Error("an upload that can't be written went through")
+	}
+	if s, _ := st.logo(); s != was {
+		t.Errorf("after a failed upload: %+v; want %+v", s, was)
+	}
+	if err := st.removeLogo(); err == nil {
+		t.Error("a Remove that can't remove went through")
+	}
+	if s, _ := st.logo(); s != was {
+		t.Errorf("after a failed Remove: %+v; want %+v", s, was)
+	}
+}
+
+// wholePNG is a whole PNG, of one pixel, as a logo.
+var wholePNG = func() []byte {
+	var b bytes.Buffer
+	png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 1, 1)))
+	return b.Bytes()
+}()
+
+// TestLogoWhole: a PNG, JPEG or WebP is a logo only when it's whole: not cut short, as at its signature alone, nor
+// with a checksum that's off, nor with lengths that don't add up; never a panic. A JPEG may carry more after its end,
+// as a phone's moving photo does, but its end must be one, not the same bytes inside a segment; and a scan's
+// restarts are part of it, also after a fill byte. Stray bytes between segments, also a 0xFF 0x00, are passed over,
+// as browsers and Go's decoder do; every JPEG taken here, Go's decoder takes too.
+func TestLogoWhole(t *testing.T) {
+	var j bytes.Buffer
+	if err := jpeg.Encode(&j, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {
+		t.Fatal(err)
+	}
+	jpg := j.Bytes()
+	comment := []byte("\xff\xfe\x00\x04\xff\xd9") // a comment whose text is the end marker's bytes
+	restarts := restartJPEG(t)
+	sof := bytes.Index(jpg, []byte{0xFF, 0xC0})
+	webp := []byte("RIFF\x1a\x00\x00\x00WEBPVP8L\x0d\x00\x00\x00\x2f\x00\x00\x00\x10\x07\x10\x11\x11\x88\x88\xfe\x07\x00")
+	flipped := bytes.Clone(wholePNG)
+	flipped[len(flipped)-14] ^= 1 // in the IDAT's checksum, before IEND
+	// A tEXt chunk after IHDR, its checksum off: a browser shows the image all the same.
+	textOff := slices.Concat(wholePNG[:33], []byte("\x00\x00\x00\x01tEXta\x00\x00\x00\x00"), wholePNG[33:])
+	for _, c := range []struct {
+		name string
+		in   []byte
+		want string
+	}{
+		{"PNG", wholePNG, "image/png"},
+		{"PNG signature alone", wholePNG[:8], ""},
+		{"PNG up to its IHDR", wholePNG[:33], ""},
+		{"PNG without IEND", wholePNG[:len(wholePNG)-12], ""},
+		{"PNG with a checksum off", flipped, ""},
+		{"PNG with an extra's checksum off", textOff, "image/png"},
+		{"JPEG", jpg, "image/jpeg"},
+		{"JPEG with more after its end", append(bytes.Clone(jpg), "a moving photo"...), "image/jpeg"},
+		{"JPEG cut short", jpg[:len(jpg)-2], ""},
+		{"JPEG with its end in a segment after the scan", slices.Concat(jpg[:len(jpg)-2], comment), ""},
+		{"JPEG with a segment after the scan", slices.Concat(jpg[:len(jpg)-2], comment, jpg[len(jpg)-2:]), "image/jpeg"},
+		{"JPEG with restarts, a fill byte before one", restarts, "image/jpeg"},
+		{"JPEG with restarts cut short", restarts[:len(restarts)-2], ""},
+		{"JPEG with stray bytes before a segment", slices.Concat(jpg[:sof], []byte{0, 0x12}, jpg[sof:]), "image/jpeg"},
+		{"JPEG with a stray 0xFF 0x00 before a segment", slices.Concat(jpg[:sof], []byte{0xFF, 0}, jpg[sof:]), "image/jpeg"},
+		{"WebP", webp, "image/webp"},
+		{"WebP cut short", webp[:len(webp)-4], ""},
+		{"WebP shorter than its own header", slices.Concat(webp[:4], []byte{0, 0, 0, 0}, webp[8:]), ""},
+	} {
+		if got := logoType(c.in); got != c.want {
+			t.Errorf("%s: logoType = %q, want %q", c.name, got, c.want)
+		}
+		if _, err := jpeg.Decode(bytes.NewReader(c.in)); c.want == "image/jpeg" && err != nil {
+			t.Errorf("%s: Go's decoder refuses it: %v", c.name, err) // then it's no JPEG to take
+		}
+	}
+}
+
+// restartJPEG is a JPEG of two 8×8 blocks with a restart after each, and a fill byte before its marker, as an encoder
+// may write. A restart starts the data afresh, so each block's data is as it is alone; Go's decoder takes it.
+func restartJPEG(t *testing.T) []byte {
+	t.Helper()
+	encode := func(m image.Image) (head, data []byte) {
+		var b bytes.Buffer
+		if err := jpeg.Encode(&b, m, nil); err != nil {
+			t.Fatal(err)
+		}
+		j := b.Bytes()
+		sos := bytes.Index(j, []byte{0xFF, 0xDA})
+		end := sos + 2 + (int(j[sos+2])<<8 | int(j[sos+3]))
+		return j[:end], j[end : len(j)-2]
+	}
+	head, _ := encode(image.NewGray(image.Rect(0, 0, 16, 8)))
+	_, dark := encode(image.NewGray(image.Rect(0, 0, 8, 8)))
+	white := image.NewGray(image.Rect(0, 0, 8, 8))
+	for i := range white.Pix {
+		white.Pix[i] = 0xFF
+	}
+	_, light := encode(white)
+	sos := bytes.Index(head, []byte{0xFF, 0xDA})
+	dri := []byte{0xFF, 0xDD, 0, 4, 0, 1} // a restart after every block
+	b := slices.Concat(head[:sos], dri, head[sos:], dark, []byte{0xFF, 0xFF, 0xD0}, light, []byte{0xFF, 0xD9})
+	if _, err := jpeg.Decode(bytes.NewReader(b)); err != nil {
+		t.Fatalf("Go's decoder refuses the JPEG with restarts: %v", err)
+	}
+	return b
+}
+
+// TestLogoType takes a PNG, JPEG, WebP or a plain SVG document, and refuses anything else as an SVG.
+func TestLogoType(t *testing.T) {
+	const ns = `xmlns="http://www.w3.org/2000/svg"`
+	for in, want := range map[string]string{
+		`<?xml version="1.0"?><!-- c --><svg ` + ns + `><g/></svg>` + "\n": "image/svg+xml",
+		`<svg ` + ns + `/>`:                  "image/svg+xml",
+		`<svg/>`:                             "", // no namespace
+		`<svg xmlns="http://example.com"/>`:  "",
+		`<svg ` + ns + `/><svg ` + ns + `/>`: "", // two roots
+		`<svg ` + ns + `/>and text`:          "",
+		`<svg ` + ns + `><g></svg>`:          "", // not well-formed
+		`<svg ` + ns + `>`:                   "", // unfinished
+		`<!DOCTYPE svg><svg ` + ns + `/>`:    "",
+		`<html><svg ` + ns + `/></html>`:     "",
+	} {
+		if got := logoType([]byte(in)); got != want {
+			t.Errorf("logoType(%.40q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
@@ -223,5 +561,22 @@ func TestHSTS(t *testing.T) {
 		if got, want := rec.Header().Get("Strict-Transport-Security"), map[bool]string{true: "max-age=31536000"}[secure]; got != want {
 			t.Errorf("TLS %v: %q, want %q", secure, got, want)
 		}
+	}
+}
+
+// TestDropFile says in the log when a file that's no longer needed can't be removed, and nothing for one already gone.
+func TestDropFile(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	dir := t.TempDir()
+	dropFile(filepath.Join(dir, "gone.png"))
+	if buf.Len() != 0 {
+		t.Errorf("a file already gone: %q", buf.String())
+	}
+	os.MkdirAll(filepath.Join(dir, "full", "x"), 0o700) // a folder with something in it can't be removed
+	dropFile(filepath.Join(dir, "full"))
+	if !strings.Contains(buf.String(), "full") {
+		t.Errorf("a file that stays: %q; want it in the log", buf.String())
 	}
 }

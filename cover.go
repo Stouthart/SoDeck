@@ -110,7 +110,7 @@ type coverSource struct {
 }
 
 // openCovers reads the folder: its copies, by their names; anything else in it, as a copy half written when Deck
-// stopped, goes.
+// stopped, goes, and of two copies of one cover (an old one of another kind that couldn't be removed) the older.
 func openCovers(dir string, limit int64) (*covers, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -125,11 +125,20 @@ func openCovers(dir string, limit int64) (*covers, error) {
 		key, ext, _ := strings.Cut(e.Name(), ".")
 		info, err := e.Info()
 		if _, known := coverTypes[ext]; err != nil || !known || !isCoverKey(key) || !info.Mode().IsRegular() {
-			os.Remove(filepath.Join(dir, e.Name()))
+			dropFile(filepath.Join(dir, e.Name()))
 			continue
 		}
-		cv.have[key] = coverFile{ext, info.Size(), info.ModTime()}
-		cv.bytes += info.Size()
+		cp := coverFile{ext, info.Size(), info.ModTime()}
+		if old, ok := cv.have[key]; ok {
+			if !cp.made.After(old.made) {
+				dropFile(filepath.Join(dir, e.Name()))
+				continue
+			}
+			dropFile(filepath.Join(dir, key+"."+old.ext))
+			cv.bytes -= old.size
+		}
+		cv.have[key] = cp
+		cv.bytes += cp.size
 	}
 	cv.mu.Lock()
 	cv.trim()
@@ -411,7 +420,7 @@ func (cv *covers) keep(key, ext string, b []byte) {
 	if old, ok := cv.have[key]; ok {
 		cv.bytes -= old.size
 		if old.ext != ext {
-			os.Remove(filepath.Join(cv.dir, key+"."+old.ext))
+			dropFile(filepath.Join(cv.dir, key+"."+old.ext))
 		}
 	}
 	cv.have[key] = coverFile{ext, int64(len(b)), time.Now()}
@@ -422,7 +431,7 @@ func (cv *covers) keep(key, ext string, b []byte) {
 // forget drops copy key, file and all. Under mu.
 func (cv *covers) forget(key string) {
 	if cp, ok := cv.have[key]; ok {
-		os.Remove(filepath.Join(cv.dir, key+"."+cp.ext))
+		dropFile(filepath.Join(cv.dir, key+"."+cp.ext))
 		cv.bytes -= cp.size
 		delete(cv.have, key)
 	}
@@ -482,7 +491,7 @@ func (cv *covers) run(ctx context.Context) {
 	}
 }
 
-// info is what Settings says of the copies, and its colour: good while they're kept, warn while the drive is too
+// info is what Settings says of the copies, and its color: good while they're kept, warn while the drive is too
 // full for new ones; none with -covers 0.
 func (cv *covers) info() (string, string) {
 	cv.mu.Lock()

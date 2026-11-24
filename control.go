@@ -319,7 +319,7 @@ func fillOf(g room) *fillState {
 	return f.(*fillState)
 }
 
-// takeTurn reserves g's next change of what plays (a play, Play now, Replace queue, a favourite, Clear queue) as it's
+// takeTurn reserves g's next change of what plays (a play, Play now, Replace queue, a favorite, Clear queue) as it's
 // asked for, before anything is read for it: one asked for after it takes over, and this one then changes nothing,
 // however long its tracks take to come. The function says whether it still holds.
 func takeTurn(g room) func() bool {
@@ -582,7 +582,7 @@ func insert(ctx context.Context, g room, tracks []entry, how string, wanted func
 	return nil
 }
 
-// playFavorite plays a Sonos favourite: a playlist or album replaces the queue and plays from its first track;
+// playFavorite plays a Sonos favorite: a playlist or album replaces the queue and plays from its first track;
 // anything else, as a station, plays at once. As a play, only while it holds the room's turn (wanted, from
 // takeTurn).
 func playFavorite(ctx context.Context, g room, f favorite, wanted func() bool) error {

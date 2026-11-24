@@ -69,7 +69,7 @@ func (f *fakeSettings) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 }
 
 // TestRoomSettings reads a room as an Era 300 with a Sub answers: what it hasn't got (Night Sound, Height level)
-// stays hidden, Trueplay is tuned and on, so the Sub's phase is greyed; the cards come in the app's order; a change
+// stays hidden, Trueplay is tuned and on, so the Sub's phase is grayed; the cards come in the app's order; a change
 // goes out as the speaker takes it; a room that doesn't answer is an error, not an empty page.
 func TestRoomSettings(t *testing.T) {
 	defer swapLAN(func(netip.Addr) bool { return true })()

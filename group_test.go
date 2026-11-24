@@ -214,8 +214,162 @@ func TestGroup(t *testing.T) {
 	}
 }
 
+// TestGroupNamed: in the sidebar, the room leading a group says how many more are in it, "Living Room + 1"; the room
+// that follows has its own name alone. The panel's rows carry the same "+ 1", which only the sidebar shows.
+func TestGroupNamed(t *testing.T) {
+	f, app, h := newFakeHouse(t)
+	f.mu.Lock()
+	f.grouped = true
+	f.mu.Unlock()
+	topo, err := readTopology(t.Context(), f.host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.setTopo(topo)
+	r := httptest.NewRequest(http.MethodGet, "http://192.168.8.147:8788/settings", nil)
+	r.AddCookie(&http.Cookie{Name: "room", Value: "RINCON_L"})
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, r)
+	side, _, ok := strings.Cut(rec.Body.String(), "</aside>")
+	if !ok || !strings.Contains(side, `<span class="t">Living Room<span class="plus"> + 1</span></span>`) ||
+		!strings.Contains(side, `<span class="t">Kitchen</span>`) {
+		t.Errorf("the sidebar doesn't name the group as Living Room + 1, with the Kitchen alone")
+	}
+	css, _ := webFS.ReadFile("web/static/style.css")
+	if !strings.Contains(string(css), ".plus { display: none; }") || !strings.Contains(string(css), ".side .plus { display: inline; }") {
+		t.Error("the + 1 isn't the sidebar's alone")
+	}
+}
+
+// TestRoomPanel: the rooms panel has its name and a ✕ in its head, and each room its Room settings before its circle;
+// those open that room's, whatever room the device plays in, and from them its own goes back where they were opened.
+func TestRoomPanel(t *testing.T) {
+	_, app, _ := newFakeHouse(t)
+	get := func(target string) string {
+		r := httptest.NewRequest(http.MethodGet, "http://192.168.8.147:8788"+target, nil)
+		r.AddCookie(&http.Cookie{Name: "room", Value: "RINCON_L"})
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, r)
+		return rec.Body.String()
+	}
+	page := get("/settings")
+	_, panel, _ := strings.Cut(page, `id="rooms"`)
+	for _, want := range []string{
+		`<div class="pop-head"><h2 id="rooms-title">Rooms</h2><button class="close" popovertarget="rooms" popovertargetaction="hide"`,
+		`<a class="opts" href="/rooms?room=RINCON_K&amp;back=%2Fsettings" title="Room settings" aria-label="Room settings of Kitchen">`,
+	} {
+		if !strings.Contains(panel, want) {
+			t.Errorf("the rooms panel lacks %s", want)
+		}
+	}
+	// The Kitchen's settings, from the Living Room's device: the Kitchen's, and its tune closes them.
+	page = get("/rooms?room=RINCON_K&back=%2Fsettings")
+	if !strings.Contains(page, `<span class="count">Kitchen</span>`) {
+		t.Error("Room settings with ?room=RINCON_K aren't the Kitchen's")
+	}
+	_, panel, _ = strings.Cut(page, `id="rooms"`)
+	if !strings.Contains(panel, `<a class="opts on" href="/settings" title="Close Room settings"`) ||
+		!strings.Contains(panel, `href="/rooms?room=RINCON_L&amp;back=%2Fsettings"`) {
+		t.Error("on the Kitchen's settings, its tune doesn't close them, or the Living Room's doesn't go back to /settings")
+	}
+	// Without a room asked for, the device's; a room asked for that's gone (or none named): never another's.
+	if page := get("/rooms"); !strings.Contains(page, `<span class="count">Living Room</span>`) {
+		t.Error("Room settings without ?room= aren't the device's room's")
+	}
+	for _, target := range []string{"/rooms?room=RINCON_GONE", "/rooms?room="} {
+		page := get(target)
+		if !strings.Contains(page, "That room is no longer available.") ||
+			strings.Contains(page, `<span class="count">Living Room</span>`) || strings.Contains(page, `action="/rooms/set"`) {
+			t.Errorf("%s: a room that's gone opens another's settings, or says nothing", target)
+		}
+	}
+}
+
+// TestNowCloses: on a phone or tablet, only the browse pages have the chips and Settings' gear; Now Playing, the
+// Queue, Settings and Room settings end their header on a ✕ back to where they were opened from (the Queue to Now
+// Playing by default), Settings' with its key (⌃⌥,), the others' key on a link seen only when focused.
+func TestNowCloses(t *testing.T) {
+	_, app, _ := newFakeHouse(t)
+	header := func(target string) string {
+		r := httptest.NewRequest(http.MethodGet, "http://192.168.8.147:8788"+target, nil)
+		r.AddCookie(&http.Cookie{Name: "room", Value: "RINCON_L"})
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, r)
+		_, h, _ := strings.Cut(rec.Body.String(), `<header class="bar">`)
+		h, _, _ = strings.Cut(h, "</header>")
+		return h
+	}
+	for target, back := range map[string]string{"/now?back=%2Fminimserver": "/minimserver", "/queue": "/now",
+		"/rooms?back=%2Fminimserver": "/minimserver"} {
+		h := header(target)
+		if !strings.Contains(h, `<a class="icon phone" href="`+back+`" title="Close · Esc" aria-label="Close">`) ||
+			strings.Contains(h, `title="Settings`) || strings.Contains(h, `class="chips`) {
+			t.Errorf("%s: no ✕ back to %s, or still Settings' gear or the chips", target, back)
+		}
+		// Settings' key on the link seen only when focused, coming back to this page as it is.
+		if want := `<a class="phone shortcut" href="/settings?back=` + url.QueryEscape(target) + `" accesskey="," tabindex="-1">Settings</a>`; !strings.Contains(h, want) {
+			t.Errorf("%s: Settings' key (⌃⌥,) isn't on %s", target, want)
+		}
+	}
+	if h := header("/settings?back=%2Fminimserver"); !strings.Contains(h,
+		`<a class="icon phone" href="/minimserver" accesskey="," title="Close Settings · ⌃⌥," aria-label="Close Settings">`) {
+		t.Error("Settings has no ✕ back, with its key")
+	}
+	// The chips, with a source to show (the fake house has none): the browse pages' alone.
+	tpl := newWeb(newHousehold(), testStore(t), pollDefault).tpl
+	for page, chips := range map[string]bool{"now": false, "queue": false, "browse": true, "settings": false, "rooms": false} {
+		var b strings.Builder
+		if err := tpl.ExecuteTemplate(&b, "bar", view{Page: page, Up: "/minimserver",
+			Sources: []sourceRow{{Path: "/", Name: "Favorites", Icon: "heart"}}}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(b.String(), `class="chips phone"`); got != chips {
+			t.Errorf("%s: chips %v, want %v", page, got, chips)
+		}
+	}
+}
+
+// TestOrderPanel: View and sort as the Queue's panel: its head the first section's name and the ✕, rows with glyphs,
+// Tiles before List, the chosen ones in the accent, the Music library's scan on its top level alone, and Sort's three.
+func TestOrderPanel(t *testing.T) {
+	tpl := newWeb(newHousehold(), testStore(t), pollDefault).tpl
+	var b strings.Builder
+	if err := tpl.ExecuteTemplate(&b, "order-panel", view{Page: "browse", Entries: []entry{{}}, Tiles: true, Kind: "items",
+		Library: true, InLibrary: true, Sorts: true, Artists: true, Order: 1}); err != nil {
+		t.Fatal(err)
+	}
+	page := b.String()
+	for _, want := range []string{
+		`<div class="pop-head"><h2 id="order-head"><span class="phone">View</span><span class="desk">Sort</span></h2><button class="close" popovertarget="order"`,
+		`<button class="row on" name="view" value="tiles" aria-pressed="true">`,
+		`<button class="row" name="view" value="list" aria-pressed="false">`,
+		`<span class="t">Scan for new content</span>`,
+		`<button class="row" name="order" value="custom" aria-pressed="false">`,
+		`<button class="row on" name="order" value="title" aria-pressed="true">`,
+		`<button class="row" name="order" value="artist" aria-pressed="false">`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the panel lacks %s", want)
+		}
+	}
+	if strings.Index(page, `value="tiles"`) > strings.Index(page, `value="list"`) {
+		t.Error("List comes before Tiles")
+	}
+	if strings.Contains(page, `class="segs"`) || strings.Contains(page, "View and sort") {
+		t.Error("the panel still has its buttons in a row, or its own title")
+	}
+	// Below the Music library's top level: no scan, as with the sidebar.
+	b.Reset()
+	if err := tpl.ExecuteTemplate(&b, "order-panel", view{Page: "browse", Entries: []entry{{}}, InLibrary: true}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), "Scan for new content") {
+		t.Error("a level below the Music library's top offers the scan")
+	}
+}
+
 // TestHeart: a server's track is saved with its link and metadata, the heart then shows filled, and a removal
-// removes that favourite alone; what can't be a favourite has no heart.
+// removes that favorite alone; what can't be a favorite has no heart.
 func TestHeart(t *testing.T) {
 	f, _, h := newFakeHouse(t)
 	fav := &server{Name: "Favorites", Kind: kindFavorites, Control: "http://" + f.host + "/MediaServer/ContentDirectory/Control"}
@@ -240,12 +394,12 @@ func TestHeart(t *testing.T) {
 	f.rev++
 	h.favs.forget()
 	if got := h.heart(t.Context(), fav, p); got != "off" {
-		t.Errorf("heart with another favourite: %q", got)
+		t.Errorf("heart with another favorite: %q", got)
 	}
 	f.favs["FV:2/10"] = uri
 	f.rev++
 	h.favs.mu.Lock()
-	h.favs.at = time.Time{} // as favAge later: the counter is read again, it moved, so the favourites are read again
+	h.favs.at = time.Time{} // as favAge later: the counter is read again, it moved, so the favorites are read again
 	h.favs.mu.Unlock()
 	if got := h.heart(t.Context(), fav, p); got != "on" {
 		t.Errorf("heart once saved elsewhere: %q, want on", got)
@@ -262,10 +416,10 @@ func TestHeart(t *testing.T) {
 	lib := libraryFav("x-file-cifs://nas/music/A+B%20C.flac", "T", "192.168.8.10:1400", "")
 	if !strings.Contains(lib, esc(`id="S:__UNENCODED_SLASH____UNENCODED_SLASH__nas__UNENCODED_SLASH__music__UNENCODED_SLASH__A+B C.flac"`)) ||
 		!strings.Contains(lib, "x-file-cifs:*:audio/flac:*") || !strings.Contains(lib, "http://192.168.8.10:1400/getaa?u=x-file-cifs%3A%2F%2Fnas") {
-		t.Errorf("library favourite: %s", lib)
+		t.Errorf("library favorite: %s", lib)
 	}
 	// Through the form, as the page's script sends it: saved with its link, and the answer is the heart after it;
-	// removed again, that favourite alone.
+	// removed again, that favorite alone.
 	f2, app, h2 := newFakeHouse(t)
 	f2.uri = "http://192.168.8.2:9790/minimserver/b.flac"
 	f2.meta = `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">` +
@@ -288,13 +442,13 @@ func TestHeart(t *testing.T) {
 		return rec.Body.String()
 	}
 	if got := tap("save"); got != "on" || f2.favs["FV:2/1"] != f2.uri {
-		t.Errorf("save: heart %q, favourites %v", got, f2.favs)
+		t.Errorf("save: heart %q, favorites %v", got, f2.favs)
 	}
 	if got := tap("save"); got != "on" || len(f2.favs) != 2 { // what the heart showed was older: no second one
-		t.Errorf("save again: heart %q, favourites %v", got, f2.favs)
+		t.Errorf("save again: heart %q, favorites %v", got, f2.favs)
 	}
 	if got := tap("remove"); got != "off" || len(f2.favs) != 1 || f2.favs["FV:2/7"] == "" {
-		t.Errorf("remove: heart %q, favourites %v", got, f2.favs)
+		t.Errorf("remove: heart %q, favorites %v", got, f2.favs)
 	}
 	if n := serviceNames(`<Services><Service Capabilities="1" Id="254" Name="TuneIn"/><Service Id="x" Name="No"/></Services>`); len(n) != 1 || n["254"] != "TuneIn" {
 		t.Errorf("services: %v", n)
