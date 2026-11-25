@@ -94,7 +94,7 @@ type view struct {
 	LogoV     string // Settings: the logo's address, shown or not
 	LogoOn    bool   // Settings: it shows on this device
 	LogoIs    string // Settings: its type and size
-	Step      int    // Settings: the device's volume step
+	Step      int    // the device's volume step: Settings' choice, and Now Playing's slider's step
 	Skip      int    // the device's Quick skip: Now Playing's buttons, and Settings; 0 for off
 	Ask       *ask   // a question before a room joins the group, or nil
 	Pop       bool   // the rooms panel opens again, after a room was grouped from it
@@ -109,9 +109,9 @@ type view struct {
 	ActBack   string // this page without them, where those choices come back to
 	Library   bool   // the Music library's top level: its Scan for new content (a header icon, or a row in the ⋮ panel)
 	InLibrary bool   // any level of it: whether a scan runs
-	Scanning  bool
-	Chain     bool // a Spotify level: its links carry its path (Trail, see Link)
-	Sorts     bool // the level can be put in order: its order (Custom order, Title or Artist), and whether Artist can
+	Scanning  bool   // one runs: the scan's icon turns in the header, on every level and device
+	Chain     bool   // a Spotify level: its links carry its path (Trail, see Link)
+	Sorts     bool   // the level can be put in order: its order (Custom order, Title or Artist), and whether Artist can
 	Order     int
 	Artists   bool
 	Trail     string
@@ -137,9 +137,7 @@ type sourceRow struct {
 	On                            bool
 }
 
-// Link is where a tile or row leads: a container opens; a track does nothing yet.
 // NowLink opens Now Playing with a way back here.
-
 func (v view) NowLink() string { return "/now?back=" + url.QueryEscape(v.Here) }
 
 // SettingsLink opens Settings with a way back here; on Settings itself, as it is.
@@ -283,7 +281,7 @@ func newWeb(h *household, st *store, poll time.Duration) *web {
 	if err != nil { // covers are still sent, but not kept
 		log.Printf("cover copies: %v", err)
 		cv = &covers{jobs: make(chan struct{}, coverJobs), have: map[string]coverFile{}, busy: map[string]chan struct{}{},
-			failed: map[string]time.Time{}}
+			failed: map[string]coverMiss{}}
 	}
 	return &web{h: h, sp: sp, covers: cv, favicon: favicon, st: st, live: newLive(h, poll), tpl: tpl, static: http.FileServerFS(static),
 		assetHash: fmt.Sprintf("%08x", f.Sum32())}
@@ -292,6 +290,7 @@ func newWeb(h *household, st *store, poll time.Duration) *web {
 func (w *web) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", w.browse) // the favorites
+	mux.HandleFunc("GET /", home)        // any other address
 	mux.HandleFunc("GET /{slug}", w.browse)
 	mux.HandleFunc("GET /now", w.now)
 	mux.HandleFunc("POST /room", w.chooseRoom)
@@ -349,6 +348,13 @@ func (w *web) routes() http.Handler {
 	return headers(http.NewCrossOriginProtection().Handler(smallForms(gzipped(mux), "/settings/logo")))
 }
 
+// home answers an address that leads nowhere (an old bookmark, a source that's gone) with the favorites at /,
+// rather than the bare text a browser would show for it. The redirect is temporary, so a browser doesn't remember
+// it for a source found later. A cover, the logo or a static file that isn't there stays a 404: no page for those.
+func home(rw http.ResponseWriter, r *http.Request) {
+	http.Redirect(rw, r, "/", http.StatusFound)
+}
+
 // maxForm is the most a form other than an upload may send: far more than any of them does.
 const maxForm = 64 << 10
 
@@ -385,7 +391,9 @@ func smallForms(h http.Handler, uploads ...string) http.Handler {
 	})
 }
 
-// headers adds the security headers every response gets: Deck's own script alone, and a referrer for Deck itself alone.
+// headers adds the security headers every response gets: Deck's own script alone, a referrer for Deck itself alone,
+// and its pages, covers and files for its own pages alone: another site can't embed them, or keep a hold on a page it
+// opened (Cross-Origin-Resource-Policy, Cross-Origin-Opener-Policy).
 // Not no-referrer: with it a browser sends its forms with Origin: null, and over plain HTTP to an
 // address on the LAN, where it sends no Sec-Fetch-Site either, the cross-origin check refuses them. Deck's pages
 // lead nowhere else, so same-origin gives nothing away. Over HTTPS, the browser is told to keep to it for this name
@@ -396,6 +404,8 @@ func headers(h http.Handler) http.Handler {
 		hd.Set("Content-Security-Policy", csp)
 		hd.Set("Referrer-Policy", "same-origin")
 		hd.Set("X-Content-Type-Options", "nosniff")
+		hd.Set("Cross-Origin-Resource-Policy", "same-origin")
+		hd.Set("Cross-Origin-Opener-Policy", "same-origin")
 		if r.TLS != nil {
 			hd.Set("Strict-Transport-Security", "max-age=31536000")
 		}
@@ -448,7 +458,7 @@ func (w *web) start(r *http.Request, page string, work func(snapshot)) (view, sn
 	var wg sync.WaitGroup
 	if ok {
 		wg.Go(func() {
-			v.Now = readNow(ctx, g, snap.Names, snap.Models[g.ID], page == "now")
+			v.Now = readNow(ctx, g, snap.Names, snap.Models[g.ID], page == "now", nil)
 			v.Now.Heart = w.h.heart(ctx, snap.Favorites, v.Now.item)
 		})
 	}
@@ -562,8 +572,9 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 		}
 	})
 	if s == nil {
-		if slug != "" {
-			http.NotFound(rw, r)
+		if slug != "" { // a source Deck doesn't have (now): one switched off, one that missed a search, or never one
+			setChoice(rw, r, "note", url.QueryEscape("Deck can't find that page now."))
+			home(rw, r)
 			return
 		}
 		v.Title = "Favorites" // no player found (yet), so none
@@ -601,17 +612,12 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 	}
 	v.Tiles = tiles(r, v.Kind)
 	// The scan is the whole library's, offered on its top level alone (Library): a header icon with the sidebar, a row
-	// in a phone's or tablet's ⋮ panel without; a scan running shows on every level (InLibrary).
+	// in a phone's or tablet's ⋮ panel without; a scan running shows on every level (InLibrary), as that icon turning
+	// in the header, on a phone too; one that failed says so once.
 	v.Library = s.Kind == kindLibrary && level == "0"
 	if v.InLibrary = s.Kind == kindLibrary; v.InLibrary {
 		var said string
-		v.Scanning, said = w.scan.state()
-		switch {
-		case v.Scanning:
-			v.Note = "Scanning for new content…"
-		case said == scanDone:
-			v.Note = said
-		case said != "":
+		if v.Scanning, said = w.scan.state(); said != "" {
 			v.Err = said
 		}
 	}
@@ -714,7 +720,7 @@ func (w *web) setView(rw http.ResponseWriter, r *http.Request) {
 // now shows what plays, with a way back to the page it was opened from (?back=).
 func (w *web) now(rw http.ResponseWriter, r *http.Request) {
 	v, _ := w.start(r, "now", nil)
-	v.Title, v.Up, v.UpLabel = "Now Playing", back(r), "Back"
+	v.Title, v.Up, v.UpLabel, v.Step = "Now Playing", back(r), "Back", stepOf(r)
 	if strings.HasPrefix(v.Up, "/now") { // never back to itself
 		v.Up = "/"
 	}

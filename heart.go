@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -22,11 +23,11 @@ import (
 // Sonos app hides it; it shows, and plays, here.
 
 const (
-	favAge    = 5 * time.Second // the favorites' change counter is read again after this: a save elsewhere shows
-	favPage   = 100             // favorites per Browse: Sonos sends no more
-	favPages  = 5               // read at most: a household keeps far fewer
-	favExists = 803             // the speakers' answer to a save of what's a favorite already: what was asked
-	noObject  = 701             // and to a removal of what's gone already: also what was asked
+	favAge    = 30 * time.Second // the favorites' change counter is read again after this: a save elsewhere shows
+	favPage   = 100              // favorites per Browse: Sonos sends no more
+	favPages  = 5                // read at most: a household keeps far fewer
+	favExists = 803              // the speakers' answer to a save of what's a favorite already: what was asked
+	noObject  = 701              // and to a removal of what's gone already: also what was asked
 	didlNS    = `xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" ` +
 		`xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"`
 )
@@ -93,7 +94,7 @@ func (h *household) saveable(ctx context.Context, p playing) (key, didl string) 
 		key, didl = p.uri, serverFav(p.uri, p.t, p.meta)
 	case srcSpotify:
 		// Spotify's own cover, as the Sonos app saves one; else the speaker's copy of it.
-		key, didl = p.uri, spotifyFav(p.uri, p.t.Title, cmpOr(p.cover, coverCopy(p.host, p.uri)), h.favs.spotifyAccount())
+		key, didl = p.uri, spotifyFav(p.uri, p.t.Title, cmp.Or(p.cover, coverCopy(p.host, p.uri)), h.favs.spotifyAccount())
 	}
 	if didl == "" {
 		return "", ""
@@ -134,7 +135,7 @@ func libraryFav(uri, title, player, protocol string) string {
 		`<desc id="cdudn" namespace="urn:schemas-rinconnetworks-com:metadata-1-0/">RINCON_AssociatedZPUDN</desc>` +
 		`</item></DIDL-Lite>`
 	art := "http://" + player + "/getaa?u=" + url.QueryEscape(uri) + "&v=45"
-	return favItem(title, cmpOr(protocol, "x-file-cifs:*:"+mimeOf(uri)+":*"), uri, art, "From Music Library", md)
+	return favItem(title, cmp.Or(protocol, "x-file-cifs:*:"+mimeOf(uri)+":*"), uri, art, "From Music Library", md)
 }
 
 // serverFav is a server's track, with the metadata it plays with, its artist as the favorite's line.
@@ -142,7 +143,7 @@ func serverFav(uri string, t track, meta string) string {
 	if !strings.HasPrefix(uri, "http://") || meta == "" || t.Title == "" {
 		return ""
 	}
-	return favItem(t.Title, cmpOr(t.Protocol, "http-get:*:"+mimeOf(uri)+":*"), uri, t.Art, t.Artist, meta)
+	return favItem(t.Title, cmp.Or(t.Protocol, "http-get:*:"+mimeOf(uri)+":*"), uri, t.Art, t.Artist, meta)
 }
 
 func favItem(title, protocol, uri, art, line, md string) string {
@@ -196,7 +197,7 @@ type favs struct {
 func (f *favs) spotifyAccount() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return cmpOr(f.account, "0")
+	return cmp.Or(f.account, "0")
 }
 
 // lookup is the favorites' ids by key at s, and their change counter: as known when the counter was read less than
@@ -400,7 +401,7 @@ func (w *web) favorite(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	now := readNow(ctx, g, snap.Names, snap.Models[g.ID], false)
+	now := readNow(ctx, g, snap.Names, snap.Models[g.ID], false, nil)
 	if now.item.kind == srcSpotify && do == "save" {
 		// Its cover on Spotify's servers, as the Sonos app saves one: from the speaker (quality.go), which has it only
 		// for some queues, as the Sonos app's; else from the service, as for one Deck queued.

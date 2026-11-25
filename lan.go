@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -114,8 +115,9 @@ var lan = &http.Client{
 	Timeout:       lanDeadline,
 }
 
-// lanSlow is lan for the one call a speaker answers only once it's done, a hand-over (4 s with Spotify playing):
-// its headers may take up to slowWait.
+// lanSlow is lan for what a speaker answers only once its work is done: a hand-over (4 s with Spotify playing), a
+// service's tracks it looks up before it queues them, a cover it reads from a library file. Its headers may take up
+// to slowWait.
 var lanSlow = func() *http.Client {
 	t := lan.Transport.(*http.Transport).Clone()
 	t.ResponseHeaderTimeout = slowWait
@@ -141,14 +143,7 @@ func hostOf(raw string) string {
 	if err != nil || u.Scheme != "http" || u.Hostname() == "" {
 		return ""
 	}
-	return net.JoinHostPort(u.Hostname(), cmpOr(u.Port(), "80"))
-}
-
-func cmpOr(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
+	return net.JoinHostPort(u.Hostname(), cmp.Or(u.Port(), "80"))
 }
 
 // statusError is a device's answer other than 200; code is a SOAP fault's UPnP errorCode, or 0.

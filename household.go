@@ -12,9 +12,11 @@ import (
 )
 
 const (
-	maxDevices = 32               // per search: a device answering with endless addresses can't start endless reads
-	rescanAge  = 5 * time.Minute  // the rooms and servers are searched for again after this
-	topoAge    = 10 * time.Second // a page reads the grouping again after this, as it may change elsewhere
+	maxDevices = 32 // per search: a device answering with endless addresses can't start endless reads
+	// maxTitles: containers' titles remembered for the trail; past it, all are forgotten and learned anew.
+	maxTitles = 10000
+	rescanAge = 5 * time.Minute  // the rooms and servers are searched for again after this
+	topoAge   = 10 * time.Second // a page reads the grouping again after this, as it may change elsewhere
 )
 
 // sourceKind is what a source in the sidebar browses.
@@ -59,11 +61,12 @@ type household struct {
 	scanned   time.Time
 	ready     chan struct{} // closed once the first search is done
 
-	scanMu sync.Mutex // one search at a time
-	titles sync.Map   // titleKey → node: what browsing has seen, for the trail
-	favs   favs       // what the heart knows of the favorites
-	svc    services   // the music services' names
-	sp     *spotify   // Spotify, a source while linked
+	scanMu  sync.Mutex // one search at a time
+	titleMu sync.Mutex
+	titles  map[string]node // a source's slug, NUL, a container's id → what browsing has seen, for the trail (titleMu)
+	favs    favs            // what the heart knows of the favorites
+	svc     services        // the music services' names
+	sp      *spotify        // Spotify, a source while linked
 }
 
 // speakers are the household's rooms' own players, by address: each serves the household's library and its covers.
@@ -380,22 +383,28 @@ func parseFunc(s *server, known func(string) bool) func(string) []entry {
 	return func(doc string) []entry { return parseDIDL(doc, check) }
 }
 
-// remember keeps the titles of a page's containers, for the trail of the pages below them.
+// remember keeps the titles of a page's containers, for the trail of the pages below them: maxTitles at most, past
+// which they're all forgotten, as a page finds a title it needs again (browse).
 func (h *household) remember(s *server, es []entry) {
+	h.titleMu.Lock()
+	defer h.titleMu.Unlock()
 	for _, e := range es {
-		if e.Container {
-			h.titles.Store(s.Slug+"\x00"+e.ID, node{e.Title, e.Parent})
+		if !e.Container {
+			continue
 		}
+		if h.titles == nil || len(h.titles) >= maxTitles {
+			h.titles = map[string]node{}
+		}
+		h.titles[s.Slug+"\x00"+e.ID] = node{e.Title, e.Parent}
 	}
 }
 
 // title is a container's title and parent as browsing saw them.
 func (h *household) title(s *server, id string) (node, bool) {
-	v, ok := h.titles.Load(s.Slug + "\x00" + id)
-	if !ok {
-		return node{}, false
-	}
-	return v.(node), true
+	h.titleMu.Lock()
+	defer h.titleMu.Unlock()
+	n, ok := h.titles[s.Slug+"\x00"+id]
+	return n, ok
 }
 
 // ipOf is the address in "ip:port", or host itself when it has no port.

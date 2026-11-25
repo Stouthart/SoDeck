@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// TestScan: Scan for new content starts the library's scan and follows it until the speaker says it's done; the
-// library says so once after; a scan already running is followed, not started again.
+// TestScan: Scan for new content starts the library's scan and follows it until the speaker says it's done, with
+// nothing said after; a scan already running is followed, not started again; one that failed says so once.
 func TestScan(t *testing.T) {
 	defer swapLAN(func(netip.Addr) bool { return true })()
 	defer func(d time.Duration) { scanEvery = d }(scanEvery)
@@ -58,8 +58,13 @@ func TestScan(t *testing.T) {
 	on, said := w.scan.state()
 	mu.Lock()
 	defer mu.Unlock()
-	if on || said != scanDone || started != 1 {
+	if on || said != "" || started != 1 {
 		t.Errorf("after: on %v, said %q, started %d", on, said, started)
+	}
+	// One that failed says so, once.
+	w.scan.finish("Couldn't complete music library scan.")
+	if _, said := w.scan.state(); said == "" {
+		t.Error("a failed scan says nothing")
 	}
 	if _, again := w.scan.state(); again != "" {
 		t.Error("said twice")

@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +84,41 @@ func TestArt(t *testing.T) {
 	}
 	if rec := get("http://10.9.9.9:1400/x.jpg"); rec.Code != http.StatusNotFound {
 		t.Errorf("an unknown device: %d, want 404", rec.Code)
+	}
+}
+
+// TestNowhere: an address that leads nowhere goes to the favorites, not to a browser's bare "404 page not found": an
+// unknown page, a source Deck doesn't have (now), which says so once, a form's address asked for as a page. A cover or
+// a static file that isn't there stays a 404.
+func TestNowhere(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	h := newHousehold()
+	close(h.ready)
+	app := newWeb(h, testStore(t), pollDefault).routes()
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://192.168.8.147:8788"+path, nil))
+		return rec
+	}
+	for _, path := range []string{"/nope", "/a/b/c", "/rooms/x", "/library/scan", "/music-library"} {
+		rec := get(path)
+		if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
+			t.Errorf("%s: %d to %q, want 302 to /", path, rec.Code, rec.Header().Get("Location"))
+		}
+		if strings.Contains(rec.Body.String(), "404 page not found") {
+			t.Errorf("%s: the bare 404", path)
+		}
+	}
+	if note, ok := cookie(get("/music-library"), "note"); !ok || !strings.Contains(note, "find") {
+		t.Errorf("a source that's gone: note %q, want it said", note)
+	}
+	if _, ok := cookie(get("/a/b/c"), "note"); ok {
+		t.Error("an unknown address leaves a note")
+	}
+	for _, path := range []string{"/static/nope.css", "/art?u=x&s=y"} {
+		if rec := get(path); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: %d, want 404", path, rec.Code)
+		}
 	}
 }
 
@@ -561,6 +597,62 @@ func TestHSTS(t *testing.T) {
 		if got, want := rec.Header().Get("Strict-Transport-Security"), map[bool]string{true: "max-age=31536000"}[secure]; got != want {
 			t.Errorf("TLS %v: %q, want %q", secure, got, want)
 		}
+		// Deck's own pages alone.
+		for _, name := range []string{"Cross-Origin-Resource-Policy", "Cross-Origin-Opener-Policy"} {
+			if got := rec.Header().Get(name); got != "same-origin" {
+				t.Errorf("TLS %v: %s %q, want same-origin", secure, name, got)
+			}
+		}
+	}
+}
+
+// TestSettingsSetAside: a settings file that isn't one, as an empty one a power cut left, doesn't keep Deck from
+// starting: it's set aside, the defaults serve, and the next settings are kept as ever.
+func TestSettingsSetAside(t *testing.T) {
+	for _, bad := range []string{"", `{"spotify": {"token": "abc`} {
+		dir := t.TempDir()
+		name := filepath.Join(dir, "settings.json")
+		if err := os.WriteFile(name, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		log.SetOutput(&buf)
+		st, err := openStore(dir)
+		log.SetOutput(os.Stderr)
+		if err != nil {
+			t.Fatalf("%q: %v", bad, err)
+		}
+		b, err := os.ReadFile(name + ".bad")
+		if err != nil || string(b) != bad || !strings.Contains(buf.String(), "set aside") {
+			t.Errorf("%q: set aside as %q, %v; log %q", bad, b, err, buf.String())
+		}
+		if s := st.get(); s.Spotify != nil || s.ArtKey != "" {
+			t.Errorf("%q: not the defaults: %+v", bad, s)
+		}
+		if err := st.update(func(s *settings) { s.ArtKey = "k" }); err != nil {
+			t.Fatal(err)
+		}
+		if again, err := openStore(dir); err != nil || again.get().ArtKey != "k" {
+			t.Errorf("%q: the next settings: %v", bad, err)
+		}
+	}
+}
+
+// TestRemembered: what browsing has seen, and the stations, are kept up to a number, not without end.
+func TestRemembered(t *testing.T) {
+	h, s := newHousehold(), &server{Slug: "s"}
+	for i := range maxTitles + 5 {
+		h.remember(s, []entry{{ID: strconv.Itoa(i), Title: "T", Container: true}})
+	}
+	if _, ok := h.title(s, strconv.Itoa(maxTitles+4)); !ok || len(h.titles) > maxTitles {
+		t.Errorf("%d titles remembered, the last among them: %v", len(h.titles), ok)
+	}
+	for i := range maxStations + 5 {
+		keepStation("x-rincon-mp3radio://s.example/"+strconv.Itoa(i), station{Name: "S"})
+	}
+	_, ok := stationOf("x-rincon-mp3radio://s.example/" + strconv.Itoa(maxStations+4))
+	if !ok || len(stations.of) > maxStations {
+		t.Errorf("%d stations kept, the last among them: %v", len(stations.of), ok)
 	}
 }
 
@@ -578,5 +670,26 @@ func TestDropFile(t *testing.T) {
 	dropFile(filepath.Join(dir, "full"))
 	if !strings.Contains(buf.String(), "full") {
 		t.Errorf("a file that stays: %q; want it in the log", buf.String())
+	}
+}
+
+// TestSavedUnflushed: settings that have their name, but whose folder couldn't be flushed to the drive after, are
+// saved all the same: said in the log, not a failure, so what Deck goes by is what the drive, and the next start,
+// have.
+func TestSavedUnflushed(t *testing.T) {
+	real := syncDir
+	syncDir = func(string) error { return errors.New("no flush for folders here") }
+	defer func() { syncDir = real }()
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	st := testStore(t)
+	if err := st.update(func(s *settings) { s.ArtKey = "new" }); err != nil {
+		t.Fatalf("settings saved, their folder not flushed: %v", err)
+	}
+	again, err := openStore(st.dir)
+	now, next := st.get().ArtKey, again.get().ArtKey
+	if err != nil || now != "new" || next != "new" || !strings.Contains(buf.String(), "is saved, but") {
+		t.Errorf("settings now %q, at the next start %q, %v; log %q", now, next, err, buf.String())
 	}
 }

@@ -155,6 +155,11 @@ func TestTrack(t *testing.T) {
 	if !ok || tr.Format != "Lossless 44.1 kHz 16-bit" || !tr.Lossless {
 		t.Errorf("Spotify %+v", tr)
 	}
+	tr, ok = parseTrack(didl(`<res protocolInfo="x-rincon-mp3radio:*:*:*">x-rincon-mp3radio://s.example/live</res>` +
+		`<dc:title>Live</dc:title><r:streamInfo>l:1</r:streamInfo>`))
+	if !ok || !tr.Told || tr.Hz != 0 {
+		t.Errorf("a station the speaker calls lossless, without a rate, isn't told: %+v", tr)
+	}
 	tr, ok = parseTrack(didl(`<res protocolInfo="x-rincon-mp3radio:*:*:*">x-rincon-mp3radio://s.example/regc-trance` +
 		`</res><dc:title>regc-trance</dc:title><r:streamContent>ZPSTR_CONNECTING</r:streamContent>`))
 	if ok {

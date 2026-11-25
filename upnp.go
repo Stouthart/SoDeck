@@ -233,9 +233,9 @@ func readDevice(ctx context.Context, location string) (device, bool, error) {
 				s = strings.TrimSpace(s)
 				switch e.Name.Local {
 				case "UDN":
-					dv.UDN = cmpOr(dv.UDN, s)
+					dv.UDN = cmp.Or(dv.UDN, s)
 				case "friendlyName":
-					dv.Name = cmpOr(dv.Name, s)
+					dv.Name = cmp.Or(dv.Name, s)
 				case "mimetype":
 					mime = s
 				case "width":
@@ -265,7 +265,7 @@ func readDevice(ctx context.Context, location string) (device, bool, error) {
 		return device{}, false, nil
 	}
 	dv.Icon = onDevice(base, icon)
-	dv.Name = cmpOr(dv.Name, base.Hostname())
+	dv.Name = cmp.Or(dv.Name, base.Hostname())
 	return dv, true, nil
 }
 

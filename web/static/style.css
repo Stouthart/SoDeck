@@ -13,12 +13,13 @@
   --accent-text: light-dark(#0069CC, #48A0C7);
   --on-accent: #FFFFFF;
   --chosen: light-dark(#E6EEF9, #1D2F38);
+  --chosen-green: light-dark(#EAF2EA, #212E27); /* --chosen in green, for Favorites: the green at 10%, 15% */
   --glass: light-dark(#FFFFFFB8, #121314B8); /* --bg at 72%, for the frosted header and player */
   --green: light-dark(#2E7D32, #73C991);
   --warning: light-dark(#AD0707, #F48771);
   --scrim: rgb(0 0 0 / .35); /* what a pop-up dims the page with */
   --gap: 16px;
-  --quick: .12s; /* how long a change under the pointer takes, a color, a fade or a slide: all alike */
+  --quick: .1s; /* how long a change under the pointer takes, a color, a fade or a slide: all alike */
   --l: max(16px, env(safe-area-inset-left));
   --r: max(16px, env(safe-area-inset-right));
   --top: max(10px, env(safe-area-inset-top));    /* above the header's row of 40px icons, 10px below it */
@@ -37,7 +38,16 @@
    the screen's units (vh, dvh). An app installed from Edge on Android works those out with the status bar still in
    the window as it opens, 52px too tall, and keeps them. The ground on html: body, a container, keeps its own to
    its box, one window high, and past it a long page would show the browser's ground (Safari's, a lighter gray). */
-html { height: 100%; background: var(--bg); -webkit-text-size-adjust: 100%; }
+html {
+  height: 100%;
+  background: var(--bg);
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* (No rectangle flashing over what's tapped on a touch screen, anywhere: the tap highlight above is inherited, so
+   every link, button and field has it from html. The keyboard's focus ring is another thing, :focus-visible, and
+   stays.) */
 
 /* The page's width is what the grid below divides: the container's, so a scroll bar isn't counted. */
 body {
@@ -175,19 +185,25 @@ form { margin: 0; }
   pointer-events: none;
 }
 
-.bar .in { max-width: var(--cw); margin: 0 auto; }
+/* Its row is the icons' 40px also on a page without any, as Now Playing, so its line meets the sidebar's. */
+.bar .in {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  max-width: var(--cw);
+  margin: 0 auto;
+}
 
 .dock .in, .now-foot .in { max-width: var(--rw); margin: 0 auto; } /* the players: six tiles' width at most */
-
-/* Its row is the icons' 40px also on a page without any, as Now Playing, so its line meets the sidebar's. */
-.bar .in { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
 
 .lead, .actions { min-height: 40px; }
 
 .lead { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; }
 
-/* The trail: the name in green (in the sidebar on a wide screen), the level above (from two columns of covers up),
-   the page's own name. What doesn't fit gives way and ends in …, the name and the level above first. */
+/* The trail: the name in green (in the sidebar on a wide screen), the level above (from three tiles across up),
+   the page's own name. What doesn't fit gives way and ends in … (below). */
 h1 {
   flex: 1;
   min-width: 0;
@@ -199,11 +215,15 @@ h1 {
   white-space: nowrap;
 }
 
-/* The level above keeps its name whole, up to 40% of the trail; the page's own name gives way first, so a long
-   title ends in … rather than the level above shrinking to "Pl…". */
-h1 .parent { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+/* The level above and the page's own name share the trail: both whole while they fit, so nothing ends in … with
+   room beside it. When they don't fit, the shorter stays whole and the longer ends in …; two long ones share the
+   trail four to five, so a long title still doesn't shrink the level above to "Pl…". Each grows from nothing into
+   its share, its own width at most. */
+h1 .parent, h1 .title { flex: 4 1 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; }
 
-h1 .brand { flex: none; } /* a tablet's trail, where no level is above (.phone.wide: from 488 to 862px) */
+h1 .title { flex-grow: 5; }
+
+h1 .brand { flex: none; } /* a tablet's trail, where no level is above (from 597 to 862px, below) */
 
 h1 .parent, h1 .title { margin-left: .25em; }
 
@@ -223,8 +243,6 @@ h1 > :first-child { margin-left: 0; }
 }
 
 h1 .sep { flex: none; }
-
-h1 .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 h1 .count { flex: none; color: var(--text2); font-size: 15px; font-weight: 400; margin-left: 4px; }
 
@@ -297,25 +315,37 @@ main { scroll-margin-top: var(--head); }
 
 .i { width: 22px; height: 22px; fill: currentColor; }
 
+/* Work under way, the Music library's scan: its icon turns, once a second and in the accent, until it's done: the
+   header's beside the sidebar, the row's in a phone's or tablet's panel, which stays open for it (live.js). */
+@keyframes spin { to { rotate: 1turn; } }
+.spin .i { color: var(--accent-text); animation: spin 1s linear infinite; }
+
 /* What changes color under the pointer, or when it's switched, changes in a moment, all alike: the names that turn to
    the accent with the pictures that dim beside them. */
 .icon, .pill, .chip, .seg, .brand, .t, .art, .check, .x, .more, .close, .opts, .tune, .switch, h1 .parent,
 input[type="file"]::file-selector-button {
-  transition-property: color, background-color, border-color, box-shadow, filter; /* box-shadow: a chosen icon's ring */
+  transition-property: color, background-color, border-color, box-shadow, filter, opacity; /* box-shadow: a chosen
+     icon's ring; opacity: a control that dims, sent (busy) or resting (disabled) */
   transition-duration: var(--quick);
 }
 
-/* Hover only where there is a pointer: on a touch screen a tap would leave it stuck on. */
+/* A row or a tile's button dims as quickly, sent or resting: its name and picture have their own colors' change. */
+.pick, .row { transition: opacity var(--quick); }
+
+/* Hover only where there is a pointer: on a touch screen a tap would leave it stuck on. Nor on what can't be
+   pressed: an icon, a segment, a row (the scan's, while it runs). */
 @media (hover: hover) {
-  .icon:not(:disabled):hover, .pill:hover, .chip:hover, .seg:enabled:hover, .row:not(.split):hover .t,
+  .icon:not(:disabled):hover, .pill:hover, .chip:hover, .seg:enabled:hover, .row:not(.split, :disabled):hover .t,
   :is(a, button).pick:hover .t, .tile:hover .t, :is(.check, .x):enabled:hover, .close:hover, .opts:hover {
     color: var(--accent-text);
   }
   /* A blue pill darkens: a lighter blue loses contrast with its white text. */
-  .pill.primary:hover { color: var(--on-accent); filter: brightness(.88); }
+  .pill.primary:hover, .icon.play:not(:disabled):hover { color: var(--on-accent); filter: brightness(.88); }
   .brand:hover { filter: brightness(1.15); } /* large text: 3:1 is enough, and brightened it keeps 4:1 */
   h1 .parent:hover { color: var(--accent-text); } /* blue, as the icons */
-  .tile:hover .art, .row:not(.split):hover .art, :is(a, button).pick:hover .art { filter: brightness(.85); }
+  .tile:hover .art, .row:not(.split, :disabled):hover .art, :is(a, button).pick:hover .art {
+    filter: brightness(.85);
+  }
 }
 
 .pill {
@@ -328,7 +358,19 @@ input[type="file"]::file-selector-button {
   font-weight: 500;
 }
 
-.pill.primary { background: var(--accent); color: var(--on-accent); }
+/* On the accent: a blue pill, and the player's Play/Pause on its circle (Previous and Next on the panel's gray, as
+   in the apps: 40px, as every icon button, in the player and on Now Playing, where Play alone is larger, 56px). */
+.pill.primary, .icon.play { background: var(--accent); color: var(--on-accent); }
+
+/* The room that plays, without the sidebar: in the header, just before Settings' gear or the ✕ on every page, its
+   glyph (as in the rooms' rows) and its name in a pill, as the header's buttons; a tap opens the rooms panel, where
+   each room has its Room settings. Its name gives way (…) where the header is short of room, the page's title keeping
+   some; below four tiles across, the glyph alone (below). */
+.where { gap: 8px; min-width: 0; max-width: 40cqw; padding: 0 16px 0 12px; }
+
+.where .i { flex: none; }
+
+.where .rn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The chips scroll sideways, so their row clips what's outside it: 4px of room all round for a chip's focus ring,
    taken back by the margins, so the chips stay where they are (2px under the header's row). */
@@ -361,8 +403,21 @@ input[type="file"]::file-selector-button {
 /* A chip that's chosen, and a segment (Settings). */
 .chip.on, .seg.on { background: var(--chosen); border-color: var(--accent); color: var(--accent-text); }
 
-/* Favorites, the heart before the servers: a round chip with an icon in place of a name, filled while chosen. */
+/* Favorites, the heart before the servers: a round chip with an icon in place of a name, an outline also while
+   chosen, when it's green (below). */
 .chip.heart { width: 40px; padding: 0; justify-content: center; }
+
+/* Favorites in green, as the hearts are, where another's are in the accent: chosen (its name, its heart, the wash and
+   the ring) and under the pointer (its name in the sidebar, its chip's heart); otherwise as any. */
+.side .row.favorites.on .t { color: var(--green); }
+
+.side .row.favorites.on .art { background: var(--chosen-green); color: var(--green); }
+
+.chip.heart.on { background: var(--chosen-green); border-color: var(--green); color: var(--green); }
+
+@media (hover: hover) {
+  .side .row.favorites:hover .t, .chip.heart:hover { color: var(--green); }
+}
 
 .meta { margin: 0; color: var(--text2); font-size: 13px; }
 
@@ -577,12 +632,20 @@ main .list .row ~ .row { background: linear-gradient(var(--bg), var(--bg)) top /
 
 .dock .in { display: flex; align-items: center; gap: 12px; }
 
-.dock .now { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; }
+.dock .now {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-radius: 8px;
+}
 
 .dock .art { flex: none; }
 
-/* The cover opens Now Playing: with a pointer over it, or the keyboard on it, it darkens as a tile's and shows the
-   full-screen arrows on it. The room's name opens the rooms panel. */
+/* The cover and the title are one link to Now Playing (.now): with a pointer over the cover it darkens as a tile's
+   and shows the full-screen arrows on it, and with the keyboard on the link the arrows; the title has no look of its
+   own. */
 .dock .opens { position: relative; flex: none; border-radius: 8px; }
 
 .dock .full {
@@ -597,21 +660,7 @@ main .list .row ~ .row { background: linear-gradient(var(--bg), var(--bg)) top /
 
 .dock .full .i { filter: drop-shadow(0 1px 2px rgb(0 0 0 / .6)); }
 
-.dock .opens:focus-visible .full { opacity: 1; }
-
-.dock .room { position: relative; color: var(--accent-text); }
-
-/* The room's name is a phone's way to the rooms: tapped in a 40px tall area around it, as every control, nothing
-   moving (its text is 19px, Now Playing's 22px). */
-.dock .room::after, button.now-room::after { content: ""; position: absolute; inset: -11px -8px; }
-
-/* So the player's line doesn't clip that area: the artist after the room gives way in its place (…), not the line.
-   No wider than the column (min-width): a line as long as its text would push the column past the controls' gap. */
-.dock .txt .meta { display: flex; overflow: visible; min-width: 0; }
-
-.dock .meta .room { flex: none; }
-
-.dock .meta .by, .dock .meta .by-album { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.dock .now:focus-visible .full { opacity: 1; }
 
 @media (hover: hover) {
   .dock .opens:hover .art { filter: brightness(.85); }
@@ -628,17 +677,9 @@ main .list .row ~ .row { background: linear-gradient(var(--bg), var(--bg)) top /
   .bar, .dock { background: var(--glass); backdrop-filter: blur(20px) saturate(1.8); }
 }
 
-/* Play/Pause on the accent's circle, Previous and Next on the panel's gray, as in the apps: 40px, as every icon
-   button, in the player and on Now Playing, where Play alone is larger, 56px. */
-.icon.play { background: var(--accent); color: var(--on-accent); }
-
-@media (hover: hover) {
-  .icon.play:not(:disabled):hover { color: var(--on-accent); filter: brightness(.88); } /* as a blue pill: darker */
-}
-
 /* Spacing, everywhere: 8px between controls in a row, 16 (--gap) between blocks and two gaps between groups of
    controls, 12 from a picture to its text; 2 to 4 only between lines of text. */
-.ctl, .vol, .transport { display: flex; align-items: center; gap: 8px; }
+.ctl, .vol, .transport, .now-foot .vbar { display: flex; align-items: center; gap: 8px; }
 
 .ctl { flex: none; }
 
@@ -652,13 +693,6 @@ main .list .row ~ .row { background: linear-gradient(var(--bg), var(--bg)) top /
 /* Mute stands from − as − stands from the level, by what's drawn (two digits, 1.2em, centered in the level's 2em): the
    volume's four in even steps; its 8px gap, the buttons' room (9px) and the glyphs' insets (3 and 5 of 24) aside. */
 .vol .mute { margin-right: calc((2em - 1.2em) / 2 - 8px - 9px - 22px * 3 / 24); }
-
-/* Glyphs on the line, by what's drawn, as in the apps: the player's last +, at the row's end, ends on the content's
-   edge, as the tiles above do. Its button's room beside the 22px glyph (9px) and the glyph's own inset (5 of its 24
-   units) go out past the edge. */
-.dock .step > .icon:last-child, .now-foot .step > .icon:last-child {
-  margin-right: calc((22px - 40px) / 2 - 22px * 5 / 24);
-}
 
 .level { min-width: 2em; text-align: center; font-variant-numeric: tabular-nums; color: var(--text2); }
 
@@ -709,7 +743,7 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 /* A note lies over the page and leaves it as it is: nothing moves for it. The script puts it on the cover, 16px
    inside its edges, as wide as the cover (the cover-fit's largest square), and lets it go after a few seconds
    (going: it fades); a page without the script has it over its top, at its margins. */
-.now-page > .note, .cover-fit > .note { position: absolute; z-index: 3; transition: opacity .25s; }
+.now-page > .note, .cover-fit > .note { position: absolute; z-index: 3; transition: opacity var(--quick); }
 
 .now-page > .note { inset: var(--lead) var(--r) auto var(--pl); }
 
@@ -748,6 +782,10 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 
 .times { display: flex; justify-content: space-between; margin-top: 3px; }
 
+/* Under the seek bar (with the script) its knob hangs below the line, 5px (a finger's 8px: below), so the times leave
+   it about 6px of air above their digits, by what's drawn; under the progress bar's line, 3 is enough. */
+.now-page .seek:not([hidden]) + .times { margin-top: 6px; }
+
 .controls { display: grid; gap: 8px; justify-items: center; margin-top: 4px; }
 
 /* With no length to show, as for a TV or a stream, no bar and no times: from the text to Play the 24 it has to the
@@ -755,7 +793,9 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 .now-page .times[hidden] + .controls { margin-top: 21px; }
 
 /* Now Playing's controls: 32px (4 × the player's 8) between all of them by what's drawn, a circle's edge or a
-   glyph's (Shuffle's and Quick skip's 4 of 24 units in, Repeat's 3); a phone with Quick skip's seven, 24 (3 × 8). */
+   glyph's (Shuffle's and Quick skip's 4 of 24 units in, Repeat's 3); with Quick skip's seven on a phone, below three
+   tiles across (431px), 24 (3 × 8): at 32 they take 389px. Now Playing is their container: 399px inside its margins
+   there (below). */
 .transport { --tg: 32px; gap: var(--tg); }
 
 .transport .flat { --in: 4; margin: 0 calc((22px - 40px) / 2 - 22px * var(--in) / 24); }
@@ -766,30 +806,33 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 
 .transport .play .i { width: 28px; height: 28px; }
 
-/* Now Playing's foot: the player's bar, as tall and as wide: the queue where its cover starts, by what it draws (3
-   of its 24 units in), the heart beside it; the room in the middle, in the accent as in the player; the volume, on
-   every screen, where the player has it, its last + ending where the player's ends (on a phone without Mute, below).
-   A room name too long for the middle moves off it a little; the longest end in an ellipsis. */
+/* Now Playing's foot, on every screen: the player's bar, as tall and as wide. The queue where its cover starts, by
+   what it draws (3 of its 24 units in); the heart where its controls end (2 units in); between them the volume: Mute,
+   a slider and its level, as the desktop players have it, the slider as wide as the progress bar above where there's
+   room (with the sidebar), else the room between them. Without the script, or while the room's volume isn't known,
+   Mute and − level + before the heart instead (the script swaps them, below). */
 .now-foot .in {
   display: grid;
-  grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+  grid-template-columns: minmax(40px, 1fr) minmax(0, calc(3 * var(--tile) + 2 * var(--gap) + 96px)) minmax(40px, 1fr);
+  column-gap: 8px;
   align-items: center;
   min-height: 48px;
 }
 
-.now-foot .now-room { max-width: 100%; }
+.now-foot .start { justify-self: start; }
 
-.now-foot .rn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now-foot .start > .icon { margin-left: calc((22px - 40px) / 2 - 22px * 3 / 24); }
 
-.now-foot .start { display: flex; align-items: center; gap: 8px; justify-self: start; }
-
-.now-foot .start > .icon:first-child { margin-left: calc((22px - 40px) / 2 - 22px * 3 / 24); }
-
-.now-foot .ctl { justify-self: end; }
+.now-foot .end { display: flex; align-items: center; gap: 8px; justify-self: end; }
 
 .now-foot .ctl .vol { margin-left: 0; }
 
-.now-room { display: inline-flex; align-items: center; gap: 8px; color: var(--accent-text); }
+/* The slider between Mute and its level, each in 40px (96px with their gaps), so it stands under the progress bar. */
+.now-foot .mid { min-width: 0; }
+
+.now-foot .vslide { flex: 1; min-width: 0; }
+
+.now-foot .vbar .level { flex: none; min-width: 40px; }
 
 /* Settings: cards. */
 .cards { display: grid; gap: var(--gap); align-content: start; }
@@ -841,33 +884,6 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 .note.err { color: var(--warning); }
 
 .rows > .note, .tiles > .note { margin-bottom: var(--gap); grid-column: 1 / -1; }
-
-/* With the sidebar, which shows the rooms, Now Playing's bar has a volume slider in the room's place: as wide as
-   the progress bar above and under it, while the bar leaves the buttons either side their room (148px: the volume's
-   131 and a gap), else narrower, under the progress bar's middle still. Mute moves to its left end, 8px from it, as
-   the desktop players have it, so the slider reads as the volume; − level + stay where the player has them. Without
-   the script, neither. */
-.now-foot .mid { position: relative; display: grid; justify-items: center; min-width: 0; }
-
-.now-foot .vmute { position: absolute; right: calc(100% + 8px); top: 50%; transform: translateY(-50%); }
-
-@container (min-width: 863px) {
-  .now-foot .in {
-    grid-template-columns: minmax(148px, 1fr) minmax(0, calc(3 * var(--tile) + 2 * var(--gap))) minmax(148px, 1fr);
-  }
-  .now-foot .now-room { display: none; }
-  .now-foot .mid { justify-items: stretch; }
-  .now-foot:has(.vslide:not([hidden])) .ctl .mute { display: none; }
-}
-
-@container (max-width: 862.98px) {
-  .now-foot .vslide, .now-foot .vmute { display: none; }
-}
-
-/* On a phone, below three tiles across, Now Playing's volume is − level + alone: the room stays in the middle. */
-@container (max-width: 430.98px) {
-  .now-foot .mute { display: none; }
-}
 
 /* The logo, at the foot of the sidebar's lists, just above Settings: the sidebar's full width (two tiles), its height
    its own up to one tile; two gaps from the lists above, as Sources from the rooms, and two from Settings below (its
@@ -1092,16 +1108,20 @@ p.label { margin: 0 0 8px; }
   height: 18px;
   border-radius: 50%;
   background: var(--text2);
-  transition: transform var(--quick), background-color var(--quick);
+  transition: translate var(--quick), background-color var(--quick);
 }
 
 .switch.on { background: var(--accent); }
 
-.switch.on::after { transform: translateX(20px); background: var(--on-accent); }
+.switch.on::after { translate: 20px; background: var(--on-accent); }
 
-.switch:disabled, .seg:disabled, .row:disabled { opacity: .45; cursor: default; }
-
-button.now-room { position: relative; padding: 0; } /* relative: its 40px tap area (::after) */
+/* What can't be pressed now dims, all alike; in the player, what the speaker doesn't take: Quick skip without a
+   length, Pause and Next on the TV input. */
+.switch:disabled, .seg:disabled, .row:disabled, :is(.transport, .ctl) .icon:disabled {
+  opacity: .45;
+  cursor: default;
+}
+.row.spin:disabled { opacity: 1; } /* the scan's row while it runs: not to press, and its turning icon plain to see */
 
 /* A button that changes with what plays holds its glyphs; the class shows one (Play/Pause: Stop, stop-only). */
 .play .i + .i, .mute .i + .i, .repeat .i + .i, .fave .i + .i { display: none; }
@@ -1112,21 +1132,27 @@ button.now-room { position: relative; padding: 0; } /* relative: its 40px tap ar
 .play.on-air:not(.stop-only) .i:nth-child(2), .play.on-air.stop-only .i:nth-child(3),
 .mute.on .i + .i, .repeat.one .i + .i, .fave.on .i + .i { display: block; }
 
-/* The heart: filled in green while what plays is a favorite, as in the apps. In the player before Previous, two
-   gaps from it, as the volume stands from Next, so the controls are framed alike; on Now Playing at the foot's end,
-   its place kept while it's hidden so the room stays in the middle. */
+/* The heart: filled in green while what plays is a favorite, as in the apps. At the end of the player and of Now
+   Playing's foot, in the same spot: its glyph's right side on the content's edge, as the tiles above end (its
+   button's room, 9px, and its inset, 2 of its 24 units, out past it). In the player 40px from the control before it
+   by what's drawn, as the volume stands from Next: the volume's + (5 units in), or Play's circle where the volume
+   isn't (below). Its place kept while it's hidden, as for the TV, so nothing moves. */
 .icon.flat.fave.on { color: var(--green); }
 
-.ctl .fave { margin-right: calc(40px - 8px - (40px - 22px) / 2 - 22px * 2 / 24); } /* the heart drawn 2 units in */
+.dock .fave { margin-left: calc(40px - 8px - (40px - 22px) - 22px * 7 / 24); }
 
-.now-foot .fave[hidden] { display: inline-grid !important; visibility: hidden; }
+.dock .fave, .now-foot .end > .fave { margin-right: calc((22px - 40px) / 2 - 22px * 2 / 24); }
 
-/* The switches (Shuffle, Repeat, Mute, the heart): their color says on, so a pointer over one doesn't turn it blue,
-   or it would still look on right after it was switched off: an off one gets the round buttons' ground, an on one
-   brightens. */
+.dock .fave[hidden], .now-foot .fave[hidden] { display: inline-grid !important; visibility: hidden; }
+
+/* The switches (Shuffle, Repeat, Mute): their color says on, so a pointer over one doesn't turn it blue, or it would
+   still look on right after it was switched off: an off one gets the round buttons' ground, an on one brightens. The
+   heart, whose fill says on, turns green under the pointer instead, as Favorites and Courant's hearts do, outlined
+   while it's off; an on one brightens. */
 @media (hover: hover) {
-  .icon.flat.fave.on:hover { color: var(--green); filter: brightness(1.15); }
-  .icon.flat:is(.shuffle, .repeat, .mute, .fave):not(.on, :disabled):hover {
+  .icon.flat.fave:not(:disabled):hover { color: var(--green); }
+  .icon.flat.fave.on:hover { filter: brightness(1.15); }
+  .icon.flat:is(.shuffle, .repeat, .mute):not(.on, :disabled):hover {
     color: var(--text);
     background: var(--panel);
   }
@@ -1139,11 +1165,6 @@ button.now-room { position: relative; padding: 0; } /* relative: its 40px tap ar
 /* The question before a room joins the group: a panel as the rooms', open as the page comes, over the page dimmed by
    its own shadow (a dialog opened without a script has no backdrop); its name as every pop-up's. */
 .ask { position: fixed; inset: 0; z-index: 10; height: fit-content; box-shadow: 0 0 0 100vmax var(--scrim); }
-
-/* A text button in the header, as Clear queue: the accent's text, medium; 40px tall to tap, 8px of it either side of
-   the text. Before the ✕ (without the sidebar), 8px from it, as any two controls: its text a gap from the circle.
-   As the header's last control (with the sidebar, below), its text ends on the content's edge. */
-.link { height: 40px; padding: 0 8px; color: var(--accent-text); font-weight: 500; }
 
 .end { justify-content: flex-end; }
 
@@ -1206,6 +1227,7 @@ button.now-room { position: relative; padding: 0; } /* relative: its 40px tap ar
 @media (pointer: coarse) {
   .seek, .range { height: 40px; }
   .seek { margin: 3px 0 -18px; }
+  .now-page .seek:not([hidden]) + .times { margin-top: 9px; }
   .range { margin: -10px 0; }
   .seek::-webkit-slider-thumb, .range::-webkit-slider-thumb { width: 20px; height: 20px; margin-top: -8px; }
   .seek::-moz-range-thumb, .range::-moz-range-thumb { width: 20px; height: 20px; }
@@ -1225,7 +1247,7 @@ button.now-room { position: relative; padding: 0; } /* relative: its 40px tap ar
    apart: 344px, a phone's width. */
 .quick { position: relative; }
 
-.quick.fwd .i { transform: scaleX(-1); }
+.quick.fwd .i { scale: -1 1; }
 
 .quick span {
   position: absolute;
@@ -1238,23 +1260,20 @@ button.now-room { position: relative; padding: 0; } /* relative: its 40px tap ar
   font-variant-numeric: tabular-nums;
 }
 
-/* What the speaker doesn't take now grays out, as Quick skip without a length, Pause and Next on the TV input. */
-:is(.transport, .ctl) .icon:disabled { opacity: .35; cursor: default; }
 
-@container (max-width: 419.98px) {
+@container (max-width: 398.98px) {
   .transport:has(.quick) { --tg: 24px; }
 }
 
 /* With the sidebar: the name and Settings are there, so the trail starts with the source, and the phone's parts go. */
 @container (min-width: 863px) {
   .phone, #rooms { display: none; } /* the sidebar has the rooms: no panel for them (⌥⇧R goes to the sidebar's) */
-  .link { margin-right: -8px; } /* Clear queue, the header's last control */
 }
 
 /* On a phone and a tablet upright: no sidebar; the sources are chips under the header, the rooms a panel behind the
-   player's room name, no Up arrow (the back swipe), the header's Sort and Tiles/List one ⋮ (.desk: only with the
-   sidebar), the player has Play/Pause alone, and the tiles fill the width (--m across). Below 863px, where the
-   sidebar and three tiles no longer fit. */
+   room's pill in the header, no Up arrow (the back swipe), the header's Sort and Tiles/List one ⋮ (.desk: only with
+   the sidebar), the player has Play/Pause alone (more below), and the tiles fill the width (--m across). Below 863px,
+   where the sidebar and three tiles no longer fit. */
 @container (max-width: 862.98px) {
   .app {
     grid-template-columns: minmax(0, 1fr);
@@ -1265,27 +1284,32 @@ button.now-room { position: relative; padding: 0; } /* relative: its 40px tap ar
     --lead: var(--gap); /* no sidebar's Rooms to line up with: a gap below the header and above the player */
   }
   .app:not(:has(.chips)) { --head: calc(var(--top) + 51px); } /* Now Playing and the Queue: no chips, one row */
-  .side, .roomy, .dock .fave, .desk { display: none; }
+  .side, .roomy, .desk { display: none; }
   .tiles { grid-template-columns: repeat(var(--m), minmax(0, 1fr)); }
   .now-page { max-width: 560px; }
   .edge { background-color: var(--bg); } /* the header's, without the sidebar */
 }
 
-/* Without the sidebar, from three tiles across (431px), the player has room for the heart before Play; from four
-   (597px, a tablet upright, as the Astra), for the volume after it too: two gaps either side of Play, as in the wide
-   player, so Play stands in the middle of them (8px beside it was tried: lopsided, for 24px of title). */
-@container (min-width: 431px) and (max-width: 862.98px) {
-  .dock .fave { display: inline-grid; }
+/* Without the sidebar, below three tiles across (431px), the player has Play alone; from three, the heart after it,
+   40px from its circle by what's drawn; from four (597px, a tablet upright, as the Astra), the volume between them. */
+@container (max-width: 430.98px) {
+  .dock .fave, .dock .fave[hidden] { display: none !important; }
+}
+
+@container (min-width: 431px) and (max-width: 596.98px) {
+  .dock .fave { margin-left: calc(40px - 8px - (40px - 22px) / 2 - 22px * 2 / 24); }
 }
 
 @container (min-width: 597px) and (max-width: 862.98px) {
   .dock .vol.roomy { display: flex; }
 }
 
-/* The heart in the player where four tiles fit across, Previous and Next where five do, without the sidebar (597 and
-   763px) or with it (1029 and 1195px): only there does the title keep its room beside them. */
+/* With the sidebar, the heart in the player where four tiles fit across (1029px), and with or without it Previous and
+   Next where five do (1195 and 763px): only there does the title keep its room beside them. */
 @container (min-width: 863px) and (max-width: 1028.98px) {
-  .dock .fave { display: none; }
+  .dock .fave, .dock .fave[hidden] { display: none !important; }
+  /* the volume's last + at the row's end instead, ending on the content's edge as the heart does (5 units in) */
+  .dock .step > .icon:last-child { margin-right: calc((22px - 40px) / 2 - 22px * 5 / 24); }
 }
 
 .dock .roomy:is([value="previous"], [value="next"]) { display: none; }
@@ -1298,17 +1322,23 @@ button.now-room { position: relative; padding: 0; } /* relative: its 40px tap ar
   .dock .roomy:is([value="previous"], [value="next"]) { display: inline-grid; }
 }
 
-/* Below two columns of covers, the level above leaves the trail. */
-@container (max-width: 487.98px) {
+/* Below four tiles across (597px, a tablet upright), where the header's row is short: the room's pill is its glyph
+   alone, round as the header's icons, its name kept for a screen reader (and shown in the rooms panel it opens).
+   The trail keeps the level above, in the room the pill's name left, but starts without UPnP Deck (.phone.wide,
+   the name and its ›): it never gives way, and would leave "UPnP Deck › Ro…" of Room settings. */
+@container (max-width: 596.98px) {
+  .phone.wide { display: none; }
+  h1 .sep.phone + .title { margin-left: 0; }
+  .where { width: 40px; padding: 0; justify-content: center; }
+  .where .rn { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+}
+
+/* Below three tiles across (431px, a phone): the trail is the page's own name alone (.wide: the level above too). */
+@container (max-width: 430.98px) {
   .wide { display: none; }
   h1 .title { margin-left: 0; }
 }
 
 @media (prefers-reduced-transparency: reduce) {
   .bar, .dock { background: var(--bg); backdrop-filter: none; }
-}
-
-/* No motion where it's asked for: no transition at all (a note or a pop-up goes at once, a pop-up comes at once). */
-@media (prefers-reduced-motion: reduce) {
-  *, ::before, ::after, ::backdrop { transition: none !important; }
 }

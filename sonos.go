@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // seconds reads UPnP's "H:MM:SS(.fff)"; 0 for anything else, as NOT_IMPLEMENTED.
@@ -125,6 +127,7 @@ func sourceOf(uri, model string) source {
 type track struct {
 	Title, Artist, Album, Art, Format, URI, Protocol string
 	Lossless                                         bool
+	Told                                             bool // the speaker said some of its quality: rate, depth or lossless
 	Hz                                               int
 }
 
@@ -191,6 +194,7 @@ func parseTrack(didl string) (track, bool) {
 	}
 	r := res{ProtocolInfo: info, Hz: hz, Bits: bits}
 	t.Protocol, t.Hz = info, hz
+	t.Told = hz > 0 || bits > 0 || quality != ""
 	t.Format, t.Lossless = r.format(quality), r.lossless(quality)
 	// A stream's own title is often its station's, else its link's file name: not a name to show.
 	if linkTitle(t.Title, t.URI) {
@@ -273,12 +277,77 @@ func transportActions(ctx context.Context, g room) (map[string]bool, error) {
 	return acts, nil
 }
 
-// stations keeps each stream's station, read once per stream link.
-var stations sync.Map // uri → station
+// stations keeps each stream's station, read once per stream link: maxStations at most, past which they're all
+// forgotten and read again as they play.
+var stations = struct {
+	sync.Mutex
+	of map[string]station // by the stream's uri
+}{of: map[string]station{}}
+
+const maxStations = 256
+
+// stationOf is the station kept for uri; keepStation keeps one.
+func stationOf(uri string) (station, bool) {
+	stations.Lock()
+	defer stations.Unlock()
+	st, ok := stations.of[uri]
+	return st, ok
+}
+
+func keepStation(uri string, st station) {
+	stations.Lock()
+	defer stations.Unlock()
+	if len(stations.of) >= maxStations {
+		clear(stations.of)
+	}
+	stations.of[uri] = st
+}
+
+// slowAge: a watcher asks a room's play mode and transport actions again after this, when nothing called for it sooner.
+const slowAge = 30 * time.Second
+
+// slow keeps a room's play mode and transport actions between a watcher's reads (live.go): they change with the
+// track, the play state or a change made from Deck, seldom otherwise, so they're asked again only then (a new key, or
+// the watcher starting anew), or slowAge later. One that failed isn't kept: it's asked again at the next read.
+type slow struct {
+	key            string // the play state, the place in the queue and the track they were read for
+	modeAt, actsAt time.Time
+	mode           mode
+	acts           map[string]bool
+}
+
+// read gives now its play mode and returns the transport actions (nil: unread), kept or asked.
+func (k *slow) read(ctx context.Context, g room, key string, now *nowPlaying) map[string]bool {
+	if key != k.key {
+		*k = slow{key: key}
+	}
+	t := time.Now()
+	var wg sync.WaitGroup
+	if t.Sub(k.modeAt) >= slowAge {
+		wg.Go(func() {
+			m, err := readMode(ctx, g) // the TV or line-in may not answer it
+			if k.mode, k.modeAt = m, t; err != nil {
+				k.modeAt = time.Time{}
+			}
+		})
+	}
+	if t.Sub(k.actsAt) >= slowAge {
+		wg.Go(func() {
+			a, err := transportActions(ctx, g)
+			if k.acts, k.actsAt = a, t; err != nil {
+				k.actsAt = time.Time{}
+			}
+		})
+	}
+	wg.Wait()
+	now.Mode, now.HasMode = k.mode, !k.modeAt.IsZero()
+	return k.acts
+}
 
 // readNow asks g's coordinator what plays: the play state and the position side by side, then a radio stream's
 // station once per stream. names are the servers' names by address, for the source line; model is the room's.
-func readNow(ctx context.Context, g room, names map[string]string, model string, full bool) nowPlaying {
+// kept, a watcher's, spares it the play mode and the transport actions while they hold; nil: asked with the rest.
+func readNow(ctx context.Context, g room, names map[string]string, model string, full bool, kept *slow) nowPlaying {
 	now := nowPlaying{Room: g.Name, Can: canAll}
 	var state string
 	var stateErr error
@@ -287,7 +356,7 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 	wg.Go(func() { state, stateErr = transportState(ctx, g) })
 	wg.Go(func() { now.Volume = volume(ctx, g) })
 	wg.Go(func() { now.Muted = muted(ctx, g) })
-	if full {
+	if full && kept == nil {
 		wg.Go(func() { // the TV or line-in may not answer it: the rest still shows
 			m, err := readMode(ctx, g)
 			now.Mode, now.HasMode = m, err == nil
@@ -299,6 +368,9 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 	if err != nil || stateErr != nil {
 		now.Failed = true
 		return now
+	}
+	if full && kept != nil {
+		acts = kept.read(ctx, g, state+"\x00"+pos[0]+"\x00"+pos[4], &now)
 	}
 	now.Playing = state == "PLAYING" || state == "TRANSITIONING"
 	now.Index, _ = strconv.Atoi(pos[0])
@@ -319,21 +391,26 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 	if full && strings.HasPrefix(uri, "x-sonos-htastream:") { // the TV's: what it sends, as Dolby Atmos (MAT)
 		t.Format = tvFormat(ctx, g.Host)
 	}
+	if full && kind == srcRadio && !t.Told { // a station's, the speaker saying none: what its stream says (radio.go)
+		if f, lossless := stationFormats.of(uri); f != "" {
+			t.Format, t.Lossless = f, lossless
+		}
+	}
 
 	var st station
 	if kind == srcRadio || kind == srcSonosRadio {
-		if v, ok := stations.Load(uri); ok {
-			st = v.(station)
+		if kept, ok := stationOf(uri); ok {
+			st = kept
 		} else if mi, err := avt(ctx, g.Host, "GetMediaInfo", "", "CurrentURI", "CurrentURIMetaData"); err == nil {
 			s, _ := parseTrack(mi[1])
 			st = station{s.Title, s.Art, mi[0]}
-			stations.Store(uri, st)
+			keepStation(uri, st)
 		}
 	}
 
 	switch {
 	case hasTrack:
-		now.Title = fileTitle(t.Title, cmpOr(t.URI, uri)) // shown as a name; the heart keeps the track's own (t)
+		now.Title = fileTitle(t.Title, cmp.Or(t.URI, uri)) // shown as a name; the heart keeps the track's own (t)
 	case strings.HasPrefix(uri, "x-sonos-htastream:"):
 		now.Title = "TV"
 	case strings.HasPrefix(uri, "x-sonos-vli:") && strings.Contains(uri, ",spotify:"):

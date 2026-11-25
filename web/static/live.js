@@ -19,7 +19,9 @@
   let at = 0;        // when it came, to move the position on from
   let seeking = -1;  // the position the seek bar is dragged to, or -1
   let seekCanceled = false; // the drag under way was ended (cancelSeek): the rest of it moves nothing
-  let seekPreview = null;    // a seek sent, { to, from, at }: the bar shows it till the room answers (below)
+  let seekPreview = null;    // a seek sent, { to, from, at, heard }: the bar shows it till the room has it (below)
+  const seekHold = 11000;    // ms a seek the room took stays shown at most: past the longest polling interval
+  const drift = 2;           // seconds a place may be off before the stream tells of it (liveDrift, live.go)
   let volTo = null, volBusy = false, volTimer = 0; // Now Playing's volume slider (below)
   let heartBusy = false;     // the heart's tap on its way: another one waits for its answer
 
@@ -104,11 +106,13 @@
     const was = st;
     st = s;
     at = performance.now();
-    // A seek on its way stays shown till the room answers it, unless this state is of another track or has the room
-    // nearer where the seek went than where it was: an older place, sent for Mute say, doesn't answer it.
+    // A seek stays shown till a state has the room there, unless this one is of another track or has the room nearer
+    // where the seek went than where it was: an older place doesn't answer it, as the one read right after the seek,
+    // the speaker a moment behind, or one sent for Mute say.
     if (seekPreview) {
       const moved = s.playing ? (at - seekPreview.at) / 1000 : 0, off = p => Math.abs(s.elapsed - p - moved);
       if (was && !sameItem(was, s) || off(seekPreview.to) < off(seekPreview.from)) seekPreview = null;
+      else seekPreview.heard = true;
     }
     if (s.gone || was && (was.failed !== s.failed || was.hasMode !== s.hasMode)) { location.reload(); return; }
     if (!allowed("seek") || was && !sameItem(was, s)) cancelSeek();
@@ -122,10 +126,9 @@
   function paintPlayer(s) {
     text(".dock .t, .now-page h2", s.failed ? s.room + " isn't answering" : s.title);
     flag(".dock .t, .now-page h2", "warn", s.failed);
-    text(".dock .room, .now-room .rn", s.room);
-    text(".dock .by", s.by ? " · " + s.by : "");
+    text(".where .rn", s.room);
     const by = [s.by, s.album].filter(Boolean).join(" · ");
-    text(".dock .by-album", by); // with the sidebar, which has the rooms
+    text(".dock .meta", by);
     each(".now-page .by", e => { e.textContent = by; e.hidden = !by; });
     each(".now-page .src", e => {
       e.hidden = !s.source && !s.format;
@@ -175,27 +178,26 @@
     const v = st.volume;
     const local = volBusy || volTimer !== 0;
     if (!local || v < 0) text(".level", v >= 0 ? String(v) : "–");
-    each(".vslide", e => {
-      e.hidden = v < 0;
-      if (e.previousElementSibling) e.previousElementSibling.hidden = e.hidden;
-      if (v >= 0 && !local) { e.value = v; fill(e); }
-    });
+    volumeBar(v >= 0);
+    each(".vslide", e => { if (v >= 0 && !local) { e.value = v; fill(e); } });
   }
 
   // Media controls, on a device that chose them (Settings › Media controls; data-media on the page): what plays, its
   // cover and place, on the lock screen, in the media notification or Control Center, and on a keyboard's media keys;
   // their play, pause, previous, next and seeking go to the room. A device shows them only for a page that plays
   // audio, so the page plays silence (hush) while the room plays, and stops it while the room doesn't, so the device's
-  // own audio is free then: the controls stay, paused, for as long as the device keeps them. The silence can start
-  // once the page had a tap or key, as a browser allows audio to start; after that, with the room, by itself.
+  // own audio is free then: the controls stay, paused, for as long as the device keeps them. The silence starts with
+  // the room, as the page comes too: a browser allows that once Deck had a tap or key, also on the page before (Now
+  // Playing from the player, a folder, Settings). One that refuses it has it start at the page's first tap or key.
   // Phones and tablets alone (a touch screen): a desktop has its own players' keys.
   const ms = "mediaSession" in navigator && document.documentElement.hasAttribute("data-media") &&
     matchMedia("(pointer: coarse)").matches && document.querySelector(".dock, .now-page") ? navigator.mediaSession : null;
-  let hush = null;
+  let hush = null, hushed = false; // hushed: the silence has played, so the device shows the controls
+  let refused = false;             // the browser refused it (no tap or key yet): tried again at one, not before
   // mediaActs: each device button's [whether the speaker takes it now, what it does].
   const playing = () => !!st && st.playing;
   const mediaActs = {
-    play: [() => !playing() && allowed("toggle"), () => { quiet(true); press("toggle"); }],
+    play: [() => !playing() && allowed("toggle"), () => { quiet(true, true); press("toggle"); }],
     pause: [() => playing() && !st.stopOnly && allowed("toggle"), () => { quiet(false); press("toggle"); }],
     stop: [() => playing() && !!st.stopOnly && allowed("toggle"), () => { quiet(false); press("toggle"); }],
     previoustrack: [() => allowed("previous"), () => press("previous")],
@@ -206,10 +208,19 @@
   };
   let mediaKey = null, metadataKey = null;
   // quiet plays the silence or stops it (on): with the room, or ahead of it, when the controls' Play or Pause is used.
-  function quiet(on) {
-    if (!hush) return;
-    if (on && hush.paused) hush.play().catch(() => { });
-    else if (!on && !hush.paused) hush.pause();
+  // Refused (no tap or key yet), it waits for one (tapped: wake, or the controls' own Play), rather than ask again at
+  // the room's every change.
+  function quiet(on, tapped) {
+    if (!ms || !hush && !on) return;
+    if (!hush) {
+      hush = new Audio("/static/silence.m4a");
+      hush.loop = true;
+    }
+    if (on && hush.paused) {
+      if (refused && !tapped) return;
+      hush.play().then(() => { hushed = true; refused = false; },
+        e => { if (e.name === "NotAllowedError") refused = true; });
+    } else if (!on && !hush.paused) hush.pause();
   }
   function controls(s) {
     if (!ms) return;
@@ -223,7 +234,7 @@
       metadataKey = keyForMetadata;
     }
     ms.playbackState = s.playing ? "playing" : "paused";
-    try { if (ms.setPositionState) ms.setPositionState(s.length ? { duration: s.length, position: Math.min(s.elapsed, s.length), playbackRate: 1 } : undefined); } catch { }
+    try { if (ms.setPositionState) ms.setPositionState(s.length ? { duration: s.length, position: place(), playbackRate: 1 } : undefined); } catch { }
     // The device's buttons are the page's: one the speaker doesn't take now isn't there (no handler), and one asked
     // all the same sends nothing (mediaActs checks again). Set anew only when that changes.
     const on = Object.keys(mediaActs).filter(a => mediaActs[a][0]()), key = on.join();
@@ -236,14 +247,8 @@
     quiet(s.playing);
   }
   if (ms) {
-    const wake = () => {
-      if (!hush) {
-        hush = new Audio("/static/silence.m4a");
-        hush.loop = true;
-      }
-      quiet(st && st.playing);
-    };
     // On a finger's lift, not its touch: a browser lets audio start there (pointerup, click), and on a key.
+    const wake = () => quiet(playing(), true);
     for (const ev of ["pointerup", "click", "keydown"]) document.addEventListener(ev, wake, true);
   }
 
@@ -279,7 +284,8 @@
       const d = new DOMParser().parseFromString(await r.text(), "text/html");
       if (d.documentElement.dataset.room !== room) { location.reload(); return false; }
       const m = document.querySelector("main"), n = d.querySelector("main"), h = d.querySelector(".bar h1");
-      if (!r.ok || !m || !n || !h) { location.reload(); return false; }
+      // A page that's gone (its address leads to the favorites now) comes anew too, so the address is the page's.
+      if (!r.ok || r.redirected || !m || !n || !h) { location.reload(); return false; }
       if (d.getElementById("unfav")) for (const id of gone) {
         n.querySelector(".x[value='" + CSS.escape(id) + "']")?.closest(".row")?.remove();
       }
@@ -293,7 +299,7 @@
       document.querySelector(".bar h1").replaceWith(document.adoptNode(h));
       for (const sel of [".side-body", ".bar .chips", ".bar .actions"]) {
         const o = document.querySelector(sel), x = d.querySelector(sel);
-        if (o && x) o.replaceWith(document.adoptNode(x));
+        if (o && x && !o.isEqualNode(x)) o.replaceWith(document.adoptNode(x)); // as it is: a turning icon turns on
       }
       // The rooms panel's rows, in place: it stays open, if it is, and its head (a focused ✕) as it is.
       const ro = document.querySelector("#rooms > form"), rx = d.querySelector("#rooms > form");
@@ -306,7 +312,11 @@
       else if (px) document.querySelector("main").after(document.adoptNode(px));
       for (const id of ["play", "fav", "unfav", "clear", "order", "act"]) {
         const o = document.getElementById(id), x = d.getElementById(id);
-        if (o && o.matches(":popover-open")) continue;
+        if (o && o.matches(":popover-open")) { // as it is, but for the library's scan: its row, as it starts and ends
+          const scan = "form[action='/library/scan']", so = o.querySelector(scan), sx = x?.querySelector(scan);
+          if (so && sx && !so.isEqualNode(sx)) so.replaceWith(document.adoptNode(sx));
+          continue;
+        }
         if (o && x) o.replaceWith(document.adoptNode(x));
         else if (o) o.remove();
         else if (x) document.body.append(document.adoptNode(x));
@@ -366,7 +376,7 @@
   const shut = () => { if (es) { es.close(); es = null; } };
   // Hidden, the stream closes, unless the media controls show what plays, paused too: then the lock screen needs it.
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) { if (!hush) shut(); }
+    if (document.hidden) { if (!hushed) shut(); }
     else { open(); tick(); }
   });
   if (!document.hidden) open();
@@ -391,7 +401,7 @@
     if (n.closest(".now-page")) {
       clearTimeout(note.timer); // the fade's either stage, an earlier note's: this one stays its four seconds
       note.timer = setTimeout(() => {
-        n.classList.add("going"); // then gone once it has faded: its fade's length is style.css's (0 for less motion)
+        n.classList.add("going"); // then gone once it has faded: its fade's length is style.css's
         note.timer = setTimeout(() => n.remove(), parseFloat(getComputedStyle(n).transitionDuration) * 1000);
       }, 4000);
     }
@@ -424,7 +434,8 @@
   // grouping, the view, Settings) still bring a new page.
   document.addEventListener("submit", async e => {
     const f = e.target, b = e.submitter;
-    if (!f.matches(".ctl, .controls, #play, #fav, #save, #unfav, .set, .acts, form[action='/queue/jump']")) return;
+    if (!f.matches(".ctl, .controls, #play, #fav, #save, #unfav, .set, .acts, form[action='/queue/jump'], " +
+      "form[action='/library/scan']")) return;
     e.preventDefault();
     const fields = new FormData(f, b); // as tapped, before the heart turns
     // A queued track's ✕: the row goes at once, and the queue is read again after (its places and change counter
@@ -469,6 +480,12 @@
         s.setAttribute("aria-pressed", s === b);
       }
       if (await send(f.action, fields, null) === null || fields.get("key") === "Trueplay") reread();
+      return;
+    }
+    // The Music library's scan: started in place, so a phone's panel stays open, and the page read again shows it
+    // running: the icon turning, in the header or on the panel's row (readPage).
+    if (f.matches("form[action='/library/scan']")) {
+      if (await send(f.action, fields, b) !== null) reread();
       return;
     }
     // A queue choice from a ⋮: its panel closes once the room took it; what went wrong shows as a note.
@@ -519,7 +536,9 @@
   // sends it; one the speaker doesn't take now (allowed) does nothing, as its grayed button.
   function press(name) {
     if (!allowed(name) || !document.querySelector(".ctl, .controls")) return;
-    const b = document.querySelector(".ctl button[value='" + name + "'], .controls button[value='" + name + "']");
+    // what shows: on Now Playing the slider's Mute, not its fallback's (hidden); a key with no button there is sent
+    const b = document.querySelector(
+      ":is(.ctl:not([hidden]), .controls, .vbar:not([hidden])) button[value='" + name + "']");
     if (b) { if (!b.disabled) b.click(); return; }
     send("/control", { do: name, back: location.pathname + location.search });
   }
@@ -552,7 +571,12 @@
       if ((k === "ArrowRight" || k === "ArrowLeft") && st && st.length) act = () => press(k === "ArrowRight" ? "forward" : "back");
       else if (k === "ArrowDown") act = () => press("mute");
     } else if (alt && shift && !cmd) {
-      if (k === "KeyJ" && document.querySelector(".dock .opens")) act = () => go(".dock .opens");
+      // ⌥⇧J and ⌥⇧Q open Now Playing and the Queue; on them, again, back where they were opened from, as Esc
+      // goes.
+      const on = p => location.pathname === p && document.querySelector(".bar .lead > a.icon");
+      if (k === "KeyJ" && on("/now")) act = () => go(".bar .lead > a.icon");
+      else if (k === "KeyJ" && document.querySelector(".dock a.now")) act = () => go(".dock a.now");
+      else if (k === "KeyQ" && on("/queue")) act = () => go(".bar .lead > a.icon");
       else if (k === "KeyQ" && document.querySelector(".now-foot a[href^='/queue']")) act = () => go(".now-foot a[href^='/queue']");
       else if (k === "KeyR" && sided()) { // the sidebar's rooms: the room in use takes the keyboard, to pick or group
         const b = document.querySelector(".side .room.on .pick") || document.querySelector(".side .room .pick");
@@ -646,6 +670,15 @@
   // latest value next, as Room settings' levels; the room's volume shows again 1.5s after the last value went out
   // (volTimer), whether or not the stream says anything, or at once when it was refused.
   each(".vslide", fill);
+
+  // volumeBar: on Now Playing, Mute, the slider and its level while the room's volume is known, in place of the page's
+  // own − level + (the way without the script, and while it isn't known). From the start, as the page has it (its
+  // slider's data-known).
+  function volumeBar(known) {
+    each(".vbar", b => { b.hidden = !known; });
+    each(".now-foot .ctl", f => { f.hidden = known; });
+  }
+  { const s = document.querySelector(".vslide"); if (s) volumeBar(s.hasAttribute("data-known")); }
   document.addEventListener("input", e => {
     const r = e.target;
     if (!r.matches(".vslide")) return;
@@ -680,9 +713,10 @@
     if (!seekCanceled) seeking = +e.target.value;
     tick();
   });
-  // The bar shows the place sent (seekPreview) till the room answers: taken, it's the room's place from then on, heard
-  // of or not (the stream leaves out a move within its drift, as a short seek while paused); refused, the room's
-  // place again at once. A state of another track, or with the room there already, ends it before (show).
+  // The bar shows the place sent (seekPreview) till a state has the room there: the one read right after the seek can
+  // still have the old place, the speaker a moment behind, and the bar doesn't go back for it; the next read's ends
+  // it (show), as another track's does, or seekHold, when the room's word counts if it has the room elsewhere.
+  // Refused, the room's place again at once.
   document.addEventListener("change", async e => {
     if (!e.target.matches(".seek") || seeking < 0 || !allowed("seek")) return;
     const from = place(), preview = seekPreview = { to: seeking, from, at: performance.now() };
@@ -690,8 +724,15 @@
     tick();
     const ok = await send("/control", { do: "seek", to: String(preview.to), back: location.pathname }) !== null;
     if (seekPreview !== preview) return;
-    seekPreview = null;
-    if (ok && st) { st.elapsed = preview.to; at = preview.at; }
-    tick();
+    if (!ok) { seekPreview = null; tick(); return; }
+    setTimeout(() => {
+      if (seekPreview !== preview) return;
+      // Nothing heard since, or the room within the stream's drift of the seek (it tells of no such move): the
+      // seek's place stays; else the room's.
+      const sought = place();
+      seekPreview = null;
+      if (st && (!preview.heard || Math.abs(place() - sought) <= drift)) { st.elapsed = preview.to; at = preview.at; }
+      tick();
+    }, seekHold);
   });
 })();

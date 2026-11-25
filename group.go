@@ -23,6 +23,7 @@ const (
 	endS        = 2                      // a hand-over's place is put back at most this short of the track's end
 	settleTries = 10                     // reads of the grouping after a change, until the speakers report it: up to
 	settleEvery = 350 * time.Millisecond // 3.5 s, as a hand-over with Spotify playing takes 4 s, the call most of it
+	groupFor    = time.Minute            // a grouping, all of it, at most: far more than any takes
 )
 
 // joinGroup puts x in group g. It takes the group's volume first, before it sounds, as a group's volume is absolute
@@ -148,8 +149,12 @@ type ask struct {
 // It acts on the room its page showed (formRoom), whatever another tab chose since, and on the group the page showed
 // (with): grouped anew meanwhile, it refuses rather than group or ungroup against another room. It does what the
 // circle meant (do: join or leave), not the other: a room already so is left as it is.
+//
+// Once begun it's seen through, also when its page leaves meanwhile (within groupFor): a hand-over cut short would
+// leave the music at the track's start on the new leader.
 func (w *web) group(rw http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), groupFor)
+	defer cancel()
 	snap := w.h.snapshot(ctx)
 	chosen := formRoom(r)
 	if _, known := snap.Topo.GroupOf[chosen]; !known {

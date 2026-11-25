@@ -10,22 +10,19 @@ import (
 
 // The Music library's Scan for new content, as in the Sonos app: the speaker indexes the shared
 // folders again by itself; Deck starts it (or finds it running) and follows it until the speaker says it's done.
-// Meanwhile the library's pages say so, and once after, how it went.
+// Meanwhile the library's pages show its icon turning, in the header of every level; one that failed is said once.
 
-const (
-	scanFor  = 30 * time.Minute // a speaker that never says it's done can't keep it going
-	scanDone = "Scanning for new content is complete."
-)
+const scanFor = 30 * time.Minute // a speaker that never says it's done can't keep it going
 
 var scanEvery = time.Second // how often a scan is asked about: the speaker answers in ~10 ms; tests ask faster
 
 type scanState struct {
 	mu   sync.Mutex
 	on   bool
-	said string // how the last one went, said once
+	said string // what went wrong with the last one, said once
 }
 
-// state is whether a scan runs, and how the last one went, which it then forgets.
+// state is whether a scan runs, and what went wrong with the last one, which it then forgets.
 func (sc *scanState) state() (bool, string) {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
@@ -103,7 +100,7 @@ func (sc *scanState) follow(control string) {
 				return
 			}
 		case err == nil && !busy:
-			sc.finish(scanDone)
+			sc.finish("") // done: the icon stops turning, and the library has what's new
 			return
 		}
 	}

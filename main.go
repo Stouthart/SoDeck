@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"log"
@@ -16,7 +17,7 @@ import (
 )
 
 // version is Deck's version, shown in Settings.
-const version = "1.1"
+const version = "1.2"
 
 func main() {
 	addr := flag.String("addr", ":8788", "listen `address`")
@@ -71,8 +72,12 @@ func main() {
 		shutdown <- srv.Shutdown(sctx)
 	}()
 	log.Printf("upnp-deck listening on %s", *addr)
-	if *cert != "" {
-		err = srv.ListenAndServeTLS(*cert, *key)
+	if *cert != "" { // read again once it's renewed (cert.go)
+		var cs *certs
+		if cs, err = loadCerts(*cert, *key); err == nil {
+			srv.TLSConfig = &tls.Config{GetCertificate: cs.get}
+			err = srv.ListenAndServeTLS("", "")
+		}
 	} else {
 		err = srv.ListenAndServe()
 	}

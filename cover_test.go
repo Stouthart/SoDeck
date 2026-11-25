@@ -49,6 +49,8 @@ func (d *coverDevice) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		rw.Write([]byte("\xff\xd8\xff\xe0" + strings.Repeat("j", 1000) + r.URL.Path))
 	case r.URL.Path == "/page.jpg":
 		rw.Write([]byte("<!doctype html><html><body>not a cover</body></html>"))
+	case r.URL.Path == "/busy.jpg": // a device that can't just now
+		rw.WriteHeader(http.StatusServiceUnavailable)
 	default:
 		http.NotFound(rw, r)
 	}
@@ -140,6 +142,46 @@ func TestCoverCache(t *testing.T) {
 	}
 	if rec := get("/page.jpg"); rec.Header().Get("Content-Type") != "image/gif" || len(w.covers.have) != 1 {
 		t.Errorf("a page as a cover: %q, %d copies", rec.Header().Get("Content-Type"), len(w.covers.have))
+	}
+}
+
+// TestCoverSoon: a cover its device didn't answer for isn't asked for again at once, by the next request for it or
+// those waiting; it's a blank no browser keeps, and asked for again once coverSoon has passed.
+func TestCoverSoon(t *testing.T) {
+	d, _, w, get := coverSetup(t)
+	for range 3 {
+		if rec := get("/busy.jpg"); rec.Header().Get("Content-Type") != "image/gif" ||
+			rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("a cover not answered for: %q %q", rec.Header().Get("Content-Type"), rec.Header().Get("Cache-Control"))
+		}
+	}
+	if n := d.count("/busy.jpg"); n != 1 {
+		t.Errorf("the device was asked %d times within coverSoon, want once", n)
+	}
+	w.covers.mu.Lock()
+	for k, m := range w.covers.failed {
+		w.covers.failed[k] = coverMiss{time.Now().Add(-time.Second), m.none} // coverSoon has passed
+	}
+	w.covers.mu.Unlock()
+	if get("/busy.jpg"); d.count("/busy.jpg") != 2 {
+		t.Errorf("the device was asked %d times after coverSoon, want twice", d.count("/busy.jpg"))
+	}
+}
+
+// TestCoverEmpty: an empty copy in the folder, as a power cut leaves one, goes at the start: its cover is fetched
+// again, not sent as nothing for a month.
+func TestCoverEmpty(t *testing.T) {
+	dir := t.TempDir()
+	empty := filepath.Join(dir, strings.Repeat("ab", 16)+".jpg")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cv, err := openCovers(dir, mustSize(coverLimit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(empty); !errors.Is(err, os.ErrNotExist) || len(cv.have) != 0 {
+		t.Errorf("an empty copy stays: %v, %d kept", err, len(cv.have))
 	}
 }
 

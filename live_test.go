@@ -364,12 +364,13 @@ func TestTVNow(t *testing.T) {
 	defer srv.Close()
 	host := srv.Listener.Addr().String()
 	g := room{ID: "RINCON_L", Name: "Living Room", Host: host, Own: host}
-	if n := readNow(t.Context(), g, nil, "Beam Ultra", true); n.Title != "TV" || n.Source != "HDMI" ||
+	if n := readNow(t.Context(), g, nil, "Beam Ultra", true, nil); n.Title != "TV" || n.Source != "HDMI" ||
 		n.Format != "Dolby Atmos (MAT)" || n.Lossless || n.Can != (can{}) {
 		t.Errorf("TV: %q, %q, %q, lossless %v, can %+v", n.Title, n.Source, n.Format, n.Lossless, n.Can)
 	}
 	asked := f.zoneAt.Load()
-	if n := readNow(t.Context(), g, nil, "Beam Ultra", false); n.Format != "" || f.zoneAt.Load() != asked || n.Can != canAll {
+	n := readNow(t.Context(), g, nil, "Beam Ultra", false, nil)
+	if n.Format != "" || f.zoneAt.Load() != asked || n.Can != canAll {
 		t.Errorf("not the full state: format %q, zone info asked %d more, can %+v", n.Format, f.zoneAt.Load()-asked, n.Can)
 	}
 }
@@ -406,7 +407,7 @@ func TestCan(t *testing.T) {
 	} {
 		acts = c.acts
 		stops := c.acts == "Set, Stop, Play, X_DLNA_SeekTime"
-		if n := readNow(t.Context(), g, nil, "Era 300", true); n.Can != c.want || n.StopOnly != stops {
+		if n := readNow(t.Context(), g, nil, "Era 300", true, nil); n.Can != c.want || n.StopOnly != stops {
 			t.Errorf("%q: %+v, stop-only %v; want %+v, %v", c.acts, n.Can, n.StopOnly, c.want, stops)
 		}
 	}
@@ -473,5 +474,109 @@ func TestToggleLabel(t *testing.T) {
 		if err := tpl.ExecuteTemplate(&b, "toggle", c.n); err != nil || !strings.Contains(b.String(), c.want) {
 			t.Errorf("%+v: %s %v, want %s", c.n, b.String(), err, c.want)
 		}
+	}
+}
+
+// slowRoom counts what it's asked, by action; its track, its actions and whether it answers them can change.
+type slowRoom struct {
+	mu    sync.Mutex
+	asked map[string]int
+	uri   string
+	acts  string
+}
+
+func (f *slowRoom) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
+	io.ReadAll(r.Body)
+	service, action, _ := strings.Cut(strings.Trim(r.Header.Get("SOAPACTION"), `"`), "#")
+	f.mu.Lock()
+	f.asked[action]++
+	out := map[string]string{
+		"GetTransportInfo": "<CurrentTransportState>PLAYING</CurrentTransportState>",
+		"GetPositionInfo": "<Track>1</Track><TrackMetaData></TrackMetaData><TrackDuration>0:05:00</TrackDuration>" +
+			"<RelTime>0:00:02</RelTime><TrackURI>" + f.uri + "</TrackURI>",
+		"GetVolume":                  "<CurrentVolume>20</CurrentVolume>",
+		"GetMute":                    "<CurrentMute>0</CurrentMute>",
+		"GetTransportSettings":       "<PlayMode>SHUFFLE</PlayMode>",
+		"GetCurrentTransportActions": "<Actions>" + f.acts + "</Actions>",
+	}[action]
+	f.mu.Unlock()
+	rw.Write([]byte(envelope + "<u:" + action + `Response xmlns:u="` + service + `">` + out + "</u:" + action +
+		"Response></s:Body></s:Envelope>"))
+}
+
+// slow is how often the play mode and the transport actions were asked, and the rest once per read.
+func (f *slowRoom) slow() [2]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return [2]int{f.asked["GetTransportSettings"], f.asked["GetCurrentTransportActions"]}
+}
+
+// TestSlowReads: a watcher asks a room's play mode and transport actions once, not at every read: again when the
+// track changes, slowAge later, and at the read after a change made from Deck and the one after that; actions that
+// couldn't be read are asked again at the next read. The state sent keeps them meanwhile; a page's own read asks all.
+func TestSlowReads(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	f := &slowRoom{asked: map[string]int{}, uri: "http://192.168.8.2:9790/a.flac", acts: "Set, Stop, Pause, Play"}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	host := srv.Listener.Addr().String()
+	h := newHousehold()
+	close(h.ready)
+	k := room{ID: "RINCON_K", Name: "Kitchen", Host: host, Own: host, Players: []string{host}}
+	h.topo, h.topoAt = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}}, time.Now()
+	l := newLive(h, time.Hour)
+	w := &watcher{room: k.ID, subs: map[chan []byte]bool{}, kick: make(chan struct{}, 1)}
+	step := func(what string, want [2]int) {
+		t.Helper()
+		l.poll(w)
+		if got := f.slow(); got != want {
+			t.Errorf("%s: mode and actions asked %v times, want %v", what, got, want)
+		}
+		if s := w.latest; !s.HasMode || !s.Shuffle || s.Can.Next {
+			t.Errorf("%s: state %+v", what, s)
+		}
+	}
+	step("first read", [2]int{1, 1})
+	step("nothing changed", [2]int{1, 1})
+	step("nothing changed, again", [2]int{1, 1})
+
+	f.mu.Lock()
+	f.uri = "http://192.168.8.2:9790/b.flac"
+	f.mu.Unlock()
+	step("another track", [2]int{2, 2})
+	step("the same track", [2]int{2, 2})
+
+	w.kept.modeAt = w.kept.modeAt.Add(-slowAge)
+	step("the mode's age", [2]int{3, 2})
+	w.kept.actsAt = w.kept.actsAt.Add(-slowAge)
+	step("the actions' age", [2]int{3, 3})
+
+	l.mu.Lock()
+	w.kicks++ // as kick does, after a change made from Deck
+	l.mu.Unlock()
+	step("after a change from Deck", [2]int{4, 4})
+	step("and the read after it", [2]int{5, 5})
+	step("then kept again", [2]int{5, 5})
+
+	f.mu.Lock()
+	f.acts, f.uri = "", "http://192.168.8.2:9790/c.flac" // a list with none: not read, every button, and not kept
+	f.mu.Unlock()
+	for i, want := range [][2]int{{6, 6}, {6, 7}} {
+		l.poll(w)
+		if got := f.slow(); got != want || w.latest.Can != canAll || !w.latest.HasMode {
+			t.Errorf("unread actions, read %d: asked %v, want %v; can %+v", i+1, got, want, w.latest.Can)
+		}
+	}
+
+	g, _ := h.snapshot(t.Context()).Topo.group(k.ID)
+	readNow(t.Context(), g, nil, "Era 300", true, nil)
+	readNow(t.Context(), g, nil, "Era 300", true, nil)
+	if got := f.slow(); got != [2]int{8, 9} {
+		t.Errorf("a page's own reads: asked %v, want [8 9]", got)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n := f.asked["GetPositionInfo"]; n != 14 || f.asked["GetVolume"] != n || f.asked["GetTransportInfo"] != n {
+		t.Errorf("the rest, asked at every one of 14 reads: %v", f.asked)
 	}
 }

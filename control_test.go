@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -67,6 +70,8 @@ type fakePlayer struct {
 	mode    string
 	track   int    // the queue track playing, from 1
 	added   string // the last album's or playlist's own link queued
+	adds    int    // batches taken
+	refuse  int    // from this batch on, they're refused (500); 0: none
 }
 
 var tagRE = regexp.MustCompile(`<(\w+)>([^<]*)</`)
@@ -96,6 +101,10 @@ func (f *fakePlayer) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	case "RemoveAllTracksFromQueue":
 		f.queue = nil
 	case "AddMultipleURIsToQueue":
+		if f.adds++; f.refuse > 0 && f.adds >= f.refuse {
+			http.Error(rw, "busy", http.StatusInternalServerError)
+			return
+		}
 		uris := strings.Fields(strings.ReplaceAll(args["EnqueuedURIs"], "&amp;", "&"))
 		pos, _ := strconv.Atoi(args["DesiredFirstTrackNumberEnqueued"])
 		if pos == 0 {
@@ -153,6 +162,43 @@ func TestPlayTracks(t *testing.T) {
 	if !strings.HasPrefix(got, "GetMediaInfo, GetTransportSettings, SetPlayMode, RemoveAllTracksFromQueue, "+
 		"AddMultipleURIsToQueue, Seek 4, Play, AddMultipleURIsToQueue") || !strings.HasSuffix(got, "SetPlayMode") {
 		t.Errorf("actions: %s", got)
+	}
+}
+
+// TestFillFails: a batch refused after the tapped track plays is said in the log, as its page has its answer by then;
+// the play itself went well.
+func TestFillFails(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	f := &fakePlayer{refuse: 2}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	g := room{ID: "RINCON_K", Name: "Kitchen", Host: srv.Listener.Addr().String()}
+	var tracks []entry
+	for i := range 40 {
+		tracks = append(tracks, entry{ID: strconv.Itoa(i), Title: "T" + strconv.Itoa(i),
+			Res: &res{URL: "http://192.168.8.2:9790/" + strconv.Itoa(i) + ".flac", ProtocolInfo: "http-get:*:audio/flac:*"}})
+	}
+	if err := playTracks(context.Background(), g, tracks, 0, takeTurn(g)); err != nil {
+		t.Fatalf("the play, its first batch in: %v", err)
+	}
+	fillOf(g).mu.Lock() // the rest goes in after the answer: wait for it
+	fillOf(g).mu.Unlock()
+	f.mu.Lock()
+	n := len(f.queue)
+	f.mu.Unlock()
+	if n != 16 || !strings.Contains(buf.String(), "queue on Kitchen, after its first tracks: HTTP 500") {
+		t.Errorf("%d tracks queued, want the first 16; log %q", n, buf.String())
+	}
+	// A first batch refused is the play's own error, not the log's.
+	buf.Reset()
+	f.mu.Lock()
+	f.adds, f.refuse = 0, 1
+	f.mu.Unlock()
+	if err := playTracks(context.Background(), g, tracks, 0, takeTurn(g)); err == nil || buf.Len() != 0 {
+		t.Errorf("a first batch refused: err %v, log %q", err, buf.String())
 	}
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/xml"
 	"io"
 	"net/url"
@@ -25,6 +26,9 @@ func (r res) codec() string {
 	if len(p) > 2 {
 		_, sub, _ := strings.Cut(p[2], "/")
 		mime = strings.ToLower(strings.TrimPrefix(sub, "x-"))
+		if p[2] == "*" {
+			mime = "*"
+		}
 	}
 	switch mime {
 	case "spotify": // Spotify played from the Sonos app: names the service, not a format
@@ -37,6 +41,8 @@ func (r res) codec() string {
 		return "WAV"
 	case "l16", "l24":
 		return "LPCM"
+	case "octet-stream": // a stream that names no type: no format to show
+		return ""
 	case "*": // a radio stream's says only *, as x-rincon-mp3radio:*:*:*: its scheme tells, or nothing does
 		switch {
 		case strings.Contains(p[0], "mp3"):
@@ -231,7 +237,7 @@ func parseDIDL(doc string, check func(string) string) []entry {
 		switch t := tok.(type) {
 		case xml.EndElement:
 			if t.Name.Local == "item" || t.Name.Local == "container" {
-				e.Artist = cmpOr(e.Artist, creator)
+				e.Artist = cmp.Or(e.Artist, creator)
 				e.Res = playable
 				if e.Res == nil {
 					e.Res = first
@@ -325,7 +331,7 @@ func fileTitle(title, addr string) string {
 	if title != file && title != stem {
 		return title
 	}
-	return cmpOr(strings.Join(strings.Fields(strings.ReplaceAll(stem, "_", " ")), " "), title)
+	return cmp.Or(strings.Join(strings.Fields(strings.ReplaceAll(stem, "_", " ")), " "), title)
 }
 
 // mediaExts are the audio files' and playlists' extensions fileTitle takes off.

@@ -1,8 +1,26 @@
-<!-- 1.1 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 1.2 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 1.2 - November 2026
+
+- **The room in the header:** on a phone or tablet the room that plays is a button in the header on every page, just before Settings' gear or the ✕: its glyph and name, the glyph alone below four tiles across. It opens the rooms, each with its Room settings. The player's line under the title has the artist and album, as with the sidebar.
+- **The trail** in the header uses the room it has: the level above and the page's own name both show whole while they fit, and only then does the longer one end in …. On a phone or tablet the level above stays down to three tiles across, in the room the room's name leaves; with two, the page's own name alone.
+- **A volume slider on Now Playing:** at its foot on every screen, the queue, Mute, a volume slider with its level and the heart; the slider moves in the device's Volume step. Without the script, − level + as before.
+- **The player:** its heart at the end, in the same spot as on Now Playing; a tap on the title opens Now Playing, as the cover does. On a touch screen nothing flashes under a tap any more, anywhere in Deck.
+- **Radio formats:** for an internet radio station, Now Playing shows what its stream sends, such as MP3 192 kb/s 44.1 kHz, in green for FLAC. Deck reads it from the station's own server once per station, the stream's headers alone, and only at an address on the internet, never the router's own or the home network's. A stream that names no type shows none, rather than OCTET-STREAM.
+- **Keyboard:** pressed again, ⌥⇧J and ⌥⇧Q close Now Playing and the Queue, as Esc does.
+- **Favorites in green:** in the sidebar and as a chip, Favorites is green while you're there and under the pointer, as the heart is, its heart an outline; the player's heart turns green under the pointer.
+- **Clear:** the Queue's Clear queue is a pill in the header, named Clear.
+- **Media controls** start with the room on every page Deck opens, such as Now Playing, once you've tapped Deck, rather than at each page's first tap.
+- **A scan shows it's running:** the Music library's Scan for new content turns its icon, in blue, until it's done, in place of the notes that said so. Beside the sidebar that's the header's icon, on every level of the library; on a phone or tablet the row in View, whose panel stays open. A scan that fails still says so.
+- **An address that leads nowhere** goes to Favorites, rather than to a bare "404 page not found"; a source Deck can't find at that moment says so once.
+- **Alike throughout:** what can't be pressed dims the same everywhere and doesn't light up under the pointer; a control dims in the same short fade as a color changes, a note leaves in it too; and the fades show also on a device set to reduce motion.
+- **Fewer requests to the speakers:** Shuffle and Repeat, what the buttons may do and the favorites' change counter are no longer asked at every read: when the track or the play state changes, after a change made from Deck, and every thirty seconds, so one set in the Sonos app shows within thirty seconds. The rest is read every five seconds, as before.
+- **The seek bar keeps its place:** let go, it stays where you put it and moves on from there; it no longer goes back for some seconds while the speaker is a moment behind.
+- **Sturdier:** a renewed certificate is read without a restart; a settings file a power cut left empty no longer keeps Deck from starting; a queue that stops filling says so in the log; a hand-over is seen through when its page leaves; a cover its device doesn't answer for is asked for once, not by every request waiting; and other sites can't embed Deck's pages or files.
 
 ## 1.1 - November 2026
 

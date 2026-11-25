@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -66,20 +67,26 @@ type store struct {
 }
 
 // openStore makes the folder when it isn't there, reads the settings (a missing settings file is the defaults) and
-// finds the logo.
+// finds the logo. A settings file that isn't one, as an empty one a power cut left, doesn't keep Deck from starting:
+// it's set aside as settings.json.bad, said in the log, and the defaults serve (Spotify is to be linked again).
 func openStore(dir string) (*store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
 	st := &store{dir: dir}
-	b, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+	name := filepath.Join(dir, "settings.json")
+	b, err := os.ReadFile(name)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
 		return nil, err
 	default:
 		if err := json.Unmarshal(b, &st.s); err != nil {
-			return nil, fmt.Errorf("%s: %w", filepath.Join(dir, "settings.json"), err)
+			st.s = settings{} // whatever of it was read
+			log.Printf("%s: %v; set aside as settings.json.bad, starting with the defaults", name, err)
+			if err := os.Rename(name, name+".bad"); err != nil {
+				return nil, err // it would be read again, and fail again, at every start
+			}
 		}
 	}
 	if err := st.loadLogo(); err != nil {
@@ -194,7 +201,7 @@ func (st *store) update(f func(*settings)) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFile(filepath.Join(st.dir, "settings.json"), b); err != nil {
+	if err := writeFile(filepath.Join(st.dir, "settings.json"), b, true); err != nil {
 		return err
 	}
 	st.s = s
@@ -208,7 +215,7 @@ func (st *store) setLogo(b []byte, t string) error {
 	name := "logo-" + logoHash(b) + logoTypes[t]
 	old, _ := st.logo()
 	if name != old.File {
-		if err := writeFile(filepath.Join(st.dir, name), b); err != nil {
+		if err := writeFile(filepath.Join(st.dir, name), b, true); err != nil {
 			return err // the old logo stays
 		}
 	}
@@ -261,7 +268,11 @@ func dropFile(path string) {
 }
 
 // writeFile writes b to name by way of a file beside it, so a crash leaves the old one or the new one, never half.
-func writeFile(name string, b []byte) error {
+// With flush (the settings, the logo), it's on the drive before it takes the name, so a power cut right after can't
+// leave the name with an empty file; then the folder is flushed too, so the name itself outlasts one. Where that last
+// flush fails, the save still stands and the log says so: the new file is in place, but a power cut right then could
+// bring back the one before. A cover's copy goes without: it's fetched again, and the flushes would take time.
+func writeFile(name string, b []byte, flush bool) error {
 	tmp, err := os.CreateTemp(filepath.Dir(name), ".tmp-*")
 	if err != nil {
 		return err
@@ -271,10 +282,42 @@ func writeFile(name string, b []byte) error {
 		tmp.Close()
 		return err
 	}
+	if flush {
+		if err := tmp.Sync(); err != nil {
+			tmp.Close()
+			return err
+		}
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), name)
+	if err := os.Rename(tmp.Name(), name); err != nil || !flush {
+		return err
+	}
+	// It has its name now: saved, whatever comes of the folder's flush. One that fails is said, not returned, or the
+	// caller would keep the value before while the drive, and the next start, have the new one.
+	if err := syncDir(filepath.Dir(name)); err != nil {
+		log.Printf("%s is saved, but its folder couldn't be flushed to the drive: %v", name, err)
+	}
+	return nil
+}
+
+// syncDir has a folder's names on the drive: a file just renamed in it stays so after a power cut. A drive whose
+// file system can't do that for a folder isn't an error: the rename is as safe as that drive makes it. A variable, as
+// a test has it fail.
+var syncDir = func(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	if errors.Is(err, syscall.EINVAL) || errors.Is(err, errors.ErrUnsupported) {
+		return nil
+	}
+	return err
 }
 
 // logoType is what b is as a logo: a PNG, JPEG or WebP by its first bytes, when it's whole (wholeImage), or an SVG:

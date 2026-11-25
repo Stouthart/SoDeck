@@ -1,7 +1,6 @@
 {{/* Now Playing: the cover, what plays, where it comes from and in what format (a lossless one in green), how far
-   it is; at the pane's foot, in the player's bar, the queue and the heart, the room, which opens the rooms (with the
-   sidebar, which shows the rooms, a volume slider in its place, with the script), and the volume, where the player
-   has it. */}}
+   it is; at the pane's foot, in the player's bar, the queue at its start, the heart at its end, and between them Mute,
+   a volume slider and its level, with the script; without it, Mute and − level + before the heart. */}}
 {{define "now"}}{{template "top" .}}
 {{template "bar" .}}
 <main class="now-page" id="main" tabindex="-1">
@@ -23,7 +22,7 @@
 {{if .HasMode}}<button class="icon flat repeat{{if .Mode.Repeat}} on{{end}}{{if eq .Mode.Repeat "one"}} one{{end}}" name="do" value="repeat" title="Repeat · ⌥R" aria-label="Repeat" aria-keyshortcuts="Alt+R" aria-pressed="{{if .Mode.Repeat}}true{{else}}false{{end}}"{{if not .Can.Mode}} disabled{{end}}>{{icon "repeat"}}{{icon "repeat-one"}}</button>{{end}}</div>
 </form>{{end}}
 {{end}}{{end}}</main>
-{{if .HasRoom}}{{with .Now}}<footer class="now-foot" aria-label="Room"><div class="in"><span class="start"><a class="icon flat" href="/queue?back={{$.Here}}" title="Queue · ⌥⇧Q" aria-label="Queue" aria-keyshortcuts="Alt+Shift+Q">{{icon "queue"}}</a>{{template "heart" .}}</span><span class="mid"><button class="now-room" popovertarget="rooms" aria-haspopup="dialog" title="Rooms · ⌥⇧R" aria-keyshortcuts="Alt+Shift+R"><span class="rn">{{.Room}}</span></button>{{if not .Failed}}<button class="icon flat mute vmute{{if .Muted}} on{{end}}" form="nowvol" name="do" value="mute" title="{{if .Muted}}Unmute{{else}}Mute{{end}} · ⇧⌘↓" aria-label="{{if .Muted}}Unmute{{else}}Mute{{end}}" aria-pressed="{{.Muted}}" hidden>{{icon "volume"}}{{icon "volume-off"}}</button><input class="range vslide" type="range" min="0" max="100" step="1" value="{{if ge .Volume 0}}{{.Volume}}{{else}}0{{end}}" aria-label="Volume" hidden>{{end}}</span>{{if not .Failed}}<form class="ctl" id="nowvol" method="post" action="/control"><input type="hidden" name="back" value="{{$.Here}}"><input type="hidden" name="room" value="{{$.RoomID}}"><span class="vol">{{template "volume" .}}</span></form>{{end}}</div></footer>
+{{if .HasRoom}}{{with .Now}}<footer class="now-foot" aria-label="Player"><div class="in"><span class="start"><a class="icon flat" href="/queue?back={{$.Here}}" title="Queue · ⌥⇧Q" aria-label="Queue" aria-keyshortcuts="Alt+Shift+Q">{{icon "queue"}}</a></span><span class="mid">{{if not .Failed}}<span class="vbar" hidden><button class="icon flat mute{{if .Muted}} on{{end}}" form="nowvol" name="do" value="mute" title="{{if .Muted}}Unmute{{else}}Mute{{end}} · ⇧⌘↓" aria-label="{{if .Muted}}Unmute{{else}}Mute{{end}}" aria-pressed="{{.Muted}}">{{icon "volume"}}{{icon "volume-off"}}</button><input class="range vslide" type="range" min="0" max="100" step="{{$.Step}}" value="{{if ge .Volume 0}}{{.Volume}}{{else}}0{{end}}" aria-label="Volume"{{if ge .Volume 0}} data-known{{end}}><span class="level" aria-hidden="true">{{if ge .Volume 0}}{{.Volume}}{{else}}–{{end}}</span></span>{{end}}</span><div class="end">{{if not .Failed}}<form class="ctl" id="nowvol" method="post" action="/control"><input type="hidden" name="back" value="{{$.Here}}"><input type="hidden" name="room" value="{{$.RoomID}}"><span class="vol">{{template "volume" .}}</span></form>{{end}}{{template "heart" .}}</div></div></footer>
 {{end}}{{end}}{{template "bottom" .}}{{end}}
 
 {{/* Room settings: the settings of the room the device controls, as chosen in the sidebar or the rooms panel, or of
@@ -72,7 +71,7 @@
 {{end}}</section>
 <section class="section" id="volume">
 <h2>Volume step</h2>
-<p class="meta">How far − and + move the volume, on this device.</p>
+<p class="meta">How far − and + move the volume, and each step of Now Playing's slider, on this device.</p>
 <form class="segs five" method="post" action="/settings/step" aria-label="Volume step"><input type="hidden" name="back" value="{{.Here}}">
 {{range steps}}<button class="seg{{if eq . $.Step}} on{{end}}" name="step" value="{{.}}" aria-pressed="{{eq . $.Step}}">{{.}}</button>
 {{end}}</form>
@@ -127,8 +126,8 @@
 <dt>⇧⌘↓</dt><dd>Mute or unmute</dd>
 <dt>⌥S ⌥R</dt><dd>Shuffle, Repeat, on Now Playing</dd>
 <dt>⌥⇧B</dt><dd>Save what plays to Favorites, or remove it</dd>
-<dt>⌥⇧J</dt><dd>Now Playing</dd>
-<dt>⌥⇧Q</dt><dd>The queue, from Now Playing</dd>
+<dt>⌥⇧J</dt><dd>Now Playing; again to close it</dd>
+<dt>⌥⇧Q</dt><dd>The queue, from Now Playing; again to close it</dd>
 <dt>⌥⇧R</dt><dd>Rooms</dd>
 <dt>⌃⌥R</dt><dd>Room settings, with the sidebar; again to close them</dd>
 <dt>⌥⇧H</dt><dd>Favorites, home</dd>

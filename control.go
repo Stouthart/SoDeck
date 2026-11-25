@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -334,9 +336,17 @@ func always() bool { return true }
 
 // playTracks replaces g's queue with tracks and plays the one at index k (-1: see replace) as soon as its batch is
 // in; the rest go in after it, while it plays, in a goroutine of their own (ctx must outlive the request). It returns
-// once the track plays, or with the error that kept it from playing. Only while wanted (takeTurn) holds: a newer play
-// for the room stops this one before it begins, or before its next batch.
+// once the track plays, or with the error that kept it from playing; what goes wrong after that, a later batch's, is
+// said in the log, as its page has its answer by then. Only while wanted (takeTurn) holds: a newer play for the room
+// stops this one before it begins, or before its next batch.
 func playTracks(ctx context.Context, g room, tracks []entry, k int, wanted func() bool) error {
+	return inTurn(g, wanted, func(ready func()) error { return replace(ctx, g, tracks, k, wanted, ready) })
+}
+
+// inTurn runs fill, a change to g's queue in batches, in a goroutine of its own, in the room's turn: it returns once
+// fill says its first batch is in (ready), or with the error that kept it from that. An error after it is said in the
+// log: the queue is short of what was asked.
+func inTurn(g room, wanted func() bool, fill func(ready func()) error) error {
 	f := fillOf(g)
 	started := make(chan error, 1)
 	go func() {
@@ -346,10 +356,13 @@ func playTracks(ctx context.Context, g room, tracks []entry, k int, wanted func(
 			started <- nil // overtaken before it began: the newer one plays
 			return
 		}
-		err := replace(ctx, g, tracks, k, wanted, func() { started <- nil })
-		select {
-		case started <- err:
-		default: // it played already; a later batch failed
+		began := false
+		err := fill(func() { began = true; started <- nil })
+		switch {
+		case !began:
+			started <- err
+		case err != nil:
+			log.Printf("queue on %s, after its first tracks: %v", g.Name, err)
 		}
 	}()
 	return <-started
@@ -505,8 +518,9 @@ func trackDIDL(e entry) string {
 	}
 	return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" ` +
 		`xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="` + esc(id) + `" parentID="-1" restricted="1">` +
-		"<dc:title>" + esc(cmpOr(e.File, e.Title)) + "</dc:title><dc:creator>" + esc(e.Artist) + "</dc:creator><upnp:album>" +
-		esc(e.Album) + "</upnp:album>" + art + "<upnp:class>object.item.audioItem.musicTrack</upnp:class>" +
+		"<dc:title>" + esc(cmp.Or(e.File, e.Title)) + "</dc:title><dc:creator>" + esc(e.Artist) +
+		"</dc:creator><upnp:album>" + esc(e.Album) + "</upnp:album>" + art +
+		"<upnp:class>object.item.audioItem.musicTrack</upnp:class>" +
 		`<res protocolInfo="` + esc(r.ProtocolInfo) + `"` + attrs + ">" + esc(r.URL) + "</res>" + desc + "</item></DIDL-Lite>"
 }
 
@@ -516,22 +530,7 @@ func trackDIDL(e entry) string {
 // holds the room's turn (wanted, from takeTurn), as a play does, and has shuffle off while its tracks go in; the
 // others pass always. It returns once the first batch is in (and plays), the rest following.
 func queueTracks(ctx context.Context, g room, tracks []entry, how string, wanted func() bool) error {
-	f := fillOf(g)
-	started := make(chan error, 1)
-	go func() {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if !wanted() {
-			started <- nil // overtaken before it began: the newer one plays
-			return
-		}
-		err := insert(ctx, g, tracks, how, wanted, func() { started <- nil })
-		select {
-		case started <- err:
-		default: // the first batch went in; a later one failed
-		}
-	}()
-	return <-started
+	return inTurn(g, wanted, func(ready func()) error { return insert(ctx, g, tracks, how, wanted, ready) })
 }
 
 func insert(ctx context.Context, g room, tracks []entry, how string, wanted func() bool, ready func()) error {

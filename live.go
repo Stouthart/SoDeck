@@ -85,6 +85,12 @@ type watcher struct {
 	// kicks counts the changes made from Deck (kick, under l.mu); told, those the last state sent was read after. A
 	// state read after a kick goes out whatever it is: a seek within the drift (2s) too.
 	kicks, told uint64
+	// kept is the play mode and the transport actions, not asked at every read (slow, sonos.go); anew counts the reads
+	// that ask them whatever is kept: the one after a change made from Deck (keptFor: the kicks seen) and the next,
+	// as a speaker can be a moment behind, a queue still filling. Only run uses them.
+	kept    slow
+	keptFor uint64
+	anew    int
 }
 
 // follow adds a page to room's followers, with the room's state as it is now if one was read: the latest, its place
@@ -185,7 +191,14 @@ func (l *live) poll(w *watcher) {
 	snap := l.h.snapshot(ctx)
 	var s liveState
 	if g, ok := snap.Topo.group(w.room); ok {
-		n := readNow(ctx, g, snap.Names, snap.Models[g.ID], true)
+		if kicks != w.keptFor {
+			w.keptFor, w.anew = kicks, 2
+		}
+		if w.anew > 0 {
+			w.anew--
+			w.kept = slow{}
+		}
+		n := readNow(ctx, g, snap.Names, snap.Models[g.ID], true, &w.kept)
 		var favs string
 		n.Heart, favs = l.h.favState(ctx, snap.Favorites, n.item)
 		s = stateOf(n)

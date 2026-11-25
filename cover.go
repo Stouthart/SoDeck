@@ -31,11 +31,13 @@ import (
 // free, and is kept as one, whichever sent it; one that breaks off is asked of another, and "none" counts from the
 // speaker whose list gave the cover's address. A copy is kept for coverAge; the copies take up to a limit
 // (-covers), past which the oldest go; below coverFloor free on the drive, covers are sent but not kept. A cover its
-// device hasn't got isn't asked for again for coverRetry. The folder is the index: read at start, kept in memory after.
+// device hasn't got isn't asked for again for coverRetry, and one its device didn't answer for, for coverSoon, so the
+// requests waiting for it don't each ask again in turn. The folder is the index: read at start, kept in memory after.
 
 const (
 	coverAge       = 30 * 24 * time.Hour
 	coverRetry     = 24 * time.Hour
+	coverSoon      = 10 * time.Second // a cover its device didn't answer for isn't asked for again for this long
 	coverJobs      = 8
 	coverPerDevice = 2
 	coverFade      = 5 * time.Minute           // a device's average this old is forgotten: one slow then gets a fresh try
@@ -95,9 +97,15 @@ type covers struct {
 	have   map[string]coverFile     // by key; files are renamed and deleted under mu
 	bytes  int64                    // their sizes, added up
 	busy   map[string]chan struct{} // the keys being fetched: closed when done
-	failed map[string]time.Time     // a key → until when its cover isn't asked for again
+	failed map[string]coverMiss     // a key → until when its cover isn't asked for again
 	from   map[string]*coverSource  // the devices covers come from, by address (host:port)
 	freed  chan struct{}            // closed, and made anew, when a device's place comes free
+}
+
+// coverMiss is a cover not asked for again until until: one its device hasn't got (none), or didn't answer for.
+type coverMiss struct {
+	until time.Time
+	none  bool
 }
 
 // coverSource is a device covers come from: its fetches under way (coverPerDevice at most), and how long it takes,
@@ -110,13 +118,14 @@ type coverSource struct {
 }
 
 // openCovers reads the folder: its copies, by their names; anything else in it, as a copy half written when Deck
-// stopped, goes, and of two copies of one cover (an old one of another kind that couldn't be removed) the older.
+// stopped or an empty one a power cut left, goes, and of two copies of one cover (an old one of another kind that
+// couldn't be removed) the older.
 func openCovers(dir string, limit int64) (*covers, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
 	cv := &covers{dir: dir, limit: limit, floor: coverFloor, jobs: make(chan struct{}, coverJobs),
-		have: map[string]coverFile{}, busy: map[string]chan struct{}{}, failed: map[string]time.Time{}}
+		have: map[string]coverFile{}, busy: map[string]chan struct{}{}, failed: map[string]coverMiss{}}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -124,7 +133,8 @@ func openCovers(dir string, limit int64) (*covers, error) {
 	for _, e := range entries {
 		key, ext, _ := strings.Cut(e.Name(), ".")
 		info, err := e.Info()
-		if _, known := coverTypes[ext]; err != nil || !known || !isCoverKey(key) || !info.Mode().IsRegular() {
+		if _, known := coverTypes[ext]; err != nil || !known || !isCoverKey(key) || !info.Mode().IsRegular() ||
+			info.Size() == 0 {
 			dropFile(filepath.Join(dir, e.Name()))
 			continue
 		}
@@ -175,9 +185,9 @@ func (cv *covers) serve(rw http.ResponseWriter, r *http.Request, u string, c *ht
 			}
 			cv.forget(key) // gone from the folder: fetched again
 		}
-		if until, bad := cv.failed[missKey]; bad && time.Now().Before(until) {
+		if m, bad := cv.failed[missKey]; bad && time.Now().Before(m.until) {
 			cv.mu.Unlock()
-			noArt(rw, true)
+			noArt(rw, m.none)
 			return
 		}
 		if done, ok := cv.busy[key]; ok { // another page asks for it already: its copy, once there
@@ -205,7 +215,9 @@ func (cv *covers) serve(rw http.ResponseWriter, r *http.Request, u string, c *ht
 		case err == nil:
 			cv.keep(key, ext, b)
 		case errors.Is(err, errNoCover):
-			cv.failed[missKey] = time.Now().Add(coverRetry)
+			cv.failed[missKey] = coverMiss{time.Now().Add(coverRetry), true}
+		default:
+			cv.failed[missKey] = coverMiss{time.Now().Add(coverSoon), false}
 		}
 		delete(cv.busy, key)
 		close(done)
@@ -219,7 +231,7 @@ func (cv *covers) serve(rw http.ResponseWriter, r *http.Request, u string, c *ht
 			if r.Context().Err() == nil {
 				log.Printf("cover %s: %v", u, err)
 			}
-			noArt(rw, false) // a device not answering now may later
+			noArt(rw, false) // a device not answering now may later: asked again after coverSoon
 		}
 		return
 	}
@@ -413,7 +425,7 @@ func (cv *covers) keep(key, ext string, b []byte) {
 		return
 	}
 	name := filepath.Join(cv.dir, key+"."+ext)
-	if err := writeFile(name, b); err != nil {
+	if err := writeFile(name, b, false); err != nil {
 		log.Printf("cover copy: %v", err)
 		return
 	}
@@ -481,8 +493,8 @@ func (cv *covers) run(ctx context.Context) {
 					cv.forget(k)
 				}
 			}
-			for k, until := range cv.failed {
-				if now.After(until) {
+			for k, m := range cv.failed {
+				if now.After(m.until) {
 					delete(cv.failed, k)
 				}
 			}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/xml"
 	"html"
 	"io"
@@ -214,6 +215,28 @@ func TestGroup(t *testing.T) {
 	}
 }
 
+// TestGroupSeenThrough: a grouping whose page left meanwhile is still seen through: the Living Room joins the
+// Kitchen though the request was given up.
+func TestGroupSeenThrough(t *testing.T) {
+	f, app, _ := newFakeHouse(t)
+	form := url.Values{"id": {"RINCON_L"}, "back": {"/"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // the page left
+	body := strings.NewReader(form.Encode())
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://192.168.8.147:8788/group", body)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", "http://192.168.8.147:8788")
+	r.AddCookie(&http.Cookie{Name: "room", Value: "RINCON_K"})
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, r)
+	if got := f.took(); got != "SetVolume 23, SetAVTransportURI x-rincon:RINCON_K" {
+		t.Errorf("a grouping whose page left: %q", got)
+	}
+	if n, _ := cookie(rec, "note"); n != "" {
+		t.Errorf("it says %q", n)
+	}
+}
+
 // TestGroupNamed: in the sidebar, the room leading a group says how many more are in it, "Living Room + 1"; the room
 // that follows has its own name alone. The panel's rows carry the same "+ 1", which only the sidebar shows.
 func TestGroupNamed(t *testing.T) {
@@ -365,6 +388,44 @@ func TestOrderPanel(t *testing.T) {
 	}
 	if strings.Contains(b.String(), "Scan for new content") {
 		t.Error("a level below the Music library's top offers the scan")
+	}
+}
+
+// TestScanIcon: the header has the Music library's scan on its top level, beside the sidebar alone; while one runs
+// it's there on every level, turning and not to press, still beside the sidebar alone. Without the sidebar the
+// panel's row turns its icon.
+func TestScanIcon(t *testing.T) {
+	tpl := newWeb(newHousehold(), testStore(t), pollDefault).tpl
+	bar := func(v view) string {
+		var b strings.Builder
+		if err := tpl.ExecuteTemplate(&b, "bar", v); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	idle := `<form class="desk" method="post" action="/library/scan">`
+	if page := bar(view{Page: "browse", Library: true, InLibrary: true}); !strings.Contains(page, idle) ||
+		!strings.Contains(page, `<button class="icon" title="Scan for new content"`) {
+		t.Error("the library's top level lacks its scan, or it shows without the sidebar")
+	}
+	if page := bar(view{Page: "browse", InLibrary: true}); strings.Contains(page, "/library/scan") {
+		t.Error("a level below the top offers the scan while none runs")
+	}
+	for _, top := range []bool{true, false} {
+		page := bar(view{Page: "browse", Library: top, InLibrary: true, Scanning: true})
+		if !strings.Contains(page, idle) ||
+			!strings.Contains(page, `<button class="icon spin" title="Scanning for new content…"`) ||
+			!strings.Contains(page, `aria-label="Scan for new content" disabled>`) {
+			t.Errorf("scanning, top level %v: no turning icon beside the sidebar", top)
+		}
+	}
+	var b strings.Builder
+	if err := tpl.ExecuteTemplate(&b, "order-panel", view{Page: "browse", Entries: []entry{{}}, Kind: "items",
+		Library: true, InLibrary: true, Scanning: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), `<button class="row spin" disabled><span class="art">`) {
+		t.Error("scanning: the panel's row doesn't turn its icon")
 	}
 }
 

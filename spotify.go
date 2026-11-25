@@ -113,7 +113,7 @@ func smapi(ctx context.Context, uri, action, credentials, args string) ([]byte, 
 		return nil, &statusError{status: status}
 	}
 	_, code, _ := strings.Cut(f["faultcode"], ":")
-	return nil, &smapiFault{cmpOr(code, f["faultcode"]), f["ExceptionInfo"], f["authToken"], f["privateKey"]}
+	return nil, &smapiFault{cmp.Or(code, f["faultcode"]), f["ExceptionInfo"], f["authToken"], f["privateKey"]}
 }
 
 // fields is the first text of each of names, leaves anywhere in a reply, by their local names.
@@ -299,7 +299,7 @@ func spotifyService(list string) (int, string, bool) {
 			continue
 		}
 		id, err := strconv.Atoi(attr(e, "Id"))
-		uri := cmpOr(attr(e, "SecureUri"), attr(e, "Uri"))
+		uri := cmp.Or(attr(e, "SecureUri"), attr(e, "Uri"))
 		if _, ok := sonosServiceURL(uri); err == nil && id > 0 && id <= 99999 && ok {
 			return id, uri, true
 		}
