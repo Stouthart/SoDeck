@@ -1,8 +1,15 @@
-<!-- 1.2 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 1.3 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 1.3 - November 2026
+
+- **Sleep timer:** the first card of a room's settings stops the music after 5, 10, 15, 30 or 60 minutes, or Off, and shows what is left beside its name; the choice lit is the one that covers what is left, as a speaker tells how long it has, not what was set. While a timer runs, Now Playing says "Stops in 24 min" under the format; tap it for the card. The timer is the group's: in a group it stops every room there, and the card says so. A timer set in the Sonos app shows too, within half a minute for the room the device follows; another room's card counts down from what it read and reads again when the timer ends. A timer Deck can't read is shown as unavailable, not as Off.
+- **The track that plays, in the lists too:** an album, a playlist or any other list of tracks marks the one playing in the room, as the Queue does, and follows it as the next one starts. The playing track's name is green now, in the Queue too. Deck knows it by its address; where a server gives a track another address each time, by its title, artist and album, when one row alone has them, so two tracks of one name are never both marked.
+- **Rows of choices:** in Settings and a room's settings, each row of choices is one track, the chosen one a pill on it, which slides to the one you tap; a choice is no wider than three times its height, and five or six share a phone's row. Quick taps on a row go out one at a time, the last one last, so what the row shows is what was set. A room's settings that are on or off, such as Sub, Loudness or Night Sound, are rows of the same kind now, Off and On, under their names. Beside the sidebar, which has the version at its foot, Settings' last line has the copyright alone.
+- **Sturdier:** the time zones are in every build, whatever its flags, so times can't fall back to UTC unnoticed.
 
 ## 1.2 - November 2026
 

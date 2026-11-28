@@ -449,8 +449,8 @@ func TestCoverSpread(t *testing.T) {
 	}
 	// A "none" from the speaker an address came from counts for that address alone, not another speaker's; once a
 	// cover is found, every address has it.
-	if kept(get(fh, "origin-miss")) != "public, max-age=3600" || kept(get(fh, "origin-miss")) != "public, max-age=3600" ||
-		fmt.Sprint(both("origin-miss")) != "0 1" {
+	first, again := kept(get(fh, "origin-miss")), kept(get(fh, "origin-miss")) // asked twice: kept, so one request
+	if first != "public, max-age=3600" || again != first || fmt.Sprint(both("origin-miss")) != "0 1" {
 		t.Errorf("the own speaker's none, kept for its address: asked %v times", fmt.Sprint(both("origin-miss")))
 	}
 	if rec := get(sh, "origin-miss"); rec.Header().Get("Content-Type") != "image/jpeg" {

@@ -322,7 +322,7 @@ main { scroll-margin-top: var(--head); }
 
 /* What changes color under the pointer, or when it's switched, changes in a moment, all alike: the names that turn to
    the accent with the pictures that dim beside them. */
-.icon, .pill, .chip, .seg, .brand, .t, .art, .check, .x, .more, .close, .opts, .tune, .switch, h1 .parent,
+.icon, .pill, .chip, .seg, .brand, .t, .art, .check, .x, .more, .close, .opts, .tune, h1 .parent,
 input[type="file"]::file-selector-button {
   transition-property: color, background-color, border-color, box-shadow, filter, opacity; /* box-shadow: a chosen
      icon's ring; opacity: a control that dims, sent (busy) or resting (disabled) */
@@ -400,8 +400,9 @@ input[type="file"]::file-selector-button {
   white-space: nowrap;
 }
 
-/* A chip that's chosen, and a segment (Settings). */
-.chip.on, .seg.on { background: var(--chosen); border-color: var(--accent); color: var(--accent-text); }
+/* A chip that's chosen. A chosen segment (Settings, a room's settings) has the same wash and edge, as the pill on its
+   row's track (below). */
+.chip.on { background: var(--chosen); border-color: var(--accent); color: var(--accent-text); }
 
 /* Favorites, the heart before the servers: a round chip with an icon in place of a name, an outline also while
    chosen, when it's green (below). */
@@ -484,8 +485,8 @@ main:has(+ .pager) { padding-bottom: var(--gap); }
 .art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 
 /* A list in one card, its rows under hairlines (in the pane, 1px of the page's ground: below), each picture 8px from
-   the row's edges all round. The chosen or playing one has its name in the accent, as in the apps, and its glyph on
-   the accent's wash, as a chosen chip. */
+   the row's edges all round. The chosen one has its name in the accent, as in the apps, and its glyph on the accent's
+   wash, as a chosen chip; the track that plays has them in green (below). */
 .list {
   overflow: hidden;
   background: var(--card);
@@ -526,6 +527,12 @@ main .list .row ~ .row { background: linear-gradient(var(--bg), var(--bg)) top /
 .row.on .t { color: var(--accent-text); }
 
 .row.on .art { background: var(--chosen); color: var(--accent-text); }
+
+/* The track that plays, in the Queue and in a list of tracks, a row or a tile: in green, as Favorites and the
+   hearts are, also under the pointer. In the page alone: the sidebar's and the panels' chosen rows keep the accent. */
+main .row.on .t, main .tile.on .t { color: var(--green); }
+
+main .row.on .art { background: var(--chosen-green); color: var(--green); }
 
 .side .row, .pop .row { grid-template-columns: 48px minmax(0, 1fr); }
 
@@ -774,6 +781,10 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 
 .now-page p.meta { margin-top: 2px; }
 
+/* The sleep timer's line is a link to its card: a finger's height to tap (31px), taken from the room around it, so
+   the line stands where it did. */
+.now-page .sleep a { display: inline-block; margin: -6px -12px; padding: 6px 12px; }
+
 .now-page h2 { margin: 0; font-size: 22px; font-weight: 500; line-height: 1.3; overflow-wrap: anywhere; }
 
 .now-page .good { color: var(--green); }
@@ -854,21 +865,58 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 
 .section > p.meta, .confirm p.meta { margin: 0 0 var(--gap); }
 
-.segs { display: flex; gap: 8px; }
+/* A row of choices is one track, as long as its choices, with one pill on it at the chosen one, its round ends over
+   the track its neighbors share. Both are the row's own (::before, ::after), under the choices' names. The pill
+   stands where the chosen one does (--i), so it slides to a new choice in the time any change takes (--quick): Deck
+   switches a choice in place. A choice is three times as wide as it's tall, or its share of the row where that's
+   less (--seg): a third for two or three, as on a phone, a fifth or a sixth for five or six (Volume step, Quick
+   skip), counted from the row itself (--c). */
+.segs {
+  --c: 2; /* its choices */
+  --i: 0; /* the chosen one's place, from 0 */
+  --seg: min(120px, 100% / max(3, var(--c)));
+  position: relative;
+  isolation: isolate;
+  display: flex;
+}
+
+.segs:has(.seg:nth-of-type(3)) { --c: 3; }
+.segs:has(.seg:nth-of-type(4)) { --c: 4; }
+.segs:has(.seg:nth-of-type(5)) { --c: 5; }
+.segs:has(.seg:nth-of-type(6)) { --c: 6; }
+
+.segs:has(.seg:nth-of-type(2).on) { --i: 1; }
+.segs:has(.seg:nth-of-type(3).on) { --i: 2; }
+.segs:has(.seg:nth-of-type(4).on) { --i: 3; }
+.segs:has(.seg:nth-of-type(5).on) { --i: 4; }
+.segs:has(.seg:nth-of-type(6).on) { --i: 5; }
+
+.segs::before, .segs::after { content: ""; position: absolute; inset: 0 auto 0 0; border-radius: 20px; }
+
+.segs::before { width: calc(var(--c) * var(--seg)); background: var(--panel); }
+
+.segs::after {
+  width: var(--seg);
+  background: var(--chosen);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  translate: calc(var(--i) * 100%);
+  transition: translate var(--quick);
+}
+
+.segs:not(:has(.seg.on))::after { display: none; } /* none chosen, as a room's value that isn't one of them */
 
 .seg {
-  flex: 0 0 calc((100% - 16px) / 3);
+  position: relative;
+  z-index: 1; /* its name over the pill */
+  flex: 0 0 var(--seg);
   height: 40px;
   padding: 0 6px;
-  border: 1.5px solid transparent;
   border-radius: 20px;
-  background: var(--panel);
   font-size: 14px;
   text-align: center;
 }
 
-/* Five or six to a row (Volume step, Quick skip): the row's width shared out, the gaps aside. */
-.segs:is(.five, .six) .seg { flex: 1 1 0; }
+.seg.on { color: var(--accent-text); }
 
 .copyright { margin: 0; color: var(--text2); font-size: 13px; text-align: center; } /* as the sidebar's version */
 
@@ -1050,35 +1098,15 @@ input[type="file"]::file-selector-button {
   .tune:hover { color: var(--accent-text); }
 }
 
-/* Room settings: each setting a form, a gap below the one before: a switch at the end of its name's row, the name
-   taking it too; a level's name with its value at the line's end, its slider across the card 8px below, edge to
-   edge, so centered; segments under their name, as Settings'. Not to change now (Trueplay untuned, the Sub's phase
-   while Trueplay sets it): grayed. */
+/* Room settings: each setting a form, a gap below the one before: a row of choices under its name, as Settings', a
+   setting that's on or off a row of two; a level's name with its value at the line's end, its slider across the card
+   8px below, edge to edge, so centered. Not to change now (Trueplay untuned, the Sub's phase while Trueplay sets
+   it): grayed. */
 .set + .set { margin-top: var(--gap); }
-
-/* A switch ends on a line Settings' segments stand on: a third of its card, where the first of three ends (and the
-   second of six, as TV dialog sync's 1), once the longest name has room there (a card 514px inside); two thirds,
-   where the second of three ends, below that. */
-.rs { container: card / inline-size; }
 
 /* A Room settings card holds several settings: its title in the quieter gray, as the sidebar's list names, reads as
    their name, apart from them in the text's color. */
 .rs h2 { color: var(--text2); }
-
-.opt {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--gap);
-  width: calc((100% - 16px) * 2 / 3 + 8px);
-  min-height: 40px;
-}
-
-@container card (min-width: 514px) {
-  .opt { width: calc((100% - 16px) / 3); }
-}
-
-.opt label { cursor: pointer; }
 
 p.label { margin: 0 0 8px; }
 
@@ -1088,39 +1116,14 @@ p.label { margin: 0 0 8px; }
 
 .meta.good { color: var(--green); }
 
-/* A switch, as the apps': the accent's track with its knob at the end while on, the divider's gray with a gray knob
-   while off. */
-.switch {
-  position: relative;
-  flex: none;
-  width: 44px;
-  height: 24px;
-  border-radius: 12px;
-  background: var(--divider);
-}
-
-.switch::after {
-  content: "";
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--text2);
-  transition: translate var(--quick), background-color var(--quick);
-}
-
-.switch.on { background: var(--accent); }
-
-.switch.on::after { translate: 20px; background: var(--on-accent); }
-
 /* What can't be pressed now dims, all alike; in the player, what the speaker doesn't take: Quick skip without a
    length, Pause and Next on the TV input. */
-.switch:disabled, .seg:disabled, .row:disabled, :is(.transport, .ctl) .icon:disabled {
+.seg:disabled, .row:disabled, :is(.transport, .ctl) .icon:disabled {
   opacity: .45;
   cursor: default;
 }
+
+.segs:has(.seg:disabled)::after { opacity: .45; } /* and their pill with them */
 .row.spin:disabled { opacity: 1; } /* the scan's row while it runs: not to press, and its turning icon plain to see */
 
 /* A button that changes with what plays holds its glyphs; the class shows one (Play/Pause: Stop, stop-only). */

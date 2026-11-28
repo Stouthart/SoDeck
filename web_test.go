@@ -223,6 +223,12 @@ func TestLogo(t *testing.T) {
 	form := func(target string, v url.Values) *httptest.ResponseRecorder {
 		return send(http.MethodPost, target, strings.NewReader(v.Encode()), "application/x-www-form-urlencoded")
 	}
+	// Settings' last line: the version in a part that shows only without the sidebar, which has it at its foot.
+	if page := send(http.MethodGet, "/settings", nil, "").Body.String(); !strings.Contains(page,
+		`<p class="copyright"><span class="phone">UPnP Deck `+version+` · </span>Copyright © `) ||
+		!strings.Contains(page, `<span class="meta">UPnP Deck `+version+`</span>`) {
+		t.Error("Settings' last line doesn't keep the version to the layout without the sidebar, or the sidebar lost it")
+	}
 	sidebar := func() string {
 		body := send(http.MethodGet, "/settings", nil, "").Body.String()
 		i := strings.Index(body, `<div class="side-logo">`)
@@ -691,5 +697,116 @@ func TestSavedUnflushed(t *testing.T) {
 	now, next := st.get().ArtKey, again.get().ArtKey
 	if err != nil || now != "new" || next != "new" || !strings.Contains(buf.String(), "is saved, but") {
 		t.Errorf("settings now %q, at the next start %q, %v; log %q", now, next, err, buf.String())
+	}
+}
+
+// plays says which of a list's rows, by their keys, markPlaying marks for the room's key now.
+func plays(now string, keys ...string) []bool {
+	items := make([]item, len(keys))
+	for i, k := range keys {
+		items[i].Key = k
+	}
+	markPlaying(items, now)
+	out := make([]bool, len(keys))
+	for i, it := range items {
+		out[i] = it.Plays
+	}
+	return out
+}
+
+// TestTrackPlays checks how a list of tracks marks the one that plays in the room: by its address in short, the
+// same for a space and its %20 and for a Spotify track whatever its link's numbers, or by its title, artist and album
+// where a server gives a track another address each time (trackKeys, markPlaying); on its row or tile, with the keys
+// the script follows the room by; and no container, favorite or other track.
+func TestTrackPlays(t *testing.T) {
+	for name, c := range map[string]struct {
+		a, b [4]string
+		same bool
+	}{
+		"a space and its %20":       {[4]string{"http://nas:9790/music/A B/01 One.flac"}, [4]string{"http://nas:9790/music/A%20B/01%20One.flac"}, true},
+		"Spotify, other numbers":    {[4]string{"x-sonos-spotify:spotify%3atrack%3aAbC123?sid=9&flags=8224&sn=7"}, [4]string{"x-sonos-spotify:spotify%3Atrack%3AAbC123?sid=12&flags=8232&sn=1"}, true},
+		"another address, one name": {[4]string{"http://mac:9365/Resources/AAA/Media.mp3", "Africa", "Toto", "Toto IV"}, [4]string{"http://mac:9365/Resources/BBB/Media.mp3", " africa", "Toto ", "Toto IV"}, true},
+		"one address, other names":  {[4]string{"http://nas/1.flac", "One", "A", "X"}, [4]string{"http://nas/1.flac", "Uno", "A", "X"}, true},
+		"two tracks":                {[4]string{"x-file-cifs://nas/music/1.flac", "One", "A", "X"}, [4]string{"x-file-cifs://nas/music/2.flac", "Two", "A", "X"}, false},
+		"one title, two albums":     {[4]string{"http://nas/1.flac", "One", "A", "X"}, [4]string{"http://nas/9.flac", "One", "A", "Best of"}, false},
+		"nothing":                   {[4]string{}, [4]string{}, false},
+		"no title: its address":     {[4]string{"http://nas/1.flac", "", "A", "X"}, [4]string{"http://nas/2.flac", "", "A", "X"}, false},
+	} {
+		a, b := trackKeys(c.a[0], c.a[1], c.a[2], c.a[3]), trackKeys(c.b[0], c.b[1], c.b[2], c.b[3])
+		if plays(b, a)[0] != c.same {
+			t.Errorf("%s: keys %q and %q; the same track: want %t", name, a, b, c.same)
+		}
+	}
+	if k := trackKeys("", "", "A", "X"); k != "" {
+		t.Errorf("a track without an address or a title has the key %q", k)
+	}
+
+	const one, two = "x-file-cifs://nas/music/A B/1.flac", "x-file-cifs://nas/music/A B/2.flac"
+	// Two tracks of one name: the one with the address alone; by the name, neither, as it could be either. A list
+	// that has the playing address twice marks both, and with it no row of that name at another address.
+	same1, same2 := trackKeys(one, "Same", "A", "B"), trackKeys(two, "Same", "A", "B")
+	other := trackKeys("http://nas/other", "Same", "A", "B")
+	if got := plays(same2, same1, same2); got[0] || !got[1] {
+		t.Errorf("two tracks of one name, the second playing: marked %v", got)
+	}
+	if got := plays(other, same1, same2); got[0] || got[1] {
+		t.Errorf("two tracks of one name, by the name alone: marked %v, want neither", got)
+	}
+	if got := plays(other, same1); !got[0] {
+		t.Error("one track of that name, at another address: not marked")
+	}
+	if got := plays(same1, same1, other, same1); !got[0] || got[1] || !got[2] {
+		t.Errorf("a list with the playing address twice: marked %v, want the first and the third", got)
+	}
+	if got := plays("", same1, ""); got[0] || got[1] {
+		t.Errorf("nothing playing: marked %v", got)
+	}
+	track := func(id, title, addr string) entry {
+		return entry{ID: id, Title: title, Artist: "Artist", Album: "Album", Class: "object.item.audioItem.musicTrack",
+			Res: &res{URL: addr, ProtocolInfo: "x-file-cifs:*:audio/flac:*", Hz: 44100}}
+	}
+	high := track("hi", "Second", "x-file-cifs://nas/music/A B/2 hi-res.flac")
+	high.Res.Hz = 2 * maxHz
+	v := view{Page: "browse", Slug: "library", Here: "/library?id=A", Entries: []entry{
+		{ID: "al", Title: "An album", Container: true, Class: "object.container.album.musicAlbum"},
+		track("t1", "First", one), track("t2", "Second", two),
+		{ID: "fv", Title: "Second", Artist: "Artist", Album: "Album", Fav: &favorite{URI: two}},
+		high, // the second track's names, too high to play: no key on its row, so it doesn't stand in the names' way
+	}}
+	tpl := newWeb(newHousehold(), testStore(t), pollDefault).tpl
+	for name, now := range map[string]string{ // as the queue keeps its address; or another address, by its names
+		"by its address": trackKeys(strings.ReplaceAll(two, " ", "%20"), "Something else", "", ""),
+		"by its names":   trackKeys("http://mac:9365/Resources/ZZZ/Media.flac", "Second", "Artist", "Album"),
+	} {
+		v.Now = nowPlaying{Index: 7, Key: now}
+		for _, class := range []string{"row", "tile"} {
+			var b strings.Builder
+			for _, it := range v.items(class) {
+				if err := tpl.ExecuteTemplate(&b, "entry", it); err != nil {
+					t.Fatal(err)
+				}
+				b.WriteString("\n")
+			}
+			page := b.String()
+			key := ` data-k="` + trackKeys(two, "Second", "Artist", "Album") + `"`
+			if n := strings.Count(page, "data-k="); n != 2 || strings.Count(page, key) != 1 || strings.Count(page, `aria-current="true"`) != 1 {
+				t.Errorf("%s, %s: %d entries carry keys, want the two tracks, the second's once:\n%s", name, class, n, page)
+			}
+			lines := strings.Split(page, "\n")
+			if !strings.Contains(lines[2], class+" split on\""+key) || !strings.Contains(lines[2], `aria-current="true">`) ||
+				strings.Contains(lines[0]+lines[1]+lines[3]+lines[4], " on\"") ||
+				strings.Contains(lines[0]+lines[1]+lines[3]+lines[4], "aria-current") || !strings.Contains(lines[4], " off\"") {
+				t.Errorf("%s, %s: not the second track alone marked as playing:\n%s", name, class, page)
+			}
+		}
+	}
+	v.Now.Key = ""
+	for _, it := range v.items("row") {
+		if it.Plays {
+			t.Errorf("%s plays, with nothing playing", it.E.Title)
+		}
+	}
+	if s := stateOf(nowPlaying{Index: 3, Key: "k1.k2"}); s.Key != "k1.k2" || s.Index != 3 {
+		t.Errorf("the page's state has key %q, index %d; want both keys, 3", s.Key, s.Index)
 	}
 }

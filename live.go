@@ -40,6 +40,8 @@ type liveState struct {
 	Elapsed  int    `json:"elapsed"`
 	Length   int    `json:"length"`
 	Index    int    `json:"index"`
+	Key      string `json:"key"`   // the track in short (trackKeys): a list of tracks marks the one that plays
+	Sleep    int    `json:"sleep"` // the sleep timer's minutes to go; 0 for none, -1 unread
 	Volume   int    `json:"volume"`
 	Muted    bool   `json:"muted"`
 	HasMode  bool   `json:"hasMode"`
@@ -54,9 +56,11 @@ type liveState struct {
 }
 
 func stateOf(n nowPlaying) liveState {
-	return liveState{n.Room, n.Failed, n.Playing, n.Title, n.By, n.Album, artPath(n.Cover), n.Source, n.Format,
-		n.Lossless, n.Elapsed, n.Length, n.Index, n.Volume, n.Muted, n.HasMode, n.Mode.Shuffle, n.Mode.Repeat, n.Heart, "", "",
-		false, n.Can, n.StopOnly}
+	return liveState{Room: n.Room, Failed: n.Failed, Playing: n.Playing, Title: n.Title, By: n.By, Album: n.Album,
+		Cover: artPath(n.Cover), Source: n.Source, Format: n.Format, Lossless: n.Lossless, Elapsed: n.Elapsed,
+		Length: n.Length, Index: n.Index, Key: n.Key, Sleep: n.Sleep, Volume: n.Volume, Muted: n.Muted,
+		HasMode: n.HasMode, Shuffle: n.Mode.Shuffle, Repeat: n.Mode.Repeat, Heart: n.Heart, Can: n.Can,
+		StopOnly: n.StopOnly}
 }
 
 // live follows rooms for their pages: a watcher per room followed.

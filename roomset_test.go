@@ -103,7 +103,7 @@ func TestRoomSettings(t *testing.T) {
 	if phase := cards[3].Items[2]; phase.Key != "SubPolarity" || !phase.Off {
 		t.Errorf("phase while Trueplay is on: %+v", phase)
 	}
-	if s := cards[4].Items[0]; s.V != 3 || s.SegsClass() != "five" || cards[4].Items[1].Key != "AudioDelay" {
+	if s := cards[4].Items[0]; s.V != 3 || len(s.Segs) != 5 || cards[4].Items[1].Key != "AudioDelay" {
 		t.Errorf("home theater %+v", cards[4].Items)
 	}
 	if got := (rsItem{Unit: "signed", V: 2}).Shown() + " " + (rsItem{Unit: "percent", V: 80}).Shown(); got != "+2 80%" {

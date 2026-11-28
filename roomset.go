@@ -10,12 +10,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
-// Room settings: a room's own settings, on its own player, in the Sonos app's words: Trueplay, EQ
-// with Height level, Volume limit, Sub audio with a bonded Sub, Home theater on a soundbar, and Hardware. Whatever the
-// player hasn't got stays hidden. One room shows at a time, at first the one the device controls; its settings are
-// read each time the page opens, and a change goes out as it's made.
+// Room settings: the sleep timer of the room's group (sleep.go), then the room's own settings, on its own player, in
+// the Sonos app's words: Trueplay, EQ with Height level, Volume limit, Sub audio with a bonded Sub, Home theater on a
+// soundbar, and Hardware. Whatever the player hasn't got stays hidden. One room shows at a time, at first the one
+// the device controls; its settings are read each time the page opens, and a change goes out as it's made.
 
 // settingRange is every setting the page can change, with the values the speaker takes.
 var settingRange = map[string][2]int{
@@ -165,12 +166,15 @@ func readRoom(ctx context.Context, x room) (map[string]int, error) {
 // item carries what its form sends back: the room, the card to come back to, the page.
 type rsCard struct {
 	ID, Title, Note string
-	Good            bool // the note is good news: Trueplay has tuned the room
+	Good            bool   // the note is good news: Trueplay has tuned the room
+	Left            string // beside the title: what the sleep timer has left
+	SleepSeconds    int    // the timer's seconds to go, on a card that isn't live: the script counts down from them
+	Live            bool   // the sleep timer's, of the room the page follows: the script keeps it as that room has it
 	Items           []rsItem
 }
 
 type rsItem struct {
-	Kind        string // "switch", "level" or "segs"
+	Kind        string // "level" or "segs"
 	Key, Name   string
 	V, Min, Max int
 	Unit        string // a level's value: "signed" (+2), "percent" (60%) or as it is
@@ -199,11 +203,6 @@ func levelText(unit string, v int) string {
 	return strconv.Itoa(v)
 }
 
-// SegsClass is the segments' width class: five or six share the row; fewer take a third each, as Settings' do.
-func (it rsItem) SegsClass() string {
-	return map[int]string{5: "five", 6: "six"}[len(it.Segs)]
-}
-
 // roomCards are a room's settings as cards, from what it has (v): Trueplay, EQ, Volume limit, Sub audio, Home
 // theater and Hardware, each only with something on it.
 func roomCards(v map[string]int, roomID, back string) []rsCard {
@@ -226,6 +225,7 @@ func roomCards(v map[string]int, roomID, back string) []rsCard {
 		}
 		return it
 	}
+	onOff := func(key, name string) []rsItem { return segs(key, name, "Off", "On") } // a setting that's on or off
 	tp, hasTP := v["Trueplay"]
 	var cards []rsCard
 	add := func(c rsCard, items ...[]rsItem) {
@@ -246,26 +246,27 @@ func roomCards(v map[string]int, roomID, back string) []rsCard {
 		if tuned {
 			c.Note = "Tuned for this room."
 		}
-		add(c, []rsItem{{Kind: "switch", Key: "Trueplay", Name: "Trueplay tuning", V: tp & 1, Max: 1, Off: !tuned}})
+		add(c, []rsItem{{Kind: "segs", Key: "Trueplay", Name: "Trueplay tuning", V: tp & 1, Max: 1, Off: !tuned,
+			Segs: []rsSeg{{0, "Off"}, {1, "On"}}}})
 	}
 	add(rsCard{ID: "eq", Title: "EQ"}, item("level", "Bass", "Bass", "signed"),
 		item("level", "Treble", "Treble", "signed"), item("level", "HeightChannelLevel", "Height level", "signed"),
-		item("switch", "Loudness", "Loudness", ""))
+		onOff("Loudness", "Loudness"))
 	add(rsCard{ID: "limit", Title: "Volume limit"}, item("level", "VolumeScalingFactor", "", "percent"))
 	if _, ok := v["SubEnable"]; ok {
 		phase := segs("SubPolarity", "Phase control", "0°", "180°")
 		if len(phase) > 0 {
 			phase[0].Off = tp&1 == 1 // Trueplay sets the Sub's phase itself
 		}
-		add(rsCard{ID: "sub", Title: "Sub audio"}, item("switch", "SubEnable", "Sub", ""),
+		add(rsCard{ID: "sub", Title: "Sub audio"}, onOff("SubEnable", "Sub"),
 			item("level", "SubGain", "Sub level", "signed"), phase)
 	}
 	add(rsCard{ID: "theater", Title: "Home theater"},
 		segs("Speech", "Speech Enhancement", "Off", "Low", "Medium", "High", "Max"),
-		item("switch", "NightMode", "Night Sound", ""),
+		onOff("NightMode", "Night Sound"),
 		segs("AudioDelay", "TV dialog sync", "0", "1", "2", "3", "4", "5"))
-	add(rsCard{ID: "hardware", Title: "Hardware"}, item("switch", "LED", "Status Light", ""),
-		item("switch", "Touch", "Touch controls", ""))
+	add(rsCard{ID: "hardware", Title: "Hardware"}, onOff("LED", "Status Light"),
+		onOff("Touch", "Touch controls"))
 	return cards
 }
 
@@ -276,6 +277,9 @@ func (w *web) roomSettings(rw http.ResponseWriter, r *http.Request) {
 	var open room
 	var vals map[string]int
 	var err error
+	left := -1 // the sleep timer's seconds to go; unread till its group answers
+	var readAt time.Time
+	var grouped, live bool
 	q := r.URL.Query()
 	asked := q.Has("room") // a room's own, from its row: never another's in its place, as one gone since
 	v, _ := w.start(r, "rooms", func(snap snapshot) {
@@ -292,7 +296,14 @@ func (w *web) roomSettings(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		open = snap.Topo.Rooms[i]
+		var wg sync.WaitGroup
+		if g, ok := snap.Topo.group(id); ok {
+			followed, _, _ := chosenGroup(r, snap)
+			grouped, live = g.Members > 1, followed.ID == g.ID
+			wg.Go(func() { left, readAt = sleepLeft(r.Context(), g), time.Now() })
+		}
 		vals, err = readRoom(r.Context(), open)
+		wg.Wait()
 	})
 	v.Title, v.Up, v.UpLabel, v.Of = "Room settings", back(r), "Back", open.Name
 	if strings.HasPrefix(v.Up, "/rooms") { // never back to itself
@@ -307,28 +318,55 @@ func (w *web) roomSettings(rw http.ResponseWriter, r *http.Request) {
 		log.Printf("room settings of %s: %v", open.Name, err)
 		v.Err = open.Name + " isn't answering."
 	default:
-		v.Cards = roomCards(vals, open.ID, v.Here)
+		if left > 0 { // as it is now: the room's settings may have taken longer to read
+			left = max(0, left-int(time.Since(readAt)/time.Second))
+		}
+		card := sleepCard(sleepRemaining(left, 0), grouped, live, open.ID, v.Here)
+		if !live && left > 0 {
+			card.SleepSeconds = left
+		}
+		v.Cards = append([]rsCard{card}, roomCards(vals, open.ID, v.Here)...)
 	}
 	w.render(rw, r, "rooms", v)
 }
 
-// setRoom sets one of a room's settings (room, key, v), then goes back to its card.
+// setRoom sets one of a room's settings (room, key, v), then goes back to its card. The sleep timer is its group's:
+// set on the coordinator, and the pages of every room there hear of it at once.
 func (w *web) setRoom(rw http.ResponseWriter, r *http.Request) {
 	snap := w.h.snapshot(r.Context())
 	id, key := r.FormValue("room"), r.FormValue("key")
 	rg, known := settingRange[key]
 	n, err := strconv.Atoi(r.FormValue("v"))
 	i := slices.IndexFunc(snap.Topo.Rooms, func(x room) bool { return x.ID == id })
-	if !known || err != nil || n < rg[0] || n > rg[1] || i < 0 {
+	g, sleep := room{}, key == sleepKey
+	if sleep {
+		g, known = snap.Topo.group(id)
+		known = known && slices.Contains(sleepChoices, n)
+	} else {
+		known = known && n >= rg[0] && n <= rg[1]
+	}
+	if !known || err != nil || i < 0 {
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
 		return
 	}
 	x := snap.Topo.Rooms[i]
-	if err := writeSetting(r.Context(), x.Own, key, n); err != nil {
-		log.Printf("%s on %s: %v", key, x.Name, err)
-		msg := x.Name + " isn't answering."
+	if sleep {
+		err = setSleep(r.Context(), g, n)
+		for _, m := range snap.Topo.members(id) {
+			w.live.kick(m)
+		}
+	} else {
+		err = writeSetting(r.Context(), x.Own, key, n)
+	}
+	if err != nil {
+		who := x.Name
+		if j := slices.IndexFunc(snap.Topo.Rooms, func(x room) bool { return x.ID == g.ID }); sleep && j >= 0 {
+			who = snap.Topo.Rooms[j].Name // the timer's keeper: the group's coordinator
+		}
+		log.Printf("%s on %s: %v", key, who, err)
+		msg := who + " isn't answering."
 		if upnpCode(err) > 0 {
-			msg = x.Name + " didn't take that setting."
+			msg = who + " didn't take that setting."
 		}
 		fail(rw, r, msg)
 		return

@@ -21,9 +21,12 @@
   let seekCanceled = false; // the drag under way was ended (cancelSeek): the rest of it moves nothing
   let seekPreview = null;    // a seek sent, { to, from, at, heard }: the bar shows it till the room has it (below)
   const seekHold = 11000;    // ms a seek the room took stays shown at most: past the longest polling interval
+  // ms a change takes, as the stylesheet has it (--quick): how long a row's pill slides to a new choice
+  const quick = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--quick")) * 1000 || 0;
   const drift = 2;           // seconds a place may be off before the stream tells of it (liveDrift, live.go)
   let volTo = null, volBusy = false, volTimer = 0; // Now Playing's volume slider (below)
   let heartBusy = false;     // the heart's tap on its way: another one waits for its answer
+  const choosing = new Map(); // a room's setting ("room key") → its choice still to send, while one is on its way
 
   // sameItem: two states of the same thing playing, as far as the stream tells (it has no track's id).
   const sameItem = (a, b) => a === b || !!(a && b &&
@@ -118,6 +121,7 @@
     if (!allowed("seek") || was && !sameItem(was, s)) cancelSeek();
     paintPlayer(s);
     if (!was || was.index !== s.index) markQueue(s.index);
+    if (!was || was.key !== s.key) markTracks(s.key);
     if (!regroup(s.groups)) favs(s.favs);
     controls(s);
   }
@@ -136,6 +140,15 @@
       e.lastElementChild.textContent = s.format;
       e.lastElementChild.classList.toggle("good", s.lossless);
     });
+    // The sleep timer: Now Playing's line while one runs, and its card in Room settings when that's this room's, with
+    // what is left and the choice that covers it, as the page draws them. One that couldn't be read (-1, as a state
+    // without it) is said so, with no choice lit: never shown as Off.
+    const left = s.failed ? -1 : s.sleep ?? -1;
+    each(".now-page .sleep", e => {
+      e.hidden = left <= 0;
+      e.querySelector("span").textContent = left > 0 ? left : "";
+    });
+    each("#sleep[data-live]", c => sleepCard(c, left));
     each(".dock .opens .art, .now-page .cover-fit .art", e => cover(e, s.cover));
     flag(".play", "on-air", s.playing);
     flag(".play", "stop-only", s.playing && !!s.stopOnly);
@@ -162,6 +175,44 @@
     tick();
   }
 
+  // sleepCard shows a sleep timer's card with left minutes to go (-1: unread): what is left beside its title and the
+  // choice that covers it lit, as the page draws them. While a choice of its own is on its way (sleepBusy) the one
+  // tapped stays lit, whatever an older state says; what is left is shown still, as the room's state can tell of
+  // the new timer before the form's answer is here.
+  const sleepBusy = c => choosing.has(c.querySelector("input[name=room]")?.value + " Sleep");
+  function sleepCard(c, left) {
+    const text = left < 0 ? "Unavailable" : left > 0 ? left + " min left" : "";
+    const status = c.querySelector(".head .meta");
+    if (status.textContent !== text) status.textContent = text;
+    if (sleepBusy(c)) return;
+    const segs = [...c.querySelectorAll(".seg")];
+    const on = left < 0 ? null : segs.find(b => +b.value >= left) || segs.at(-1);
+    for (const b of segs) { b.classList.toggle("on", b === on); b.setAttribute("aria-pressed", b === on); }
+  }
+
+  // Another room's sleep timer, on a card the room's state doesn't keep (not live): counted down here from the
+  // seconds the speaker had left when the page was made (data-sleep-seconds), not the minutes shown, by the clock,
+  // from when the card came (startSleepCountdown: the page's start, and each time it's read again). When it ends
+  // the page is read again, once, for the room as it is then; when that fails the card says the timer is unread,
+  // rather than keep minutes that are over.
+  const sleeping = new WeakMap(); // such a card → when its timer ends; 0 once the page was read again for it
+  function startSleepCountdown() {
+    each("#sleep[data-sleep-seconds]", c => {
+      if (!sleeping.has(c)) sleeping.set(c, Date.now() + Number(c.dataset.sleepSeconds) * 1000);
+    });
+  }
+  startSleepCountdown();
+  setInterval(() => each("#sleep[data-sleep-seconds]", c => {
+    const ends = sleeping.get(c);
+    if (!ends || sleepBusy(c)) return;
+    const left = Math.ceil((ends - Date.now()) / 60000);
+    if (left > 0) sleepCard(c, left);
+    else {
+      sleeping.set(c, 0);
+      reread().then(read => { if (!read && c.isConnected) sleepCard(c, -1); });
+    }
+  }), 5000);
+
   // The queue's page: the track playing marked, as the page marks it (index, from 1; 0 for one not from the queue).
   function markQueue(index) {
     each("form[action='/queue/jump'] .row", row => {
@@ -169,6 +220,25 @@
       row.classList.toggle("on", on);
       if (p) on ? p.setAttribute("aria-current", "true") : p.removeAttribute("aria-current");
     });
+  }
+
+  // A list of tracks: the one that plays in the room marked, as the page marks it (markPlaying) and as the queue's is,
+  // on its row or tile. A track goes by two short keys with a dot between, its address's and its names' (data-k; key
+  // is the room's, "" for none): every row with the address is the one; with none, the row with the names, when one
+  // row alone has them.
+  function markTracks(key) {
+    const [addr, names] = (key || "").split(".");
+    const rows = [...all("[data-k]")], part = (e, i) => e.dataset.k.split(".")[i];
+    let on = addr ? rows.filter(e => part(e, 0) === addr) : [];
+    if (!on.length && names) {
+      const named = rows.filter(e => part(e, 1) === names);
+      if (named.length === 1) on = named;
+    }
+    for (const e of rows) {
+      const p = e.matches(".pick, button") ? e : e.querySelector(".pick"), is = on.includes(e);
+      e.classList.toggle("on", is);
+      if (p) is ? p.setAttribute("aria-current", "true") : p.removeAttribute("aria-current");
+    }
   }
 
   // paintVolume: the level and Now Playing's volume slider as the room has it, unless the slider is being moved here
@@ -323,8 +393,10 @@
       }
       document.documentElement.dataset.groups = d.documentElement.dataset.groups;
       levels();
+      startSleepCountdown();
       if (st) {
         markQueue(st.index);
+        markTracks(st.key);
         paintPlayer(st);
       }
       return true;
@@ -467,19 +539,27 @@
       reread();
       return;
     }
-    // Room settings' switch or segment: it turns at once; the page is read again when the room refused, and after
-    // Trueplay, which the Sub's phase follows.
+    // Room settings' row of choices: its pill slides to the one tapped at once; the page is read again when the
+    // room refused, after Trueplay, which the Sub's phase follows, and after the sleep timer of a room this page
+    // doesn't follow, for what is left (the followed room's comes with its state). A setting's choices go out one
+    // at a time, as a level's values do: one tapped while another is on its way waits for it, the latest alone, so
+    // two never reach the speaker out of order. The page is read again too when it was read in place meanwhile
+    // (its form replaced, or a read under way): that read may have the room as it was before this choice.
     if (f.matches(".set") && b) {
-      if (b.matches(".switch")) {
-        const on = b.value === "1";
-        b.classList.toggle("on", on);
-        b.setAttribute("aria-pressed", on);
-        b.value = on ? "0" : "1";
-      } else for (const s of f.querySelectorAll(".seg")) {
+      for (const s of f.querySelectorAll(".seg")) {
         s.classList.toggle("on", s === b);
         s.setAttribute("aria-pressed", s === b);
       }
-      if (await send(f.action, fields, null) === null || fields.get("key") === "Trueplay") reread();
+      const key = fields.get("key"), id = fields.get("room") + " " + key, busy = choosing.has(id);
+      const again = key === "Trueplay" || key === "Sleep" && !f.closest("[data-live]");
+      choosing.set(id, fields);
+      if (busy) return;
+      let ok = true;
+      for (let next; ok && (next = choosing.get(id));) {
+        ok = await send(f.action, next, null) !== null;
+        if (!ok || choosing.get(id) === next) choosing.delete(id);
+      }
+      if (!ok || again || reading || !f.isConnected) reread();
       return;
     }
     // The Music library's scan: started in place, so a phone's panel stays open, and the page read again shows it
@@ -593,30 +673,79 @@
     act();
   });
 
-  // Settings' forms, in place: Volume step and Quick skip switch their segment where it is; the others (Search
-  // again, Spotify, the logo) bring the page's parts again in place (reread), nothing moving; Appearance alone
-  // reloads, as the theme is the page's own.
+  // Settings' forms, in place. A row of choices has its pill slide to the one tapped at once, and back to the last
+  // one Deck took when it doesn't take this one; Volume step and Quick skip need no more. The others (Search again,
+  // Spotify, the logo) bring the page's parts again in place (reread), nothing else moving; Appearance and Media
+  // controls reload, as the theme and the media controls are the page's own: either once the pill is there. A row's
+  // choices go out one at a time, as a room's do: one tapped while another is on its way, while the pill slides or
+  // while the page is read again waits for that, the latest alone (picking), so the choice shown is the last one
+  // Deck got. A tap keeps what its own form sends, and the choice is lit on the row the page has now (shown), as
+  // the page read again has a new form.
+  const picking = new Map(); // a row's address → its latest tap, while one is on its way or being rounded off
+  const light = (segs, v) => {
+    for (const s of segs) {
+      s.classList.toggle("on", s.value === v);
+      s.setAttribute("aria-pressed", s.value === v);
+    }
+  };
   document.addEventListener("submit", async e => {
     const f = e.target;
     if (!f.closest("main.cards") || f.matches(".set")) return;
     e.preventDefault();
-    const b = e.submitter;
-    if (b) b.classList.add("busy");
+    const b = e.submitter, action = f.action, row = !!b && f.matches(".segs");
+    const segs = row ? [...f.querySelectorAll(".seg")] : [];
+    let took = segs.find(s => s.classList.contains("on"))?.value; // the choice Deck has
+    let tap = { b, body: new FormData(f, b), at: performance.now() };
+    const shown = () => {
+      const now = row && [...all("main.cards form.segs")].find(x => x.action === action);
+      return now ? [...now.querySelectorAll(".seg")] : [];
+    };
+    if (row) {
+      light(segs, b.value);
+      const busy = picking.has(action);
+      picking.set(action, tap);
+      if (busy) return;
+    }
+    // newer: a tap that came since the one in hand, which then takes its place.
+    const newer = () => {
+      const n = picking.get(action);
+      if (!n || n === tap) return false;
+      tap = n;
+      return true;
+    };
     try {
-      const r = await fetch(f.action, { method: "POST", body: new FormData(f, b), headers: { "X-Deck": "1" } });
-      if (!r.ok) { note(await r.text()); return; }
-      if (b && f.matches(".segs") && /\/settings\/(step|skip)$/.test(f.action)) {
-        for (const s of f.querySelectorAll(".seg")) {
-          s.classList.toggle("on", s === b);
-          s.setAttribute("aria-pressed", s === b);
+      for (;;) {
+        do {
+          let r;
+          try {
+            if (tap.b) tap.b.classList.add("busy");
+            r = await fetch(action, { method: "POST", body: tap.body, headers: { "X-Deck": "1" } });
+          } finally {
+            if (row && tap.b) tap.b.classList.remove("busy");
+          }
+          if (!r.ok) { // refused: what waits is dropped, also one tapped while the reason is read
+            const why = await r.text();
+            light(shown(), took);
+            note(why);
+            return;
+          }
+          if (row) took = tap.b.value;
+        } while (newer());
+        light(shown(), took);
+        if (/\/settings\/(step|skip)$/.test(action)) return;
+        if (row) {
+          await new Promise(done => setTimeout(done, Math.max(0, tap.at + quick - performance.now())));
+          if (newer()) continue;
         }
-        return;
+        if (/\/settings\/(theme|media)$/.test(action)) { location.reload(); return; }
+        await reread();
+        if (!newer()) return;
       }
-      if (/\/settings\/(theme|media)$/.test(f.action)) location.reload(); // the page's own: its theme, its media controls
-      else await reread();
     } catch {
+      light(shown(), took);
       note("Deck didn't answer.");
     } finally {
+      picking.delete(action);
       if (b) b.classList.remove("busy");
     }
   });
@@ -626,29 +755,31 @@
   setInterval(() => { if (!reading && !document.hidden && document.querySelector("[data-wait]")) reread(); }, 3000);
 
   // Room settings' levels: the value shows as the slider moves and goes out as it changes, one request at a time per
-  // level, the latest value next (sending), so a drag sends where it is, not every step on the way. What the room
-  // refused brings the page back as the room has it.
+  // level, the latest value next (sending), so a drag sends where it is, not every step on the way. A level goes by
+  // its room and name, as a row of choices does, so the page read again in place starts no second line of requests;
+  // read in place while a value was on its way, it's read once more after, as that read may have the old value.
+  // What the room refused brings the page back as the room has it.
   const shown = (unit, v) => unit === "signed" && v > 0 ? "+" + v : unit === "percent" ? v + "%" : String(v);
   const fill = r => r.style.setProperty("--p", (r.value - r.min) / (r.max - r.min) * 100 + "%");
   function levels() { each(".lvl .range", fill); }
   levels();
-  const sending = new WeakMap(); // a level's form → its value still to send, while one is on its way
+  const sending = new Map(); // a room's level ("room key") → what's still to send, while one is on its way
   document.addEventListener("input", e => {
     const r = e.target;
     if (!r.matches(".lvl .range")) return;
-    const f = r.form, busy = sending.has(f);
+    const f = r.form, fields = new FormData(f), id = fields.get("room") + " " + fields.get("key");
+    const busy = sending.has(id);
     fill(r);
     f.querySelector("output").textContent = shown(f.dataset.unit, +r.value);
-    sending.set(f, r.value);
+    sending.set(id, fields); // as its own form has it now: the page read again has a new one
     if (busy) return;
     (async () => {
-      for (let v; (v = sending.get(f)) !== undefined;) {
-        const fields = new FormData(f);
-        fields.set("v", v);
-        const ok = await send(f.action, fields, null) !== null;
-        if (!ok) { sending.delete(f); reread(); return; }
-        if (sending.get(f) === v) sending.delete(f);
+      for (let next; (next = sending.get(id));) {
+        const ok = await send(f.action, next, null) !== null;
+        if (!ok) { sending.delete(id); reread(); return; }
+        if (sending.get(id) === next) sending.delete(id);
       }
+      if (reading || !f.isConnected) reread();
     })();
   });
 

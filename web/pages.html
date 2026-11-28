@@ -1,6 +1,7 @@
-{{/* Now Playing: the cover, what plays, where it comes from and in what format (a lossless one in green), how far
-   it is; at the pane's foot, in the player's bar, the queue at its start, the heart at its end, and between them Mute,
-   a volume slider and its level, with the script; without it, Mute and − level + before the heart. */}}
+{{/* Now Playing: the cover, what plays, where it comes from and in what format (a lossless one in green), while a
+   sleep timer runs how long till it stops (a link to its card in Room settings), how far it is; at the pane's foot,
+   in the player's bar, the queue at its start, the heart at its end, and between them Mute, a volume slider and its
+   level, with the script; without it, Mute and − level + before the heart. */}}
 {{define "now"}}{{template "top" .}}
 {{template "bar" .}}
 <main class="now-page" id="main" tabindex="-1">
@@ -9,6 +10,7 @@
 <h2{{if .Failed}} class="warn"{{end}}>{{if .Failed}}{{.Room}} isn't answering{{else}}{{.Title}}{{end}}</h2>
 <p class="meta by"{{if not (join2 .By .Album)}} hidden{{end}}>{{join2 .By .Album}}</p>
 <p class="meta src"{{if not (or .Source .Format)}} hidden{{end}}><span>{{.Source}}{{if and .Source .Format}} · {{end}}</span><span{{if .Lossless}} class="good"{{end}}>{{.Format}}</span></p>
+<p class="meta sleep"{{if le .Sleep 0}} hidden{{end}}><a href="{{$.RoomsLink}}#sleep">Stops in <span>{{if gt .Sleep 0}}{{.Sleep}}{{end}}</span> min</a></p>
 <progress value="{{.Elapsed}}" max="{{or .Length 1}}" aria-hidden="true"{{if not .Length}} hidden{{end}}></progress>
 <input class="seek" type="range" min="0" max="{{or .Length 1}}" value="{{.Elapsed}}" step="1" aria-label="Position" aria-valuetext="{{clock .Elapsed}} of {{clock .Length}}" hidden>
 <div class="times meta"{{if not .Length}} hidden{{end}}><span>{{clock .Elapsed}}</span><span>{{clock .Length}}</span></div>
@@ -27,27 +29,28 @@
 
 {{/* Room settings: the settings of the room the device controls, as chosen in the sidebar or the rooms panel, or of
    a room from its row in the rooms panel (never another's when that one is gone), in cards, read from its player
-   each time the page opens. Every setting is a form of its own:
-   a switch sends the other state, a segment its value, a level (a slider) its value as it changes, with the
-   script; without it, its Set button. A level's value stands at the end of its name's line, the slider across the
-   card below, as the times under Now Playing's seek bar. */}}
+   each time the page opens. The first card is the sleep timer, its group's, with what is left beside its title.
+   Every setting is a form of its own: a row of choices sends the one tapped (a setting that's on or off is a row of
+   two, Off and On), a level (a slider) its value as it changes, with the script; without it, its Set button. A
+   level's value stands at the end of its name's line, the slider across the card below, as the times under Now
+   Playing's seek bar. */}}
 {{define "rooms"}}{{template "top" .}}
 {{template "bar" .}}
 <main class="cards" id="main" tabindex="-1">
 {{template "notes" .}}{{if not .Rooms}}<p class="empty">{{if .Searching}}Searching…{{else}}No Sonos rooms found.{{end}}</p>
-{{end}}{{range .Cards}}{{$good := .Good}}<section class="section rs" id="{{.ID}}">
-<h2>{{.Title}}</h2>
-{{with .Note}}<p class="meta{{if $good}} good{{end}}">{{.}}</p>
+{{end}}{{range .Cards}}{{$good := .Good}}<section class="section rs" id="{{.ID}}"{{if .Live}} data-live{{else if .SleepSeconds}} data-sleep-seconds="{{.SleepSeconds}}"{{end}}>
+{{if eq .ID "sleep"}}<div class="head"><h2>{{.Title}}</h2><span class="meta">{{.Left}}</span></div>
+{{else}}<h2>{{.Title}}</h2>
+{{end}}{{with .Note}}<p class="meta{{if $good}} good{{end}}">{{.}}</p>
 {{end}}{{range .Items}}{{template "setting" .}}
 {{end}}</section>
 {{end}}</main>
 {{template "bottom" .}}{{end}}
 
-{{define "setting"}}<form class="set{{if eq .Kind "switch"}} opt{{else if eq .Kind "level"}} lvl{{end}}" method="post" action="/rooms/set"{{if eq .Kind "level"}} data-unit="{{.Unit}}"{{end}}><input type="hidden" name="back" value="{{.Back}}"><input type="hidden" name="room" value="{{.Room}}"><input type="hidden" name="key" value="{{.Key}}"><input type="hidden" name="card" value="{{.Card}}">
-{{if eq .Kind "switch"}}<label for="s-{{.Key}}">{{.Name}}</label><button id="s-{{.Key}}" class="switch{{if eq .V 1}} on{{end}}" name="v" value="{{if eq .V 1}}0{{else}}1{{end}}" aria-pressed="{{eq .V 1}}"{{if .Off}} disabled{{end}}></button>
-{{else if eq .Kind "level"}}<div class="lvl-head">{{with .Name}}<label for="s-{{$.Key}}">{{.}}</label>{{else}}<span></span>{{end}}<output for="s-{{.Key}}">{{.Shown}}</output></div>
+{{define "setting"}}<form class="set{{if eq .Kind "level"}} lvl{{end}}" method="post" action="/rooms/set"{{if eq .Kind "level"}} data-unit="{{.Unit}}"{{end}}><input type="hidden" name="back" value="{{.Back}}"><input type="hidden" name="room" value="{{.Room}}"><input type="hidden" name="key" value="{{.Key}}"><input type="hidden" name="card" value="{{.Card}}">
+{{if eq .Kind "level"}}<div class="lvl-head">{{with .Name}}<label for="s-{{$.Key}}">{{.}}</label>{{else}}<span></span>{{end}}<output for="s-{{.Key}}">{{.Shown}}</output></div>
 <input id="s-{{.Key}}" class="range" type="range" name="v" min="{{.Min}}" max="{{.Max}}" value="{{.V}}" step="1"{{if not .Name}} aria-label="{{.Title}}"{{end}}><noscript><button class="pill below">Set</button></noscript>
-{{else}}<p class="label" id="l-{{.Key}}">{{.Name}}</p><div class="segs {{.SegsClass}}" role="group" aria-labelledby="l-{{.Key}}">{{$v := .V}}{{$off := .Off}}{{range .Segs}}<button class="seg{{if eq .V $v}} on{{end}}" name="v" value="{{.V}}" aria-pressed="{{eq .V $v}}"{{if $off}} disabled{{end}}>{{.Name}}</button>{{end}}</div>
+{{else}}<p class="label" id="l-{{.Key}}">{{.Name}}</p><div class="segs" role="group" aria-labelledby="l-{{.Key}}">{{$v := .V}}{{$off := .Off}}{{range .Segs}}<button class="seg{{if eq .V $v}} on{{end}}" name="v" value="{{.V}}" aria-pressed="{{eq .V $v}}"{{if $off}} disabled{{end}}>{{.Name}}</button>{{end}}</div>
 {{end}}</form>{{end}}
 
 {{define "settings"}}{{template "top" .}}
@@ -72,14 +75,14 @@
 <section class="section" id="volume">
 <h2>Volume step</h2>
 <p class="meta">How far − and + move the volume, and each step of Now Playing's slider, on this device.</p>
-<form class="segs five" method="post" action="/settings/step" aria-label="Volume step"><input type="hidden" name="back" value="{{.Here}}">
+<form class="segs" method="post" action="/settings/step" aria-label="Volume step"><input type="hidden" name="back" value="{{.Here}}">
 {{range steps}}<button class="seg{{if eq . $.Step}} on{{end}}" name="step" value="{{.}}" aria-pressed="{{eq . $.Step}}">{{.}}</button>
 {{end}}</form>
 </section>
 <section class="section" id="skip">
 <h2>Quick skip</h2>
 <p class="meta">Skip back or forward this far with the buttons beside Play on Now Playing, on this device.</p>
-<form class="segs six" method="post" action="/settings/skip" aria-label="Quick skip"><input type="hidden" name="back" value="{{.Here}}">
+<form class="segs" method="post" action="/settings/skip" aria-label="Quick skip"><input type="hidden" name="back" value="{{.Here}}">
 {{range skips}}<button class="seg{{if eq . $.Skip}} on{{end}}" name="skip" value="{{.}}" aria-pressed="{{eq . $.Skip}}">{{if .}}{{.}} s{{else}}Off{{end}}</button>
 {{end}}</form>
 </section>
@@ -136,6 +139,6 @@
 <dt>Esc</dt><dd>Close a panel, or go up a level or back</dd>
 </dl>
 </section>
-<p class="copyright">UPnP Deck {{version}} · Copyright © 2026 Stouthart</p>
+{{/* The version only without the sidebar, which has it at its foot. */}}<p class="copyright"><span class="phone">UPnP Deck {{version}} · </span>Copyright © 2026 Stouthart</p>
 </main>
 {{template "bottom" .}}{{end}}

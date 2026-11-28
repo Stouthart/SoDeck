@@ -74,6 +74,14 @@ type fakePlayer struct {
 	refuse  int    // from this batch on, they're refused (500); 0: none
 }
 
+// settled waits till g's queue is filled: the rest of a list goes in after the answer, under the fill's lock, so
+// taking that lock once is the wait.
+func settled(g room) {
+	f := fillOf(g)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+}
+
 var tagRE = regexp.MustCompile(`<(\w+)>([^<]*)</`)
 
 func (f *fakePlayer) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
@@ -184,8 +192,7 @@ func TestFillFails(t *testing.T) {
 	if err := playTracks(context.Background(), g, tracks, 0, takeTurn(g)); err != nil {
 		t.Fatalf("the play, its first batch in: %v", err)
 	}
-	fillOf(g).mu.Lock() // the rest goes in after the answer: wait for it
-	fillOf(g).mu.Unlock()
+	settled(g) // the rest goes in after the answer: wait for it
 	f.mu.Lock()
 	n := len(f.queue)
 	f.mu.Unlock()
@@ -229,8 +236,7 @@ func TestQueueChoices(t *testing.T) {
 		if err := queueTracks(t.Context(), g, tracks(names...), how, wanted); err != nil {
 			t.Fatal(err)
 		}
-		fillOf(g).mu.Lock() // the rest goes in after the answer: wait for it
-		fillOf(g).mu.Unlock()
+		settled(g) // the rest goes in after the answer: wait for it
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		return strings.Join(f.queue, "") + " " + strings.Join(f.actions, ",")
@@ -333,8 +339,7 @@ func TestPlayAllShuffled(t *testing.T) {
 		if err := playTracks(t.Context(), g, tracks, -1, takeTurn(g)); err != nil {
 			t.Fatal(err)
 		}
-		fillOf(g).mu.Lock()
-		fillOf(g).mu.Unlock()
+		settled(g)
 		f.mu.Lock()
 		got := strings.Join(f.actions, ",")
 		f.mu.Unlock()
@@ -360,7 +365,7 @@ func TestTurns(t *testing.T) {
 		}
 		return es
 	}
-	settle := func() { fillOf(g).mu.Lock(); fillOf(g).mu.Unlock() }
+	settle := func() { settled(g) }
 	queue := func() string { f.mu.Lock(); defer f.mu.Unlock(); return strings.Join(f.queue, "") }
 
 	older := takeTurn(g) // asked for first; its tracks are still being read

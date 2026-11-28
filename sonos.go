@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
+	"hash/fnv"
 	"io"
 	"net/url"
 	"regexp"
@@ -16,18 +17,24 @@ import (
 
 // seconds reads UPnP's "H:MM:SS(.fff)"; 0 for anything else, as NOT_IMPLEMENTED.
 func seconds(t string) int {
+	s, _ := parseUPnPTime(t)
+	return s
+}
+
+// parseUPnPTime reads UPnP's "H:MM:SS(.fff)" in seconds; false for anything else.
+func parseUPnPTime(t string) (int, bool) {
 	t, _, _ = strings.Cut(t, ".")
 	p := strings.Split(t, ":")
 	if len(p) != 3 {
-		return 0
+		return 0, false
 	}
 	h, err1 := strconv.Atoi(p[0])
 	m, err2 := strconv.Atoi(p[1])
 	s, err3 := strconv.Atoi(p[2])
 	if err1 != nil || err2 != nil || err3 != nil || h < 0 || m < 0 || m > 59 || s < 0 || s > 59 || h > 596522 {
-		return 0
+		return 0, false
 	}
-	return h*3600 + m*60 + s
+	return h*3600 + m*60 + s, true
 }
 
 // clock is "1:46" or "1:02:03".
@@ -232,10 +239,12 @@ type nowPlaying struct {
 	Source, Format  string
 	Lossless        bool
 	Elapsed, Length int
-	Index           int  // its place in the queue, from 1
-	Volume          int  // -1 when unknown
-	Muted           bool //
-	Mode            mode // the play mode, read for Now Playing alone (full)
+	Index           int    // its place in the queue, from 1
+	Key             string // the track in short (trackKeys), by which a list of tracks knows it; "" for none
+	Sleep           int    // the sleep timer's minutes to go, a started one counted (full); 0 for none, -1 unread
+	Volume          int    // -1 when unknown
+	Muted           bool   //
+	Mode            mode   // the play mode, read for Now Playing alone (full)
 	HasMode         bool
 	Can             can     // what the speaker takes now (full); all, when not read
 	StopOnly        bool    // what plays stops rather than pauses: it takes Stop but not Pause (full)
@@ -303,23 +312,35 @@ func keepStation(uri string, st station) {
 	stations.of[uri] = st
 }
 
-// slowAge: a watcher asks a room's play mode and transport actions again after this, when nothing called for it sooner.
+// slowAge: a watcher asks a room's play mode, transport actions and sleep timer again after this, when nothing called
+// for it sooner.
 const slowAge = 30 * time.Second
 
-// slow keeps a room's play mode and transport actions between a watcher's reads (live.go): they change with the
-// track, the play state or a change made from Deck, seldom otherwise, so they're asked again only then (a new key, or
-// the watcher starting anew), or slowAge later. One that failed isn't kept: it's asked again at the next read.
+// slow keeps a room's play mode, transport actions and sleep timer between a watcher's reads (live.go), for the
+// coordinator they were read from: another one, as after a regrouping, starts anew. The mode and the actions change
+// with the track, the play state or a change made from Deck, seldom otherwise, so they're asked again only then (a
+// new key, or the watcher starting anew), or slowAge later; one that failed isn't kept: it's asked again at the next
+// read. The timer is the coordinator's whatever plays: asked again slowAge later and counted down between reads from
+// when it was read. One read that fails leaves it counting, and the next read asks again; when that fails too it's
+// unread (-1), asked again slowAge later, so a speaker that doesn't tell isn't asked at every read.
 type slow struct {
-	key            string // the play state, the place in the queue and the track they were read for
+	coordinator    [2]string // room ID and host
+	key            string    // the play state, the place in the queue and the track they were read for
 	modeAt, actsAt time.Time
+	sleepAsked     time.Time // when the timer was last asked
+	sleepAt        time.Time // when sleep was read
 	mode           mode
 	acts           map[string]bool
+	sleep          int  // the timer's seconds to go at sleepAt; -1 unread
+	sleepMissed    bool // the last ask failed, what was read before still counting: the next read asks again
 }
 
-// read gives now its play mode and returns the transport actions (nil: unread), kept or asked.
+// read gives now its play mode and its sleep timer, and returns the transport actions (nil: unread), kept or asked.
 func (k *slow) read(ctx context.Context, g room, key string, now *nowPlaying) map[string]bool {
-	if key != k.key {
-		*k = slow{key: key}
+	if coordinator := [2]string{g.ID, g.Host}; coordinator != k.coordinator {
+		*k = slow{coordinator: coordinator, key: key}
+	} else if key != k.key {
+		k.key, k.modeAt, k.actsAt = key, time.Time{}, time.Time{}
 	}
 	t := time.Now()
 	var wg sync.WaitGroup
@@ -339,8 +360,23 @@ func (k *slow) read(ctx context.Context, g room, key string, now *nowPlaying) ma
 			}
 		})
 	}
+	if k.sleepMissed || t.Sub(k.sleepAsked) >= slowAge {
+		wg.Go(func() {
+			s := sleepLeft(ctx, g)
+			k.sleepAsked = t
+			switch {
+			case s >= 0:
+				k.sleep, k.sleepAt, k.sleepMissed = s, t, false
+			case k.sleep >= 0 && !k.sleepAt.IsZero() && !k.sleepMissed:
+				k.sleepMissed = true
+			default:
+				k.sleep, k.sleepAt, k.sleepMissed = -1, t, false
+			}
+		})
+	}
 	wg.Wait()
 	now.Mode, now.HasMode = k.mode, !k.modeAt.IsZero()
+	now.Sleep = sleepRemaining(k.sleep, t.Sub(k.sleepAt))
 	return k.acts
 }
 
@@ -348,7 +384,7 @@ func (k *slow) read(ctx context.Context, g room, key string, now *nowPlaying) ma
 // station once per stream. names are the servers' names by address, for the source line; model is the room's.
 // kept, a watcher's, spares it the play mode and the transport actions while they hold; nil: asked with the rest.
 func readNow(ctx context.Context, g room, names map[string]string, model string, full bool, kept *slow) nowPlaying {
-	now := nowPlaying{Room: g.Name, Can: canAll}
+	now := nowPlaying{Room: g.Name, Can: canAll, Sleep: -1}
 	var state string
 	var stateErr error
 	var acts map[string]bool
@@ -362,6 +398,7 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 			now.Mode, now.HasMode = m, err == nil
 		})
 		wg.Go(func() { acts, _ = transportActions(ctx, g) }) // unread: every button, as before
+		wg.Go(func() { now.Sleep = sleepRemaining(sleepLeft(ctx, g), 0) })
 	}
 	pos, err := avt(ctx, g.Host, "GetPositionInfo", "", "Track", "TrackMetaData", "TrackDuration", "RelTime", "TrackURI")
 	wg.Wait()
@@ -453,7 +490,42 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 	if hasTrack || st.URI != "" {
 		now.item = playing{kind: kind, uri: uri, meta: pos[1], t: t, st: st, host: g.Host}
 	}
+	title := "" // the track's own alone: by its address still, when the speaker tells no more of it
+	if hasTrack {
+		title = now.Title
+	}
+	now.Key = trackKeys(cmp.Or(uri, t.URI), title, t.Artist, t.Album)
 	return now
+}
+
+// trackKeys names a track in short, twice, with a dot between: by its address, and by its title, artist and album;
+// "" with neither. A page marks the track that plays among those it lists by the first, else by the second when one
+// row alone has it (markPlaying, the script's markTracks), with no address on it. By its address: a queue keeps the
+// one a list of tracks has for it; a space and its %20 are one, as Deck queues the second for the first (enqueue),
+// and a Spotify track goes by its id alone, whatever service and account numbers its link carries. By what it's
+// called: a server may give one track another address each time it's asked, as FireStream does, and the speaker has
+// the names Deck queued it with. Either part is empty when there's nothing to make it of.
+func trackKeys(uri, title, artist, album string) string {
+	short := func(s string) string {
+		h := fnv.New64a()
+		h.Write([]byte(s))
+		return strconv.FormatUint(h.Sum64(), 36)
+	}
+	var addr, names string
+	if uri != "" {
+		if rest, ok := strings.CutPrefix(uri, "x-sonos-spotify:"); ok {
+			uri, _, _ = strings.Cut(rest, "?")
+			uri = strings.NewReplacer("%3a", ":", "%3A", ":").Replace(uri)
+		}
+		addr = short(strings.ReplaceAll(uri, "%20", " "))
+	}
+	if title = strings.TrimSpace(title); title != "" {
+		names = short(strings.ToLower(title + "\x00" + strings.TrimSpace(artist) + "\x00" + strings.TrimSpace(album)))
+	}
+	if addr == "" && names == "" {
+		return ""
+	}
+	return addr + "." + names
 }
 
 // tvFormats are the TV input's formats by the HTAudioIn code in a player's zone info (GetZoneInfo).

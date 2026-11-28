@@ -148,19 +148,22 @@ func serverFav(uri string, t track, meta string) string {
 
 func favItem(title, protocol, uri, art, line, md string) string {
 	var b strings.Builder
-	b.WriteString(`<DIDL-Lite ` + didlNS + `><item id="" parentID="FV:2" restricted="false"><dc:title>`)
-	b.WriteString(esc(title))
-	b.WriteString(`</dc:title><upnp:class>object.itemobject.item.sonos-favorite</upnp:class><r:ordinal>-1</r:ordinal>` +
-		`<res protocolInfo="`)
-	b.WriteString(esc(protocol) + `">` + esc(uri) + `</res>`)
+	add := func(parts ...string) {
+		for _, p := range parts {
+			b.WriteString(p)
+		}
+	}
+	add(`<DIDL-Lite `+didlNS+`><item id="" parentID="FV:2" restricted="false"><dc:title>`, esc(title),
+		`</dc:title><upnp:class>object.itemobject.item.sonos-favorite</upnp:class><r:ordinal>-1</r:ordinal>`+
+			`<res protocolInfo="`, esc(protocol), `">`, esc(uri), `</res>`)
 	if art != "" {
-		b.WriteString(`<upnp:albumArtURI>` + esc(art) + `</upnp:albumArtURI>`)
+		add(`<upnp:albumArtURI>`, esc(art), `</upnp:albumArtURI>`)
 	}
-	b.WriteString(`<r:type>instantPlay</r:type>`)
+	add(`<r:type>instantPlay</r:type>`)
 	if line != "" {
-		b.WriteString(`<r:description>` + esc(line) + `</r:description>`)
+		add(`<r:description>`, esc(line), `</r:description>`)
 	}
-	b.WriteString(`<r:resMD>` + esc(md) + `</r:resMD></item></DIDL-Lite>`)
+	add(`<r:resMD>`, esc(md), `</r:resMD></item></DIDL-Lite>`)
 	return b.String()
 }
 

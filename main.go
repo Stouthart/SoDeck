@@ -14,10 +14,11 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata" // the time zones, in every build: OpenWrt has none, and without them TZ falls back to UTC, unsaid
 )
 
 // version is Deck's version, shown in Settings.
-const version = "1.2"
+const version = "1.3"
 
 func main() {
 	addr := flag.String("addr", ":8788", "listen `address`")

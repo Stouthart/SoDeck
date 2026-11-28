@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/xml"
+	"fmt"
 	"html"
 	"io"
 	"net"
@@ -88,7 +89,8 @@ func (f *fakeHouse) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	case "Browse":
 		var items strings.Builder
 		for id, res := range f.favs {
-			items.WriteString(`<item id="` + id + `" parentID="FV:2"><dc:title>F</dc:title><res>` + esc(res) + `</res></item>`)
+			fmt.Fprintf(&items, `<item id="%s" parentID="FV:2"><dc:title>F</dc:title><res>%s</res></item>`, id,
+				esc(res))
 		}
 		out = "<Result>" + esc(`<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/">`+items.String()+`</DIDL-Lite>`) +
 			"</Result><NumberReturned>" + strconv.Itoa(len(f.favs)) + "</NumberReturned><TotalMatches>" +

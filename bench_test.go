@@ -90,21 +90,19 @@ func newBench(b *testing.B) (http.Handler, func()) {
 	for i := 1; i <= 100; i++ {
 		tracks.WriteString(benchTrack(ms, i, fmt.Sprintf("album$t%d", i)))
 		queue.WriteString(strings.Replace(benchTrack(ms, i, fmt.Sprintf("Q:0/%d", i)), `parentID="album"`, `parentID="Q:0"`, 1))
-		albums.WriteString(`<container id="album` + fmt.Sprint(i) + `" parentID="0" childCount="12"><dc:title>Album ` +
-			fmt.Sprint(i) + `</dc:title><upnp:class>object.container.album.musicAlbum</upnp:class><upnp:artist>Artist ` +
-			fmt.Sprint(i) + `</upnp:artist><upnp:albumArtURI dlna:profileID="JPEG_SM">http://` + ms + `/a/` + fmt.Sprint(i) +
-			`.jpg</upnp:albumArtURI></container>`)
+		fmt.Fprintf(&albums, `<container id="album%[1]d" parentID="0" childCount="12"><dc:title>Album %[1]d</dc:title>`+
+			`<upnp:class>object.container.album.musicAlbum</upnp:class><upnp:artist>Artist %[1]d</upnp:artist>`+
+			`<upnp:albumArtURI dlna:profileID="JPEG_SM">http://%[2]s/a/%[1]d.jpg</upnp:albumArtURI></container>`, i, ms)
 	}
 	for i := 1; i <= 30; i++ {
 		meta := didlHead + `<item id="album` + fmt.Sprint(i) + `" parentID="0"><dc:title>Album ` + fmt.Sprint(i) +
 			`</dc:title><upnp:class>object.container.album.musicAlbum</upnp:class><desc id="cdudn" ` +
 			`nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">uuid:minim</desc></item></DIDL-Lite>`
-		favs.WriteString(`<item id="FV:2/` + fmt.Sprint(i) + `" parentID="FV:2" restricted="false"><dc:title>Favorite ` +
-			fmt.Sprint(i) + `</dc:title><upnp:class>object.itemobject.item.sonos-favorite</upnp:class><r:ordinal>` +
-			fmt.Sprint(i) + `</r:ordinal><res protocolInfo="x-rincon-cpcontainer:*:*:*">x-rincon-cpcontainer:album` +
-			fmt.Sprint(i) + `</res><upnp:albumArtURI>http://` + ms + `/a/` + fmt.Sprint(i) + `.jpg</upnp:albumArtURI>` +
-			`<r:type>instantPlay</r:type><r:description>MinimServer</r:description><r:resMD>` + esc(meta) +
-			`</r:resMD></item>`)
+		fmt.Fprintf(&favs, `<item id="FV:2/%[1]d" parentID="FV:2" restricted="false"><dc:title>Favorite %[1]d`+
+			`</dc:title><upnp:class>object.itemobject.item.sonos-favorite</upnp:class><r:ordinal>%[1]d</r:ordinal>`+
+			`<res protocolInfo="x-rincon-cpcontainer:*:*:*">x-rincon-cpcontainer:album%[1]d</res>`+
+			`<upnp:albumArtURI>http://%[2]s/a/%[1]d.jpg</upnp:albumArtURI><r:type>instantPlay</r:type>`+
+			`<r:description>MinimServer</r:description><r:resMD>%[3]s</r:resMD></item>`, i, ms, esc(meta))
 	}
 	msrv.Config.Handler = &benchFake{replies: map[string][]byte{
 		"Browse album": browseReply(didlHead+tracks.String()+`</DIDL-Lite>`, 100),

@@ -589,7 +589,8 @@ func (c chain) parent(i int) string {
 func (c chain) query() string {
 	var b strings.Builder
 	for _, s := range c {
-		b.WriteString("&p=" + url.QueryEscape(s))
+		b.WriteString("&p=")
+		b.WriteString(url.QueryEscape(s))
 	}
 	return b.String()
 }

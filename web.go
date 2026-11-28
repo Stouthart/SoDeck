@@ -170,6 +170,8 @@ type item struct {
 	Art      string        // its cover's address on Deck (artPath), "" for none
 	Glyph    template.HTML // what shows under the cover: a folder, or a note
 	On       bool          // the queue's track playing (Pos is Now.Index)
+	Key      string        // a track in short (trackKeys), on its row or tile for the script; "" for others
+	Plays    bool          // a list's track that plays in the room now (markPlaying): marked as the queue's is
 }
 
 // eagerCovers are a page's first covers, loaded at once rather than lazily: a wide
@@ -211,9 +213,37 @@ func (v view) items(class string) []item {
 			it.No = e.Track
 		}
 		it.On = it.Pos == v.Now.Index
+		// A track that can't play isn't what plays: no key, as its row has none for the script, so it never counts
+		// among the rows of one name (markPlaying).
+		if !e.Container && e.Fav == nil && it.Playable {
+			it.Key = trackKeys(e.Res.URL, e.Title, e.Artist, e.Album)
+		}
 		out[i] = it
 	}
+	markPlaying(out, v.Now.Key)
 	return out
+}
+
+// markPlaying marks the track that plays in the room (key, its trackKeys) among a list's: every row with its
+// address, as a playlist that has it twice; with none, the row with its title, artist and album, when one row alone
+// has them, so two tracks of one name are never both marked. The script's markTracks does the same.
+func markPlaying(items []item, key string) {
+	addr, names, _ := strings.Cut(key, ".")
+	var byAddr, byNames []int
+	for i, it := range items {
+		u, m, _ := strings.Cut(it.Key, ".")
+		if addr != "" && u == addr {
+			byAddr = append(byAddr, i)
+		} else if names != "" && m == names {
+			byNames = append(byNames, i)
+		}
+	}
+	if len(byAddr) == 0 && len(byNames) == 1 {
+		byAddr = byNames
+	}
+	for _, i := range byAddr {
+		items[i].Plays = true
+	}
 }
 
 // albumLevel: es are one album's tracks, whatever the server: every track has a number and the same album. A
