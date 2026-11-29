@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand/v2"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ const (
 	restartS  = 5   // past this, Previous goes back to the track's start, as in most players
 	volStep   = 2   // per press of − or +, unless the device chose another (Settings › Volume step), as the apps' buttons
 	noTrack   = 711 // the speakers' answer to a step past either end of the queue
+	notHere   = 714 // a room on its own's answer to a link it can't play: illegal MIME type, in the speakers' words
 )
 
 const (
@@ -199,8 +201,14 @@ func setVolume(ctx context.Context, g room, v int) error {
 	return errors.Join(errs...)
 }
 
-// stepVolume moves the volume by d from what it is right now.
+// stepVolume moves the volume by d from what it is right now. A room on its own is asked for the step itself: a
+// phone may have as few as fifteen levels, where a level d from the one it tells of is the same one again. Asked
+// to move, it moves one of its own at least.
 func stepVolume(ctx context.Context, g room, d int) error {
+	if g.Lone {
+		_, err := rc(ctx, g.Own, "SetRelativeVolume", "<Adjustment>"+strconv.Itoa(d)+"</Adjustment>")
+		return err
+	}
 	v := volume(ctx, g)
 	if v < 0 {
 		return errors.New("no volume from " + g.Name)
@@ -278,6 +286,33 @@ func readMode(ctx context.Context, g room) (mode, error) {
 func setMode(ctx context.Context, g room, m mode) error {
 	_, err := avt(ctx, g.Host, "SetPlayMode", "<NewPlayMode>"+m.upnp()+"</NewPlayMode>")
 	return err
+}
+
+// playsHere is nil when g can play every link of uris: a speaker, any; a room on its own, what it fetches itself, a
+// music server's file or a station's stream. Else the error such a room would answer. Asked before a queue is
+// emptied for what it would then refuse.
+func playsHere(g room, uris ...string) error {
+	if !g.Lone {
+		return nil
+	}
+	for _, u := range uris {
+		if !loneStream(u) {
+			return &statusError{status: http.StatusInternalServerError, code: notHere}
+		}
+	}
+	return nil
+}
+
+// tracksPlayHere checks all batches before a lone room's queue changes.
+func tracksPlayHere(g room, tracks []entry) error {
+	if g.Lone {
+		for _, e := range tracks {
+			if err := playsHere(g, e.Res.URL); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // queueURI is the room's own queue, as the speaker names it.
@@ -372,6 +407,9 @@ func inTurn(g room, wanted func() bool, fill func(ready func()) error) error {
 // is the first, or with shuffle on a random one, as the Sonos app starts. Shuffle is off while the queue fills, and
 // back on once all are in (shuffleAside).
 func replace(ctx context.Context, g room, tracks []entry, k int, wanted func() bool, ready func()) error {
+	if err := tracksPlayHere(g, tracks); err != nil {
+		return err
+	}
 	isQueued, err := queued(ctx, g)
 	if err != nil || !wanted() {
 		return err
@@ -534,6 +572,9 @@ func queueTracks(ctx context.Context, g room, tracks []entry, how string, wanted
 }
 
 func insert(ctx context.Context, g room, tracks []entry, how string, wanted func() bool, ready func()) error {
+	if err := tracksPlayHere(g, tracks); err != nil {
+		return err
+	}
 	isQueued, err := queued(ctx, g)
 	if err != nil {
 		return err
@@ -591,6 +632,9 @@ func playFavorite(ctx context.Context, g room, f favorite, wanted func() bool) e
 	if !wanted() {
 		return nil // overtaken: the newer one plays
 	}
+	if err := playsHere(g, f.URI); err != nil {
+		return err
+	}
 	uri, md := esc(f.URI), esc(f.Meta)
 	container := false
 	for _, p := range []string{"x-rincon-cpcontainer:", "x-rincon-playlist:", "file:"} {
@@ -647,6 +691,9 @@ func queueContainer(ctx context.Context, g room, uri, meta, how string, wanted f
 	defer f.mu.Unlock()
 	if !wanted() {
 		return nil // overtaken before it began: the newer one plays
+	}
+	if err := playsHere(g, uri); err != nil {
+		return err
 	}
 	isQueued, err := queued(ctx, g)
 	if err != nil {

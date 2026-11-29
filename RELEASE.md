@@ -1,8 +1,14 @@
-<!-- 1.3 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 1.4 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 1.4 - November 2026
+
+- **SoLite rooms:** an Android phone or tablet that runs SoLite shows among the rooms under its own name, found at each search of the network. Tap it to play there, with the queue, seeking, Shuffle and Repeat as in any room. Its volume is the device's own media volume: where that has fewer levels than a hundred, − and + move it one of those levels. It plays on its own: it has no circle, and no room groups with it. A music server's tracks and internet radio stations play there; for anything else, such as a Spotify track or a Music library file, Deck says so and leaves the room's queue as it is.
+- **Above 48 kHz:** a track at a higher rate, grayed out for a Sonos room, plays in a SoLite room, at its own rate.
+- **About:** the last card of a room's settings tells what the speaker says of itself: its model, version, build, hardware, serial number and IP address, each to select and copy. A SoLite room's settings are that card alone, with the app's version and the device's address.
 
 ## 1.3 - November 2026
 

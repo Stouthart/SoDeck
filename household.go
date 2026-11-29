@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log"
 	"net"
 	"slices"
@@ -55,6 +56,7 @@ type household struct {
 	topoAt    time.Time
 	topoBusy  chan struct{}     // while a read of the grouping is under way: closed when done, which others wait for
 	player    string            // a player's "ip:port", to read the grouping from
+	lone      []room            // the SoLite players found: rooms beside the household's, never grouped
 	models    map[string]string // a room's model by its id
 	servers   []*server         // the UPnP servers, then the music library
 	favorites *server           // nil without a player
@@ -128,8 +130,8 @@ func (h *household) wait(ctx context.Context, d time.Duration) {
 	}
 }
 
-// scan searches the network for Sonos players and media servers. The household (rooms, music library, favorites)
-// comes from the first player that answers; every server's description is read side by side.
+// scan searches for Sonos players, SoLite rooms, and media servers. The Sonos household comes from the first
+// player that answers; the independent rooms and server descriptions are read side by side.
 func (h *household) scan(ctx context.Context) {
 	h.scanMu.Lock()
 	defer h.scanMu.Unlock()
@@ -137,20 +139,41 @@ func (h *household) scan(ctx context.Context) {
 	var mu sync.Mutex
 	seen := map[string]bool{}
 	var players []string
+	var lone []room
 	var servers []*server
 	var wg sync.WaitGroup
-	err := ssdpSearch(ctx, ssdpWait, []string{stZonePlayer, stMediaServer}, func(a ssdpAnswer) {
+	err := ssdpSearch(ctx, ssdpWait, []string{stZonePlayer, stMediaServer, stSoLite}, func(a ssdpAnswer) {
 		mu.Lock()
 		defer mu.Unlock()
 		key := a.st + " " + a.location // a player answers as a media server too, at the same address
+		host := hostOf(a.location)
+		if a.st == stSoLite {
+			if !isPlayer(host) {
+				return
+			}
+			key = a.st + " " + host // the topology query uses just this address
+		}
 		if seen[key] || len(seen) >= maxDevices {
 			return
 		}
 		seen[key] = true
 		if a.st == stZonePlayer {
-			if host := hostOf(a.location); isPlayer(host) {
+			if isPlayer(host) {
 				players = append(players, a.location)
 			}
+			return
+		}
+		if a.st == stSoLite {
+			wg.Go(func() {
+				r, err := readLone(ctx, host)
+				if err != nil {
+					log.Printf("no room from %s: %v", host, err)
+					return
+				}
+				mu.Lock()
+				lone = append(lone, r)
+				mu.Unlock()
+			})
 			return
 		}
 		if strings.HasPrefix(a.usn, "uuid:RINCON_") { // a player's own library comes with the household below
@@ -211,7 +234,8 @@ func (h *household) scan(ctx context.Context) {
 		break
 	}
 	wg.Wait()
-	models := h.readModels(ctx, house.topo)
+	slices.SortFunc(lone, func(a, b room) int { return cmp.Compare(a.Own, b.Own) }) // stable choice for duplicate ids
+	models := h.readModels(ctx, house.topo.with(lone))
 
 	slices.SortFunc(servers, func(a, b *server) int {
 		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Host, b.Host)) // the same order each search
@@ -225,6 +249,7 @@ func (h *household) scan(ctx context.Context) {
 	if house.player != "" {
 		h.topo, h.topoAt, h.player, h.favorites = house.topo, time.Now(), house.player, house.favorites
 	}
+	h.lone = lone
 	h.servers = servers
 	h.models = models
 	h.scanned = time.Now()
@@ -234,8 +259,21 @@ func (h *household) scan(ctx context.Context) {
 	default:
 		close(h.ready)
 	}
-	log.Printf("found %d rooms and %d sources in %v", len(house.topo.Rooms), len(servers),
+	log.Printf("found %d rooms and %d sources in %v", len(house.topo.Rooms)+len(lone), len(servers),
 		time.Since(start).Round(time.Millisecond))
+}
+
+// readLone accepts only one room at the same address that answered the search.
+func readLone(ctx context.Context, host string) (room, error) {
+	t, err := readTopology(ctx, host)
+	if err != nil {
+		return room{}, err
+	}
+	if len(t.Groups) != 1 || len(t.Rooms) != 1 || t.Rooms[0].Own != host ||
+		t.Rooms[0].ID == "" || len(t.Rooms[0].ID) > 100 {
+		return room{}, errors.New("expected one room with an id at its own address")
+	}
+	return t.Rooms[0], nil
 }
 
 // nameServers gives servers their names and addresses: two of the same name are numbered, MinimServer and
@@ -329,7 +367,7 @@ func (h *household) snapshot(ctx context.Context) snapshot {
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	s := snapshot{Topo: h.topo, Models: h.models, Servers: h.servers, Favorites: h.favorites,
+	s := snapshot{Topo: h.topo.with(h.lone), Models: h.models, Servers: h.servers, Favorites: h.favorites,
 		Names: map[string]string{}, Scanned: !h.scanned.IsZero(), Player: h.player}
 	if h.sp != nil && h.sp.linked() { // after the servers and the music library
 		s.Servers = append(s.Servers[:len(s.Servers):len(s.Servers)], &server{Slug: "spotify", Name: spotifyName, Kind: kindSpotify})

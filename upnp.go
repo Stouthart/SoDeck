@@ -8,6 +8,7 @@ import (
 	"errors"
 	"hash/fnv"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -21,13 +22,15 @@ var playerPort = "1400"
 
 // room is a Sonos room or group: playback and the queue go to its coordinator, at host ("ip:port"). members: the
 // other players grouped with it. own: the room's own player, where it joins or leaves a group. players: a group's
-// players, coordinator included. sub: the room has a bonded Sub.
+// players, coordinator included. sub: the room has a bonded Sub. lone: a SoLite player, which takes a speaker's
+// commands for playing and its queue, and is a room on its own: it never groups, and has no sound settings.
 type room struct {
 	ID, Name, Host string
 	Members        int
 	Own            string
 	Players        []string
 	Sub            bool
+	Lone           bool
 }
 
 // topology is the household: its groups (a room on its own is a group of one), every room, and the group each
@@ -36,6 +39,29 @@ type topology struct {
 	Groups  []room
 	Rooms   []room
 	GroupOf map[string]string
+}
+
+// with is t and the lone rooms beside it, each a group of one, in the order of their names; a lone room with a
+// room's id already there is left out.
+func (t topology) with(lone []room) topology {
+	if len(lone) == 0 {
+		return t
+	}
+	out := topology{Groups: slices.Clone(t.Groups), Rooms: slices.Clone(t.Rooms), GroupOf: maps.Clone(t.GroupOf)}
+	if out.GroupOf == nil {
+		out.GroupOf = map[string]string{}
+	}
+	for _, r := range lone {
+		if _, taken := out.GroupOf[r.ID]; taken {
+			continue
+		}
+		r.Lone, r.Members, r.Host, r.Players = true, 0, r.Own, []string{r.Own}
+		out.Groups, out.Rooms, out.GroupOf[r.ID] = append(out.Groups, r), append(out.Rooms, r), r.ID
+	}
+	byName := func(a, b room) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) }
+	slices.SortFunc(out.Groups, byName)
+	slices.SortFunc(out.Rooms, byName)
+	return out
 }
 
 // group is the group room id is in; none when there's no such room, never another room's.
@@ -364,7 +390,9 @@ func browse(ctx context.Context, control, id, filter string, start, count int, p
 	}
 	returned, _ := strconv.Atoi(out[1])
 	total, _ := strconv.Atoi(out[2])
-	return page{parse(out[0]), returned, total, out[3]}, nil
+	es := parse(out[0])
+	anyRate(ctx, es)
+	return page{es, returned, total, out[3]}, nil
 }
 
 // metadata reads a container's own entry: its title and parent.

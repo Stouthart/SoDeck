@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"encoding/xml"
 	"io"
 	"net/url"
@@ -12,6 +13,52 @@ import (
 
 // maxHz: Sonos plays nothing above 48 kHz over UPnP.
 const maxHz = 48000
+
+// A room on its own plays a file at any rate: what is listed for it isn't held to maxHz. The room rides along in the
+// request's context, as a listing is read many calls down from where the room is known.
+type anyRateKey struct{}
+
+// roomContext is ctx for a request about g.
+func roomContext(ctx context.Context, g room) context.Context {
+	if !g.Lone {
+		return ctx
+	}
+	return context.WithValue(ctx, anyRateKey{}, true)
+}
+
+// anyRate gives es to a room that plays any rate, when ctx is for one: each track in its file's own form, the
+// first supported link the server names, and none of them too high.
+func anyRate(ctx context.Context, es []entry) {
+	if ctx.Value(anyRateKey{}) == nil {
+		return
+	}
+	for i := range es {
+		if e := &es[i]; !e.Container {
+			e.Any = true
+			if e.Top != nil {
+				e.Res = e.Top
+			}
+		}
+	}
+}
+
+// loneStream is a file or station link SoLite can fetch itself, not a speaker's share or service link.
+func loneStream(raw string) bool {
+	for _, prefix := range []string{"x-rincon-mp3radio://", "aac://"} {
+		if rest, ok := strings.CutPrefix(raw, prefix); ok {
+			raw = rest
+			if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+				raw = "http://" + raw
+			}
+			break
+		}
+	}
+	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && u.Hostname() != ""
+}
 
 // res is a track's audio as its server offers it; 0 where the server doesn't say.
 type res struct {
@@ -106,8 +153,9 @@ func join(sep string, parts ...string) string {
 	return b.String()
 }
 
-// entry is a container or track from a Browse. Res is the first resource Sonos can play, else the first; Fav is set
-// for a Sonos favorite. File is the title as the server gave it when it's the file's name, which Title shows as a
+// entry is a container or track from a Browse. Res is the first resource Sonos can play, else the first; Top is the
+// first link a lone room can fetch, whatever its rate (Any, set by anyRate); Fav is
+// set for a Sonos favorite. File is the title as the server gave it when it's the file's name, which Title shows as a
 // name (fileTitle); a speaker gets it back as it was.
 type entry struct {
 	ID, Parent, Title, Class string
@@ -116,7 +164,8 @@ type entry struct {
 	Artist, Album            string
 	Art, Thumb               string // the largest cover, and the one for a tile; "" for none
 	Count                    int    // a container's children, or -1
-	Res                      *res
+	Res, Top                 *res
+	Any                      bool
 	Fav                      *favorite
 	Track, Disc              int // its number on its album and its disc's, from the file's tags; 0 for none
 }
@@ -141,7 +190,7 @@ func (e entry) Playable() bool {
 	if e.Fav != nil {
 		return e.Fav.URI != ""
 	}
-	return e.Res != nil && e.Res.URL != "" && e.Res.Hz <= maxHz
+	return e.Res != nil && e.Res.URL != "" && (e.Any || e.Res.Hz <= maxHz)
 }
 
 // Detail is a row's line under its title: the artist, or a container's size, or for a track also its format and
@@ -168,9 +217,9 @@ func (e entry) Detail() string {
 	return join(" · ", e.Artist, length, e.Res.format(""))
 }
 
-// TooHigh: a track above what Sonos plays over UPnP (48 kHz). Its format is why it can't play, so a row shows it in
-// the warning color.
-func (e entry) TooHigh() bool { return !e.Container && e.Res != nil && e.Res.Hz > maxHz }
+// TooHigh: a track above what Sonos plays over UPnP (48 kHz), listed for a room held to that. Its format is why it
+// can't play, so a row shows it in the warning color.
+func (e entry) TooHigh() bool { return !e.Container && !e.Any && e.Res != nil && e.Res.Hz > maxHz }
 
 // around is a too-high track's detail line in two parts, the format apart, last: "Artist · 5:40 · ", the format.
 type around struct{ Before, Format string }
@@ -222,7 +271,7 @@ func parseDIDL(doc string, check func(string) string) []entry {
 	}
 	var out []entry
 	var e entry
-	var first, playable *res
+	var first, playable, top *res
 	size, tile := -1, -1
 	var creator string
 	d := xml.NewDecoder(strings.NewReader(doc))
@@ -238,7 +287,7 @@ func parseDIDL(doc string, check func(string) string) []entry {
 		case xml.EndElement:
 			if t.Name.Local == "item" || t.Name.Local == "container" {
 				e.Artist = cmp.Or(e.Artist, creator)
-				e.Res = playable
+				e.Res, e.Top = playable, top
 				if e.Res == nil {
 					e.Res = first
 				}
@@ -260,7 +309,7 @@ func parseDIDL(doc string, check func(string) string) []entry {
 				if n, err := strconv.Atoi(attr(t, "childCount")); err == nil {
 					e.Count = n
 				}
-				first, playable, size, tile, creator = nil, nil, -1, -1, ""
+				first, playable, top, size, tile, creator = nil, nil, nil, -1, -1, ""
 			case "title":
 				e.Title = text(d)
 			case "class":
@@ -294,7 +343,7 @@ func parseDIDL(doc string, check func(string) string) []entry {
 					e.Thumb, tile = u, r
 				}
 			case "res":
-				if playable != nil {
+				if playable != nil && top != nil {
 					continue
 				}
 				hz, _ := strconv.Atoi(attr(t, "sampleFrequency"))
@@ -304,8 +353,11 @@ func parseDIDL(doc string, check func(string) string) []entry {
 				if first == nil {
 					first = r
 				}
-				if r.URL != "" && hz <= maxHz { // one whose link was refused leaves room for the next
+				if playable == nil && r.URL != "" && hz <= maxHz { // one whose link was refused leaves room for the next
 					playable = r
+				}
+				if top == nil && loneStream(r.URL) {
+					top = r
 				}
 			}
 		}

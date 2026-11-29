@@ -67,6 +67,17 @@ func (w *web) played(rw http.ResponseWriter, r *http.Request, anchor string) {
 	done(rw, r, anchor)
 }
 
+const lonePlayback = "only a music server's tracks and stations play there"
+
+// reason is why g refused, for a message: the error itself, or in plain words for what a room on its own can't
+// play, which it answers with notHere: a music service's, a favorite of one, a shared folder's file.
+func reason(g room, err error) string {
+	if g.Lone && upnpCode(err) == notHere {
+		return lonePlayback
+	}
+	return err.Error()
+}
+
 // formRoom is the room a form acts on: the one its page showed (the form's room, which the page's script adds to
 // what it sends too), else the device's (its room cookie), as a page without either showed.
 func formRoom(r *http.Request) string {
@@ -96,7 +107,7 @@ func (w *web) formGroup(rw http.ResponseWriter, r *http.Request) (room, snapshot
 	}
 	g, ok := snap.Topo.group(id)
 	if !ok {
-		fail(rw, r, "No Sonos room to play in.")
+		fail(rw, r, "No room to play in.")
 	}
 	return g, snap, ok
 }
@@ -114,18 +125,22 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
 		return
 	}
+	if g.Lone && s.Kind != kindServer { // Spotify's or the Music library's: said before it takes the room's turn
+		fail(rw, r, g.Name+" didn't play it: "+lonePlayback+".")
+		return
+	}
 	at, track, _ := strings.Cut(r.FormValue("t"), " ")
 	place, _ := strconv.Atoi(at)
 	// The turn as it's asked for: a newer play or clear, while its tracks load, wins.
 	wanted := takeTurn(g)
-	ctx := context.WithoutCancel(r.Context()) // the queue fills on after the answer
+	ctx := roomContext(context.WithoutCancel(r.Context()), g) // the queue fills on after the answer
 	order := orderOf(r, "tracks")
 	if s.Kind == kindSpotify && track == "" && (order == orderCustom || !sorts(s, id)) {
 		// Play all of a Spotify album or playlist, in its own order: by its own link, one request however long.
 		if uri, meta, ok := w.sp.container(id, r.FormValue("title")); ok {
 			if err := queueContainer(ctx, g, uri, meta, "replace", wanted); err != nil {
 				log.Printf("play on %s: %v", g.Name, err)
-				fail(rw, r, g.Name+" didn't play it: "+err.Error()+".")
+				fail(rw, r, g.Name+" didn't play it: "+reason(g, err)+".")
 				return
 			}
 			w.played(rw, r, "")
@@ -190,7 +205,7 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 	}
 	if err := playTracks(ctx, g, tracks, k, wanted); err != nil {
 		log.Printf("play on %s: %v", g.Name, err)
-		fail(rw, r, g.Name+" didn't play it: "+err.Error()+".")
+		fail(rw, r, g.Name+" didn't play it: "+reason(g, err)+".")
 		return
 	}
 	anchor := ""
@@ -229,7 +244,7 @@ func (w *web) playFav(rw http.ResponseWriter, r *http.Request) {
 		}
 		if err := playFavorite(ctx, g, *e.Fav, wanted); err != nil {
 			log.Printf("favorite on %s: %v", g.Name, err)
-			fail(rw, r, g.Name+" didn't play "+e.Title+": "+err.Error()+".")
+			fail(rw, r, g.Name+" didn't play "+e.Title+": "+reason(g, err)+".")
 			return
 		}
 		w.played(rw, r, "e"+strconv.Itoa(i))
@@ -384,7 +399,7 @@ func (w *web) queue(rw http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		ctx := r.Context()
+		ctx := roomContext(r.Context(), g)
 		control := "http://" + g.Host + "/MediaServer/ContentDirectory/Control"
 		check := queueCheck(g, w.h.known)
 		p, err = browse(ctx, control, "Q:0", browseFilter, start, pageSize,
@@ -437,17 +452,21 @@ func (w *web) queueAdd(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
 		return
 	}
+	if g.Lone && s.Kind != kindServer { // as a play: before it takes the room's turn
+		fail(rw, r, g.Name+" didn't take it: "+lonePlayback+".")
+		return
+	}
 	wanted := always // Play next, Add to end of queue: in turn, but nothing stops them
 	if how == "now" || how == "replace" {
 		wanted = takeTurn(g) // as a play, as it's asked for: a newer one while the tracks load wins
 	}
-	ctx := context.WithoutCancel(r.Context()) // the queue fills on after the answer
+	ctx := roomContext(context.WithoutCancel(r.Context()), g) // the queue fills on after the answer
 	if s.Kind == kindSpotify && r.FormValue("track") != "1" {
 		// A Spotify album or playlist whole: by its own link, one request however long (spotifyContainer).
 		if uri, meta, ok := w.sp.container(id, title); ok {
 			if err := queueContainer(ctx, g, uri, meta, how, wanted); err != nil {
 				log.Printf("queue on %s: %v", g.Name, err)
-				fail(rw, r, g.Name+" didn't take it: "+err.Error()+".")
+				fail(rw, r, g.Name+" didn't take it: "+reason(g, err)+".")
 				return
 			}
 			w.played(rw, r, "")
@@ -495,7 +514,7 @@ func (w *web) queueAdd(rw http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		log.Printf("queue on %s: %v", g.Name, err)
-		fail(rw, r, g.Name+" didn't take it: "+err.Error()+".")
+		fail(rw, r, g.Name+" didn't take it: "+reason(g, err)+".")
 		return
 	}
 	w.played(rw, r, "")

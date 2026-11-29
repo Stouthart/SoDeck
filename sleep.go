@@ -22,6 +22,9 @@ var sleepChoices = []int{0, 5, 10, 15, 30, 60}
 // speaker sends an empty duration beside the timer's generation, a number; a reply with neither says nothing of the
 // timer, so that isn't none.
 func sleepLeft(ctx context.Context, g room) int {
+	if g.Lone {
+		return -1
+	}
 	out, err := avt(ctx, g.Host, "GetRemainingSleepTimerDuration", "", "RemainingSleepTimerDuration",
 		"CurrentSleepTimerGeneration")
 	if err != nil {

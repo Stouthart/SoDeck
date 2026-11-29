@@ -463,11 +463,18 @@ func (w *web) start(r *http.Request, page string, work func(snapshot)) (view, sn
 	for _, gr := range snap.Topo.Groups {
 		leads[gr.ID] = gr.Members
 	}
+	groupable := 0
+	for _, rm := range snap.Topo.Rooms {
+		if !rm.Lone {
+			groupable++
+		}
+	}
 	for _, rm := range snap.Topo.Rooms {
 		model := snap.Models[rm.ID]
 		v.Rooms = append(v.Rooms, roomRow{ID: rm.ID, Name: rm.Name, Model: model, Icon: product(model),
-			Chosen: rm.ID == chosen, In: slices.Contains(members, rm.ID), Circle: len(snap.Topo.Rooms) > 1,
-			Only: len(members) == 1, Plus: leads[rm.ID]})
+			Chosen: rm.ID == chosen, In: slices.Contains(members, rm.ID), Only: len(members) == 1, Plus: leads[rm.ID],
+			// The circle groups a room with the chosen one: not for a room that plays on its own, nor with one.
+			Circle: groupable > 1 && !rm.Lone && !g.Lone})
 	}
 	if page != "rooms" { // Room settings makes its own, back to where they were opened from
 		v.roomSetLinks("", v.Here)
@@ -527,6 +534,8 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 		if s == nil {
 			return
 		}
+		g, _, _ := chosenGroup(r, snap)
+		ctx := roomContext(r.Context(), g) // what the chosen room plays: a room on its own, any rate
 		root := map[sourceKind]string{kindServer: "0", kindLibrary: "0", kindFavorites: "FV:2", kindSpotify: spotifyRoot}[s.Kind]
 		id := cmp.Or(q.Get("id"), root)
 		level = id
@@ -579,11 +588,11 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 		case s.Kind == kindLibrary && id == root:
 			p = page{Entries: libraryLevels, Returned: len(libraryLevels), Total: len(libraryLevels)}
 		case s.Kind == kindFavorites:
-			p, err = browse(r.Context(), s.Control, id, "*", start, pageSize, parse)
+			p, err = browse(ctx, s.Control, id, "*", start, pageSize, parse)
 		case s.Kind == kindSpotify:
 			p, err = w.sp.browse(r.Context(), snap.Player, id, start, pageSize)
 		default:
-			p, err = browse(r.Context(), s.Control, id, browseFilter, start, pageSize, parse)
+			p, err = browse(ctx, s.Control, id, browseFilter, start, pageSize, parse)
 		}
 		wg.Wait()
 		w.h.remember(s, p.Entries)

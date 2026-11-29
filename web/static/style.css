@@ -1236,7 +1236,8 @@ p.label { margin: 0 0 8px; }
   .seek::-moz-range-thumb, .range::-moz-range-thumb { width: 20px; height: 20px; }
 }
 
-/* Settings' lists of keys: the keys in a column of their own, as wide in both lists, what they do beside them. */
+/* Settings' lists of keys: the keys in a column of their own, as wide in both lists, what they do beside them. A
+   room's About is such a list too (facts): what it tells, and the player's word for it, which may be picked up. */
 .keys { display: grid; grid-template-columns: 8em 1fr; gap: 4px var(--gap); margin: 0 0 var(--gap); }
 
 .keys:last-child { margin-bottom: 0; }
@@ -1244,6 +1245,12 @@ p.label { margin: 0 0 8px; }
 .keys dt { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .keys dd { margin: 0; color: var(--text2); }
+
+.facts { grid-template-columns: min(8em, 45%) minmax(0, 1fr); }
+
+.facts dt { white-space: normal; }
+
+.facts dd { user-select: text; overflow-wrap: anywhere; }
 
 /* Quick skip's buttons: the replay arrow (mirrored for on), as every icon, with the step in its circle, as in the
    apps; grayed where there's nothing to skip in, as a stream or the TV. Seven controls in the row then stand 8px

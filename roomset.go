@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log"
@@ -171,6 +172,45 @@ type rsCard struct {
 	SleepSeconds    int    // the timer's seconds to go, on a card that isn't live: the script counts down from them
 	Live            bool   // the sleep timer's, of the room the page follows: the script keeps it as that room has it
 	Items           []rsItem
+	Facts           []rsFact // About's: what the room's player says of itself, to read, not to set
+}
+
+// rsFact is a line of the About card: what it tells, and the player's word for it.
+type rsFact struct{ Name, Value string }
+
+// aboutCard is the last card of a room's settings: what its player says of itself. A speaker: its model, its
+// software's version and build, its hardware's version, its serial number (which holds its network address, the
+// MAC) and its address. A room on its own, a SoLite: the app's version and the address.
+func aboutCard(ctx context.Context, x room, model string) (rsCard, error) {
+	out, err := own(ctx, x.Own, "DeviceProperties", "GetZoneInfo", "", "DisplaySoftwareVersion", "SoftwareVersion",
+		"HardwareVersion", "SerialNumber", "IPAddress")
+	if err != nil {
+		return rsCard{}, err
+	}
+	facts := aboutFacts(x, model, out[0], out[1], out[2], out[3], out[4])
+	return rsCard{ID: "about", Title: "About", Facts: facts}, nil
+}
+
+// aboutFacts are the About card's lines, each only with something to tell; the address the player gives, else the
+// one Deck reaches it at.
+func aboutFacts(x room, model, version, build, hardware, serial, ip string) []rsFact {
+	var facts []rsFact
+	add := func(name, value string) {
+		if value = strings.TrimSpace(value); value != "" {
+			facts = append(facts, rsFact{name, value})
+		}
+	}
+	if x.Lone {
+		add("Version", cmp.Or(strings.TrimSpace(version), build))
+	} else {
+		add("Model", model)
+		add("Version", version)
+		add("Build", build)
+		add("Hardware", hardware)
+		add("Serial number", serial)
+	}
+	add("IP address", cmp.Or(strings.TrimSpace(ip), ipOf(x.Own)))
+	return facts
 }
 
 type rsItem struct {
@@ -280,6 +320,8 @@ func (w *web) roomSettings(rw http.ResponseWriter, r *http.Request) {
 	left := -1 // the sleep timer's seconds to go; unread till its group answers
 	var readAt time.Time
 	var grouped, live bool
+	var about rsCard
+	var aboutErr error
 	q := r.URL.Query()
 	asked := q.Has("room") // a room's own, from its row: never another's in its place, as one gone since
 	v, _ := w.start(r, "rooms", func(snap snapshot) {
@@ -297,6 +339,11 @@ func (w *web) roomSettings(rw http.ResponseWriter, r *http.Request) {
 		}
 		open = snap.Topo.Rooms[i]
 		var wg sync.WaitGroup
+		wg.Go(func() { about, aboutErr = aboutCard(r.Context(), open, snap.Models[open.ID]) })
+		if open.Lone { // a room on its own has no settings and no sleep timer: its About alone
+			wg.Wait()
+			return
+		}
 		if g, ok := snap.Topo.group(id); ok {
 			followed, _, _ := chosenGroup(r, snap)
 			grouped, live = g.Members > 1, followed.ID == g.ID
@@ -314,9 +361,11 @@ func (w *web) roomSettings(rw http.ResponseWriter, r *http.Request) {
 	case open.ID == "" && asked:
 		v.Err = "That room is no longer available."
 	case open.ID == "":
-	case err != nil:
-		log.Printf("room settings of %s: %v", open.Name, err)
+	case err != nil, open.Lone && aboutErr != nil:
+		log.Printf("room settings of %s: %v", open.Name, cmp.Or(err, aboutErr))
 		v.Err = open.Name + " isn't answering."
+	case open.Lone:
+		v.Cards = []rsCard{about}
 	default:
 		if left > 0 { // as it is now: the room's settings may have taken longer to read
 			left = max(0, left-int(time.Since(readAt)/time.Second))
@@ -326,6 +375,9 @@ func (w *web) roomSettings(rw http.ResponseWriter, r *http.Request) {
 			card.SleepSeconds = left
 		}
 		v.Cards = append([]rsCard{card}, roomCards(vals, open.ID, v.Here)...)
+		if aboutErr == nil { // last; without it when the player didn't tell, as the settings still stand
+			v.Cards = append(v.Cards, about)
+		}
 	}
 	w.render(rw, r, "rooms", v)
 }
@@ -350,6 +402,10 @@ func (w *web) setRoom(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	x := snap.Topo.Rooms[i]
+	if x.Lone {
+		fail(rw, r, x.Name+" has no settings to change.")
+		return
+	}
 	if sleep {
 		err = setSleep(r.Context(), g, n)
 		for _, m := range snap.Topo.members(id) {

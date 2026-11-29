@@ -14,7 +14,9 @@ import (
 const (
 	stZonePlayer  = "urn:schemas-upnp-org:device:ZonePlayer:1"
 	stMediaServer = "urn:schemas-upnp-org:device:MediaServer:1"
-	ssdpWait      = 2 * time.Second // devices answer within MX (1 s); 2 s, a usual timeout on a network
+	// SoLite, a player on a phone or tablet: a room on its own, found by a target of its own
+	stSoLite = "urn:stouthart-nl:device:SoLite:1"
+	ssdpWait = 2 * time.Second // devices answer within MX (1 s); 2 s, a usual timeout on a network
 )
 
 // ssdpAnswer is what a device is (st), where its description is, and its USN ("uuid:…::<st>").

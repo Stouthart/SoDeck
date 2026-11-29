@@ -176,6 +176,14 @@ func (w *web) group(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	x, pop := snap.Topo.Rooms[i], r.FormValue("pop") == "1"
+	if x.Lone || g.Lone { // no circle offers it; a page from before the room was found may
+		who := g.Name
+		if x.Lone {
+			who = x.Name
+		}
+		fail(rw, r, who+" plays on its own: it can't be grouped.")
+		return
+	}
 	members := snap.Topo.members(g.ID)
 	in := slices.Contains(members, id)
 	// What the circle meant (do), as its page showed the room: a room grouped or let go elsewhere meanwhile is left

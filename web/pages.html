@@ -5,7 +5,7 @@
 {{define "now"}}{{template "top" .}}
 {{template "bar" .}}
 <main class="now-page" id="main" tabindex="-1">
-{{template "notes" .}}{{if not .HasRoom}}<p class="empty">{{if .Searching}}Searching…{{else}}No Sonos rooms found.{{end}}</p>
+{{template "notes" .}}{{if not .HasRoom}}<p class="empty">{{if .Searching}}Searching…{{else}}No rooms found.{{end}}</p>
 {{else}}{{with .Now}}<div class="cover-fit">{{template "cover" .Cover}}</div>
 <h2{{if .Failed}} class="warn"{{end}}>{{if .Failed}}{{.Room}} isn't answering{{else}}{{.Title}}{{end}}</h2>
 <p class="meta by"{{if not (join2 .By .Album)}} hidden{{end}}>{{join2 .By .Album}}</p>
@@ -33,16 +33,18 @@
    Every setting is a form of its own: a row of choices sends the one tapped (a setting that's on or off is a row of
    two, Off and On), a level (a slider) its value as it changes, with the script; without it, its Set button. A
    level's value stands at the end of its name's line, the slider across the card below, as the times under Now
-   Playing's seek bar. */}}
+   Playing's seek bar. The last card, About, is to read: what the room's player says of itself, as its version and
+   its address; a room on its own, a SoLite, has that card alone. */}}
 {{define "rooms"}}{{template "top" .}}
 {{template "bar" .}}
 <main class="cards" id="main" tabindex="-1">
-{{template "notes" .}}{{if not .Rooms}}<p class="empty">{{if .Searching}}Searching…{{else}}No Sonos rooms found.{{end}}</p>
+{{template "notes" .}}{{if not .Rooms}}<p class="empty">{{if .Searching}}Searching…{{else}}No rooms found.{{end}}</p>
 {{end}}{{range .Cards}}{{$good := .Good}}<section class="section rs" id="{{.ID}}"{{if .Live}} data-live{{else if .SleepSeconds}} data-sleep-seconds="{{.SleepSeconds}}"{{end}}>
 {{if eq .ID "sleep"}}<div class="head"><h2>{{.Title}}</h2><span class="meta">{{.Left}}</span></div>
 {{else}}<h2>{{.Title}}</h2>
 {{end}}{{with .Note}}<p class="meta{{if $good}} good{{end}}">{{.}}</p>
 {{end}}{{range .Items}}{{template "setting" .}}
+{{end}}{{with .Facts}}<dl class="keys facts">{{range .}}<dt>{{.Name}}</dt><dd>{{.Value}}</dd>{{end}}</dl>
 {{end}}</section>
 {{end}}</main>
 {{template "bottom" .}}{{end}}

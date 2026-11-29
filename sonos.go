@@ -581,11 +581,11 @@ func cover(g room, ref, uri string, names map[string]string) string {
 	}
 	base := &url.URL{Scheme: "http", Host: g.Host, Path: "/"}
 	if u, err := base.Parse(ref); err == nil && u.Scheme == "http" {
-		if _, known := names[u.Hostname()]; known || u.Host == g.Host {
+		if _, known := names[u.Hostname()]; known || !g.Lone && u.Host == g.Host {
 			return u.String()
 		}
 	}
-	if uri == "" {
+	if uri == "" || g.Lone {
 		return ""
 	}
 	return coverCopy(g.Host, uri)
