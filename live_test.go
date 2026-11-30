@@ -477,6 +477,30 @@ func TestToggleLabel(t *testing.T) {
 	}
 }
 
+// A room may recover before the first live update; the page needs the controls even if they start hidden.
+func TestOfflinePlayerHasHiddenControls(t *testing.T) {
+	tpl := newWeb(newHousehold(), testStore(t), pollDefault).tpl
+	v := view{Page: "now", HasRoom: true, RoomID: "LOCAL", Now: nowPlaying{Failed: true}}
+	var b strings.Builder
+	if err := tpl.ExecuteTemplate(&b, "now", v); err != nil {
+		t.Fatal(err)
+	}
+	for _, control := range []string{
+		`class="controls" method="post" action="/control" hidden`,
+		`class="ctl" id="nowvol" method="post" action="/control" hidden`,
+		`aria-label="Shuffle" aria-keyshortcuts="Alt+S" aria-pressed="false" hidden`,
+	} {
+		if !strings.Contains(b.String(), control) {
+			t.Errorf("missing hidden control: %s", control)
+		}
+	}
+	b.Reset()
+	v.Page = "browse"
+	if err := tpl.ExecuteTemplate(&b, "dock", v); err != nil || !strings.Contains(b.String(), `class="ctl" method="post" action="/control" hidden`) {
+		t.Errorf("missing hidden dock controls: %v", err)
+	}
+}
+
 // slowRoom counts what it's asked, by action; its track, its actions and whether it answers them can change.
 type slowRoom struct {
 	mu    sync.Mutex

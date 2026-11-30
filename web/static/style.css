@@ -7,6 +7,7 @@
   --card: light-dark(#FAFAFD, #191A1B);
   --panel: light-dark(#F0F0F3, #202122);
   --divider: light-dark(#E2E2E5, #2A2B2C);
+  --head-line: var(--panel); /* under the header: the panels', a shade off the sidebar's ground, darker in light, lighter in dark */
   --text: light-dark(#202020, #BFBFBF);
   --text2: light-dark(#606060, #8C8C8C);
   --accent: light-dark(#0069CC, #297AA0);
@@ -123,9 +124,9 @@ form { margin: 0; }
   border-right: 1px solid transparent; /* no line: its ground sets it apart; the 1px kept, as --side counts it */
 }
 
-/* The sidebar's head and the header: no line under either, the sidebar's ground and the frosted header setting them
-   apart; the 1px kept, as --head counts it, so every height stays as it was. */
-.side-head, .bar { padding: var(--top) var(--r) 10px var(--pl); border-bottom: 1px solid transparent; }
+/* The sidebar's head and the header: a line under the header (--head-line, set with .bar below), which ends at the
+   sidebar; under the sidebar's head a line in its own ground, which doesn't show. --head counts the 1px. */
+.side-head, .bar { padding: var(--top) var(--r) 10px var(--pl); border-bottom: 1px solid var(--card); }
 
 .side-head {
   flex: none;
@@ -168,8 +169,22 @@ form { margin: 0; }
 
 .side-foot .row { padding: 0; }
 
+/* Search again, at the end of Settings' row in the sidebar's foot: the scan's icon in its circle, as the header's
+   and the player's (.icon), shown as a room's settings icon is: under the pointer or the keyboard, on a touch
+   screen always, and while it searches, turning (.spin, from live.js). It lies over the row's end, in line with
+   the rooms' circles; the rest stays Settings. */
+.side-foot { position: relative; }
+
+.again { position: absolute; top: var(--gap); right: calc(var(--gap) + 3px); height: 48px; display: flex; align-items: center; }
+
+@media (hover: hover) {
+  .again .icon { transition-property: color, background-color, opacity, visibility; }
+  .again .icon:not(.spin) { visibility: hidden; opacity: 0; }
+  .side-foot:is(:hover, :focus-within) .again .icon { visibility: visible; opacity: 1; }
+}
+
 /* The header stays on screen: a way up, the trail, the icons, and on a phone the source chips below them. */
-.bar { position: sticky; top: 0; z-index: 2; background: var(--bg); }
+.bar { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom-color: var(--head-line); }
 
 /* Safari's title bar (macOS 26 on, in the Dock too) shows the page scrolling under it, blurred, unless a fixed element
    at its edge is 90% of the window wide or more and over 10px high: then it's that element's background color,

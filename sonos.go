@@ -231,13 +231,16 @@ type station struct{ Name, Art, URI string }
 // nowPlaying is what a room or group plays, as the player bar and Now Playing show it.
 type nowPlaying struct {
 	Room            string
-	Failed          bool // the room didn't answer
+	Failed          bool  // the room didn't answer
+	err             error // why not, for the household's own count (heard)
 	Playing         bool
 	Title, By       string
 	Album           string
 	Cover           string // a device URL, through /art
 	Source, Format  string
 	Lossless        bool
+	Output          string // a room on its own: what its output does with what plays (loneOutput)
+	OutputWarn      bool   // and that it resamples
 	Elapsed, Length int
 	Index           int    // its place in the queue, from 1
 	Key             string // the track in short (trackKeys), by which a list of tracks knows it; "" for none
@@ -400,10 +403,12 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 		wg.Go(func() { acts, _ = transportActions(ctx, g) }) // unread: every button, as before
 		wg.Go(func() { now.Sleep = sleepRemaining(sleepLeft(ctx, g), 0) })
 	}
-	pos, err := avt(ctx, g.Host, "GetPositionInfo", "", "Track", "TrackMetaData", "TrackDuration", "RelTime", "TrackURI")
+	// The last three are a room on its own's: what its output does with what plays. A speaker tells none of them.
+	pos, err := avt(ctx, g.Host, "GetPositionInfo", "", "Track", "TrackMetaData", "TrackDuration", "RelTime", "TrackURI",
+		"X_SourceRate", "X_OutputRate", "X_OutputDirect")
 	wg.Wait()
 	if err != nil || stateErr != nil {
-		now.Failed = true
+		now.Failed, now.err = true, cmp.Or(stateErr, err)
 		return now
 	}
 	if full && kept != nil {
@@ -476,6 +481,9 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 		now.Source = ""
 	}
 	now.Format, now.Lossless = t.Format, t.Lossless && t.Format != ""
+	if g.Lone {
+		now.Output, now.OutputWarn = loneOutput(pos[5], pos[6], pos[7])
+	}
 	if acts != nil {
 		seeks := acts["X_DLNA_SeekTime"] && now.Length > 0
 		now.StopOnly = now.Playing && stopOnly(acts)
@@ -539,6 +547,22 @@ var tvFormats = map[int]string{
 	118489090: "Multichannel PCM 7.1", 118489146: "Dolby Digital Plus 7.1", 118489148: "Dolby TrueHD 7.1",
 }
 
+// loneOutput is what a room on its own says its output does, in its own screen's words: the direct output, at the
+// track's own rate; or Android's mixer, at that same rate or at another, which resamples (warn: the rate shows in the
+// warning color). "" while nothing plays, or where the device doesn't tell. source and out are rates in Hz, direct
+// "1" or "0".
+func loneOutput(source, out, direct string) (text string, warn bool) {
+	s, _ := strconv.Atoi(source)
+	o, _ := strconv.Atoi(out)
+	switch {
+	case s <= 0 || o <= 0:
+		return "", false
+	case direct == "1":
+		return "Direct output " + khz(o), false
+	}
+	return "Output " + khz(o), o != s
+}
+
 // tvFormat is the format the TV sends to the player at host, such as Dolby Atmos (MAT); a code not in tvFormats shows
 // as a number, and nonsense, or no answer, as nothing.
 func tvFormat(ctx context.Context, host string) string {
@@ -581,7 +605,10 @@ func cover(g room, ref, uri string, names map[string]string) string {
 	}
 	base := &url.URL{Scheme: "http", Host: g.Host, Path: "/"}
 	if u, err := base.Parse(ref); err == nil && u.Scheme == "http" {
-		if _, known := names[u.Hostname()]; known || !g.Lone && u.Host == g.Host {
+		// A room on its own has no covers of its own: a Music library file's is a speaker's, which /art asks only
+		// where the address is one Deck knows.
+		if _, known := names[u.Hostname()]; known || !g.Lone && u.Host == g.Host ||
+			g.Lone && u.Host != g.Host && u.Path == "/getaa" {
 			return u.String()
 		}
 	}

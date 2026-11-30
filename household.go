@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -57,6 +58,7 @@ type household struct {
 	topoBusy  chan struct{}     // while a read of the grouping is under way: closed when done, which others wait for
 	player    string            // a player's "ip:port", to read the grouping from
 	lone      []room            // the SoLite players found: rooms beside the household's, never grouped
+	silent    map[string]int    // a room on its own, by id → the reads in a row it left unanswered (heard)
 	models    map[string]string // a room's model by its id
 	servers   []*server         // the UPnP servers, then the music library
 	favorites *server           // nil without a player
@@ -88,7 +90,41 @@ func (h *household) speakers() []string {
 type node struct{ title, parent string }
 
 func newHousehold() *household {
-	return &household{models: map[string]string{}, ready: make(chan struct{})}
+	return &household{models: map[string]string{}, silent: map[string]int{}, ready: make(chan struct{})}
+}
+
+// loneSilent: the reads in a row a room on its own may leave unanswered before it counts as gone.
+const loneSilent = 3
+
+// heard notes how a read of g went, for a room on its own: err is nil, or why it didn't answer. Such a room leaves
+// the rooms by itself, where a speaker's household tells of its own. One whose device refuses the connection is
+// off, its app closed: it goes at once. One that stays silent loneSilent reads in a row has left the network: it
+// goes then. An error it sent itself is an answer, and a read the page gave up says nothing. A room that went is
+// back at the next search that finds it; its pages come anew, with the rooms there are (liveState.Gone).
+func (h *household) heard(g room, err error) {
+	if !g.Lone || errors.Is(err, context.Canceled) {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, answered := errors.AsType[*statusError](err); err == nil || answered {
+		delete(h.silent, g.ID)
+		return
+	}
+	if h.silent[g.ID]++; h.silent[g.ID] < loneSilent && !errors.Is(err, syscall.ECONNREFUSED) {
+		return
+	}
+	delete(h.silent, g.ID)
+	kept := make([]room, 0, len(h.lone)) // a new list: a page may still hold the one before
+	for _, r := range h.lone {
+		if r.ID != g.ID {
+			kept = append(kept, r)
+		}
+	}
+	if len(kept) < len(h.lone) {
+		h.lone = kept
+		log.Printf("%s is off: %v", g.Name, err)
+	}
 }
 
 // run searches at once and then every rescanAge until ctx is done.
@@ -280,7 +316,7 @@ func readLone(ctx context.Context, host string) (room, error) {
 // MinimServer 2 (in the order of their addresses), so a phone's chips tell them apart; and each an address of its
 // own that no page of Deck's has.
 func nameServers(servers []*server) {
-	slugs := map[string]bool{"": true, "now": true, "rooms": true, "settings": true, "art": true, "static": true,
+	slugs := map[string]bool{"": true, "now": true, "rooms": true, "settings": true, "art": true, "file": true, "static": true,
 		"room": true, "refresh": true, "view": true, "queue": true, "logo": true, "events": true, "spotify": true}
 	seen := map[string]int{}
 	for _, s := range servers {
@@ -300,12 +336,14 @@ func (h *household) readModels(ctx context.Context, t topology) map[string]strin
 	h.mu.RLock()
 	known := h.models
 	h.mu.RUnlock()
-	out := map[string]string{}
-	var mu sync.Mutex
+	out := make(map[string]string, len(t.Rooms))
+	var mu sync.Mutex // out: a room read below may write while this loop still does
 	var wg sync.WaitGroup
 	for _, r := range t.Rooms {
 		if m, ok := known[r.ID]; ok {
+			mu.Lock()
 			out[r.ID] = m
+			mu.Unlock()
 			continue
 		}
 		wg.Go(func() {

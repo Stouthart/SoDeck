@@ -45,7 +45,7 @@
 {{else}}<p class="empty">{{if .Searching}}Searching…{{else}}No music servers found.{{end}}</p>
 {{end}}{{with .Logo}}<div class="side-logo"><img src="{{.}}" alt="Logo"></div>
 {{end}}</div>
-<div class="side-foot"><a class="row{{if eq .Page "settings"}} on{{end}}" href="{{.SettingsLink}}" accesskey="," title="{{if eq .Page "settings"}}Close Settings{{else}}Settings{{end}} · ⌃⌥,"><span class="art">{{icon "settings"}}</span><span class="txt"><span class="t">Settings</span><span class="meta">UPnP Deck {{version}}</span></span></a></div>
+<div class="side-foot"><a class="row{{if eq .Page "settings"}} on{{end}}" href="{{.SettingsLink}}" accesskey="," title="{{if eq .Page "settings"}}Close Settings{{else}}Settings{{end}} · ⌃⌥,"><span class="art">{{icon "settings"}}</span><span class="txt"><span class="t">Settings</span><span class="meta">UPnP Deck {{version}}</span></span></a><form class="again" method="post" action="/refresh"><input type="hidden" name="back" value="{{.Here}}"><button class="icon" title="Search again" aria-label="Search again">{{icon "refresh"}}</button></form></div>
 </aside>{{end}}
 
 {{/* A pop-up's ✕, at the end of its head: the browser closes it, no script needed. */}}
@@ -102,16 +102,16 @@
    the title: named Now Playing, what plays its description. Without the sidebar, the room is in the header (where). Not
    on Now Playing itself. */}}
 {{define "dock"}}{{if and .HasRoom (ne .Page "now")}}<footer class="dock" aria-label="Player">
-<progress value="{{.Now.Elapsed}}" max="{{or .Now.Length 1}}" aria-hidden="true"{{if not .Now.Length}} hidden{{end}}></progress>
+<progress value="{{.Now.Elapsed}}" max="{{or .Now.Length 1}}"{{if .Now.Length}} aria-hidden="true"{{else}} hidden{{end}}></progress>
 <div class="in">
 <a class="now" href="{{.NowLink}}" title="Now Playing · ⌥⇧J" aria-label="Now Playing" aria-describedby="dock-now" aria-keyshortcuts="Alt+Shift+J"><span class="opens">{{template "cover" .Now.Cover}}<span class="full" aria-hidden="true">{{icon "open-in-full"}}</span></span><span class="txt" id="dock-now"><span class="t{{if .Now.Failed}} warn{{end}}">{{if .Now.Failed}}{{.Now.Room}} isn't answering{{else}}{{.Now.Title}}{{end}}</span> <span class="meta">{{join2 .Now.By .Now.Album}}</span></span></a>
-{{if not .Now.Failed}}<form class="ctl" method="post" action="/control"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}">
+<form class="ctl" method="post" action="/control"{{if .Now.Failed}} hidden{{end}}><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}">
 <button class="icon roomy" name="do" value="previous" title="Previous · ⌥←" aria-label="Previous" aria-keyshortcuts="Alt+ArrowLeft"{{if not .Now.Can.Prev}} disabled{{end}}>{{icon "previous"}}</button>
 {{template "toggle" .Now}}
 <button class="icon roomy" name="do" value="next" title="Next · ⌥→" aria-label="Next" aria-keyshortcuts="Alt+ArrowRight"{{if not .Now.Can.Next}} disabled{{end}}>{{icon "next"}}</button>
 <span class="vol roomy">{{template "volume" .Now}}</span>
 {{template "heart" .Now}}
-</form>{{end}}
+</form>
 </div>
 </footer>
 {{end}}{{end}}

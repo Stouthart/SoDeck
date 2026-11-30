@@ -49,14 +49,19 @@
   function tick() {
     if (!st) return;
     const p = pos(), n = st.length;
+    // The bar is for the eye alone (aria-hidden) while it shows; hidden, it needs no such word, as the page has it.
     each(".dock progress", e => {
-      if (e.hidden !== !n) e.hidden = !n;
+      if (e.hidden !== !n) {
+        e.hidden = !n;
+        if (n) e.setAttribute("aria-hidden", "true"); else e.removeAttribute("aria-hidden");
+      }
       if (n) {
         if (e.max !== n) e.max = n;
         if (e.value !== p) e.value = p;
       }
     });
-    each(".now-page progress:not([hidden])", e => e.hidden = true); // the seek bar stands in for it
+    // the seek bar stands in for Now Playing's own bar
+    each(".now-page progress:not([hidden])", e => { e.hidden = true; e.removeAttribute("aria-hidden"); });
     each(".seek", e => {
       if (e.hidden !== !n) e.hidden = !n;
       if (!n) return;
@@ -102,9 +107,11 @@
     el.append(i);
   }
 
-  // show puts a new state on the page; one that needs other parts (the room failing, answering again, or gone from
-  // the household) a new page. Another track, or seeking no longer taken, ends a drag; the queue's row is marked
-  // again when the track moves; the favorites are read again unless a new grouping has the page read already.
+  // show puts a new state on the page; only a room gone from the household needs a new page. A room that stops
+  // answering, or answers again, has its buttons go and come in place (paintPlayer): the page has them either way,
+  // hidden while it fails, so the first state after a page that came while it failed finds them too. Another track,
+  // or seeking no longer taken, ends a drag; the queue's row is marked again when the track moves; the favorites are
+  // read again unless a new grouping has the page read already.
   function show(s) {
     const was = st;
     st = s;
@@ -117,7 +124,7 @@
       if (was && !sameItem(was, s) || off(seekPreview.to) < off(seekPreview.from)) seekPreview = null;
       else seekPreview.heard = true;
     }
-    if (s.gone || was && (was.failed !== s.failed || was.hasMode !== s.hasMode)) { location.reload(); return; }
+    if (s.gone) { location.reload(); return; }
     if (!allowed("seek") || was && !sameItem(was, s)) cancelSeek();
     paintPlayer(s);
     if (!was || was.index !== s.index) markQueue(s.index);
@@ -130,15 +137,24 @@
   function paintPlayer(s) {
     text(".dock .t, .now-page h2", s.failed ? s.room + " isn't answering" : s.title);
     flag(".dock .t, .now-page h2", "warn", s.failed);
+    each(".dock .ctl, .now-page .controls", e => { e.hidden = s.failed; });
+    each(".shuffle, .repeat", e => { e.hidden = !s.hasMode; });
     text(".where .rn", s.room);
     const by = [s.by, s.album].filter(Boolean).join(" · ");
     text(".dock .meta", by);
     each(".now-page .by", e => { e.textContent = by; e.hidden = !by; });
     each(".now-page .src", e => {
-      e.hidden = !s.source && !s.format;
-      e.firstElementChild.textContent = s.source + (s.source && s.format ? " · " : "");
-      e.lastElementChild.textContent = s.format;
-      e.lastElementChild.classList.toggle("good", s.lossless);
+      // The source, the format (green when lossless), and for a room on a phone what its output does (in the
+      // warning color when it resamples; never green, which on this line says lossless): four parts, the first and
+      // third with the dots between.
+      const [src, fmt, dot, out] = e.children;
+      e.hidden = !s.source && !s.format && !s.output;
+      src.textContent = s.source + (s.source && s.format ? " · " : "");
+      fmt.textContent = s.format;
+      fmt.classList.toggle("good", s.lossless);
+      dot.textContent = s.output && (s.source || s.format) ? " · " : "";
+      out.textContent = s.output || "";
+      out.classList.toggle("warn", !!s.outputWarn);
     });
     // The sleep timer: Now Playing's line while one runs, and its card in Room settings when that's this room's, with
     // what is left and the choice that covers it, as the page draws them. One that couldn't be read (-1, as a state
@@ -248,7 +264,7 @@
     const v = st.volume;
     const local = volBusy || volTimer !== 0;
     if (!local || v < 0) text(".level", v >= 0 ? String(v) : "–");
-    volumeBar(v >= 0);
+    volumeBar(v >= 0, st.failed);
     each(".vslide", e => { if (v >= 0 && !local) { e.value = v; fill(e); } });
   }
 
@@ -356,6 +372,10 @@
       const m = document.querySelector("main"), n = d.querySelector("main"), h = d.querySelector(".bar h1");
       // A page that's gone (its address leads to the favorites now) comes anew too, so the address is the page's.
       if (!r.ok || r.redirected || !m || !n || !h) { location.reload(); return false; }
+      // A page that came with no room there, as during the first search, has no player at its foot, and none of
+      // what goes with one, to bring up to date in place: once a room is there, it comes anew, the one time.
+      const foot = ".dock, .now-foot";
+      if (!document.querySelector(foot) && d.querySelector(foot)) { location.reload(); return false; }
       if (d.getElementById("unfav")) for (const id of gone) {
         n.querySelector(".x[value='" + CSS.escape(id) + "']")?.closest(".row")?.remove();
       }
@@ -506,7 +526,7 @@
   // grouping, the view, Settings) still bring a new page.
   document.addEventListener("submit", async e => {
     const f = e.target, b = e.submitter;
-    if (!f.matches(".ctl, .controls, #play, #fav, #save, #unfav, .set, .acts, form[action='/queue/jump'], " +
+    if (!f.matches(".ctl, .controls, #play, #fav, #save, #unfav, .set, .acts, .again, form[action='/queue/jump'], " +
       "form[action='/library/scan']")) return;
     e.preventDefault();
     const fields = new FormData(f, b); // as tapped, before the heart turns
@@ -562,6 +582,16 @@
       if (!ok || again || reading || !f.isConnected) reread();
       return;
     }
+    // Search again, from the sidebar's foot: in place, its icon turning till the search is done; then the page read
+    // again, with the rooms and sources there are.
+    if (f.matches(".again")) {
+      if (!b || b.classList.contains("spin")) return;
+      b.classList.add("spin");
+      const found = await send(f.action, fields, null);
+      b.classList.remove("spin");
+      if (found !== null) reread();
+      return;
+    }
     // The Music library's scan: started in place, so a phone's panel stays open, and the page read again shows it
     // running: the icon turning, in the header or on the panel's row (readPage).
     if (f.matches("form[action='/library/scan']")) {
@@ -614,11 +644,12 @@
 
   // press presses the player's button do, where the page has one (it fades until the room answers, as clicked), or
   // sends it; one the speaker doesn't take now (allowed) does nothing, as its grayed button.
+  const transport = ".ctl:not([hidden]), .controls:not([hidden]), .vbar:not([hidden])";
   function press(name) {
-    if (!allowed(name) || !document.querySelector(".ctl, .controls")) return;
+    if (!allowed(name) || !document.querySelector(transport)) return;
     // what shows: on Now Playing the slider's Mute, not its fallback's (hidden); a key with no button there is sent
     const b = document.querySelector(
-      ":is(.ctl:not([hidden]), .controls, .vbar:not([hidden])) button[value='" + name + "']");
+      ":is(" + transport + ") button[value='" + name + "']:not([hidden])");
     if (b) { if (!b.disabled) b.click(); return; }
     send("/control", { do: name, back: location.pathname + location.search });
   }
@@ -636,7 +667,7 @@
     let act = null;
     if (!cmd && !alt && !shift) {
       if (k === "Space" && !e.target.closest("button, a") && allowed("toggle") &&
-          document.querySelector(".ctl, .controls")) act = () => { if (!e.repeat) press("toggle"); };
+          document.querySelector(transport)) act = () => { if (!e.repeat) press("toggle"); };
       else if (k === "Escape") { // an open panel or question closes first; then up a level
         const open = document.querySelector(":popover-open, dialog[open]");
         if (open) act = () => open.matches("dialog") ? open.close() : open.hidePopover();
@@ -645,8 +676,11 @@
     } else if (alt && !cmd && !shift) {
       const name = { ArrowRight: "next", ArrowLeft: "previous", ArrowUp: "up", ArrowDown: "down" }[k];
       if (name) act = () => press(name);
-      else if ((k === "KeyS" || k === "KeyR") && document.querySelector(k === "KeyS" ? ".shuffle" : ".repeat"))
-        act = () => document.querySelector(k === "KeyS" ? ".shuffle" : ".repeat").click();
+      else if (k === "KeyS" || k === "KeyR") {
+        const b = document.querySelector(k === "KeyS" ? ".controls:not([hidden]) .shuffle:not([hidden])" :
+          ".controls:not([hidden]) .repeat:not([hidden])");
+        if (b) act = () => b.click();
+      }
     } else if (cmd && shift && !alt) {
       if ((k === "ArrowRight" || k === "ArrowLeft") && st && st.length) act = () => press(k === "ArrowRight" ? "forward" : "back");
       else if (k === "ArrowDown") act = () => press("mute");
@@ -805,11 +839,14 @@
   // volumeBar: on Now Playing, Mute, the slider and its level while the room's volume is known, in place of the page's
   // own − level + (the way without the script, and while it isn't known). From the start, as the page has it (its
   // slider's data-known).
-  function volumeBar(known) {
-    each(".vbar", b => { b.hidden = !known; });
-    each(".now-foot .ctl", f => { f.hidden = known; });
+  function volumeBar(known, failed = false) {
+    each(".vbar", b => { b.hidden = failed || !known; });
+    each(".now-foot .ctl", f => { f.hidden = failed || known; });
   }
-  { const s = document.querySelector(".vslide"); if (s) volumeBar(s.hasAttribute("data-known")); }
+  {
+    const s = document.querySelector(".vslide");
+    if (s && document.querySelector(".now-foot .ctl:not([hidden])")) volumeBar(s.hasAttribute("data-known"));
+  }
   document.addEventListener("input", e => {
     const r = e.target;
     if (!r.matches(".vslide")) return;

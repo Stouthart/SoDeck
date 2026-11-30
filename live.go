@@ -37,6 +37,8 @@ type liveState struct {
 	Source   string `json:"source"`
 	Format   string `json:"format"`
 	Lossless bool   `json:"lossless"`
+	Output   string `json:"output"`     // a room on its own: what its output does with what plays
+	OutWarn  bool   `json:"outputWarn"` // and that it resamples
 	Elapsed  int    `json:"elapsed"`
 	Length   int    `json:"length"`
 	Index    int    `json:"index"`
@@ -57,7 +59,7 @@ type liveState struct {
 
 func stateOf(n nowPlaying) liveState {
 	return liveState{Room: n.Room, Failed: n.Failed, Playing: n.Playing, Title: n.Title, By: n.By, Album: n.Album,
-		Cover: artPath(n.Cover), Source: n.Source, Format: n.Format, Lossless: n.Lossless, Elapsed: n.Elapsed,
+		Cover: artPath(n.Cover), Source: n.Source, Format: n.Format, Lossless: n.Lossless, Output: n.Output, OutWarn: n.OutputWarn, Elapsed: n.Elapsed,
 		Length: n.Length, Index: n.Index, Key: n.Key, Sleep: n.Sleep, Volume: n.Volume, Muted: n.Muted,
 		HasMode: n.HasMode, Shuffle: n.Mode.Shuffle, Repeat: n.Mode.Repeat, Heart: n.Heart, Can: n.Can,
 		StopOnly: n.StopOnly}
@@ -203,6 +205,7 @@ func (l *live) poll(w *watcher) {
 			w.kept = slow{}
 		}
 		n := readNow(ctx, g, snap.Names, snap.Models[g.ID], true, &w.kept)
+		l.h.heard(g, n.err)
 		var favs string
 		n.Heart, favs = l.h.favState(ctx, snap.Favorites, n.item)
 		s = stateOf(n)

@@ -1,0 +1,258 @@
+package main
+
+import (
+	"context"
+	"crypto/hmac"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// A Music library track is a file on a shared folder, which a speaker opens itself (x-file-cifs://host/share/path).
+// A room on its own fetches web addresses alone. Where Deck runs on the machine that shares the folder, it hands
+// such a room the file itself: an address of its own (/file), signed as a cover's is, for a file in a folder that
+// machine's file sharing names. Nothing is set for it: the folders are read from the file sharing's own settings.
+
+const cifs = "x-file-cifs://"
+
+// shareSettings are where a machine's file sharing keeps its settings: OpenWrt's (ksmbd, Samba), then Samba's own.
+var shareSettings = []string{"/var/etc/ksmbd/ksmbd.conf", "/etc/ksmbd/ksmbd.conf", "/var/etc/smb.conf", "/etc/samba/smb.conf"}
+
+// shares are this machine's shared folders by share name (lower case), and own, which says whether an address in a
+// track's link is this machine's.
+type shares struct {
+	folders map[string]string
+	own     func(host string) bool
+}
+
+// readShares reads the shared folders from the first of paths there is; nil when none names a folder.
+func readShares(paths []string) *shares {
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if f := parseShares(string(b)); len(f) > 0 {
+			names := make([]string, 0, len(f))
+			for n := range f {
+				names = append(names, n)
+			}
+			slices.Sort(names)
+			log.Printf("files for rooms on their own from %s: %s", p, strings.Join(names, ", "))
+			return &shares{folders: f, own: ownAddress}
+		}
+	}
+	return nil
+}
+
+// parseShares reads share settings as Samba writes them: a [name] line opens a share, "path = folder" names its
+// folder. Not [global], nor the shares Samba makes up itself.
+func parseShares(text string) map[string]string {
+	out := map[string]string{}
+	name := ""
+	for line := range strings.Lines(text) {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] == '#' || line[0] == ';' {
+			continue
+		}
+		if line[0] == '[' {
+			name = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(line[1:], "]")))
+			if name == "global" || name == "homes" || name == "printers" || strings.HasSuffix(name, "$") {
+				name = ""
+			}
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); ok && name != "" && strings.EqualFold(strings.TrimSpace(k), "path") {
+			if v = strings.TrimSpace(v); filepath.IsAbs(v) {
+				out[name] = v
+			}
+		}
+	}
+	return out
+}
+
+// ownAddress: host, an address, is one of this machine's.
+func ownAddress(host string) bool {
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// file is the file a track's link names, when it is in one of this machine's shared folders: the share's folder and
+// the link's path below it, each part as the link spells it, none of them a way up.
+func (s *shares) file(link string) (string, bool) {
+	rest, ok := strings.CutPrefix(link, cifs)
+	if s == nil || !ok {
+		return "", false
+	}
+	host, rest, _ := strings.Cut(rest, "/")
+	share, rest, _ := strings.Cut(rest, "/")
+	share, err := url.PathUnescape(share)
+	folder, known := s.folders[strings.ToLower(share)]
+	if err != nil || !known || rest == "" || !s.own(host) {
+		return "", false
+	}
+	parts := []string{folder}
+	for p := range strings.SplitSeq(rest, "/") {
+		p, err := url.PathUnescape(p)
+		if err != nil || p == "" || p == "." || p == ".." || strings.ContainsAny(p, "/\\\x00") {
+			return "", false
+		}
+		parts = append(parts, p)
+	}
+	return filepath.Join(parts...), true
+}
+
+// fileSign is a file link's signature in its address: the covers' key, for another kind of address.
+func fileSign(link string) string { return artSign("file\x00" + link) }
+
+// fileLinks hand a room on its own the files of this machine's shared folders: base is Deck's own address as the
+// page that asked reached it, which the room fetches from.
+type fileLinks struct {
+	base string
+	sh   *shares
+}
+
+type fileKey struct{}
+
+// of is Deck's own address for a track's link, when Deck can hand its file out.
+func (f *fileLinks) of(link string) (string, bool) {
+	if _, ok := f.sh.file(link); !ok {
+		return "", false
+	}
+	return f.base + "/file?u=" + url.QueryEscape(link) + "&s=" + fileSign(link), true
+}
+
+// forRoom is ctx for a request of r's about g: a room on its own plays any rate (roomContext), and gets this
+// machine's files by Deck's own address, where it shares any.
+func (w *web) forRoom(ctx context.Context, r *http.Request, g room) context.Context {
+	ctx = roomContext(ctx, g)
+	if !g.Lone || w.files == nil {
+		return ctx
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return context.WithValue(ctx, fileKey{}, &fileLinks{base: scheme + "://" + r.Host, sh: w.files})
+}
+
+// ownFile is Deck's address for link, a file here, when ctx is for a room on its own that gets those.
+func ownFile(ctx context.Context, link string) (string, bool) {
+	f, _ := ctx.Value(fileKey{}).(*fileLinks)
+	if f == nil {
+		return "", false
+	}
+	return f.of(link)
+}
+
+// ownFiles gives a room on its own the tracks of es that are files here by Deck's address, when ctx is for one.
+func ownFiles(ctx context.Context, es []entry) {
+	for i := range es {
+		if e := &es[i]; !e.Container && e.Res != nil {
+			if u, ok := ownFile(ctx, e.Res.URL); ok {
+				r := *e.Res
+				r.URL = u
+				if _, kind, ok := strings.Cut(r.ProtocolInfo, ":"); ok {
+					r.ProtocolInfo = "http-get:" + kind // fetched, no longer opened on a share
+				}
+				e.Res = &r
+			}
+		}
+	}
+}
+
+// audioTypes: a file's kind by its ending, where the machine has no list of its own, as a router hasn't.
+var audioTypes = map[string]string{".mp3": "audio/mpeg", ".flac": "audio/flac", ".m4a": "audio/mp4", ".aac": "audio/aac",
+	".wav": "audio/wav", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".aiff": "audio/aiff", ".aif": "audio/aiff", ".wma": "audio/x-ms-wma"}
+
+// file hands out a file of this machine's shared folders, by an address Deck itself made (fileLinks): whole or from
+// a place in it, as a player asks. A link that leads out of its folder, as over a link in it, isn't followed (root).
+func (w *web) file(rw http.ResponseWriter, r *http.Request) {
+	link := r.URL.Query().Get("u")
+	if !hmac.Equal([]byte(r.URL.Query().Get("s")), []byte(fileSign(link))) { // an address Deck didn't hand out
+		http.NotFound(rw, r)
+		return
+	}
+	root, rel, ok := w.files.root(link)
+	if !ok {
+		http.NotFound(rw, r)
+		return
+	}
+	defer root.Close()
+	f, err := root.Open(rel)
+	if err != nil {
+		http.NotFound(rw, r)
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		http.NotFound(rw, r)
+		return
+	}
+	if t, ok := audioTypes[strings.ToLower(filepath.Ext(rel))]; ok {
+		rw.Header().Set("Content-Type", t)
+	}
+	rw.Header().Set("Cache-Control", "no-store")
+	// A player takes a file as it plays it, an hour for an hour's worth: no deadline on the answer.
+	http.NewResponseController(rw).SetWriteDeadline(time.Time{})
+	http.ServeContent(rw, r, "", st.ModTime(), f)
+}
+
+// root is the share's folder of the file link names, opened, and where below it the file really is (rel), links in
+// the way followed: nothing when that is outside the folder. The file is opened below root, which holds it there
+// also when a part of the way is swapped for a link out between this look and the opening, as someone who may write
+// to the share could. The folder is opened before the look, so one swapped itself meanwhile, by someone who may write
+// to the folder it is in, changes nothing either: the file comes from the folder that was opened.
+func (s *shares) root(link string) (root *os.Root, rel string, ok bool) {
+	p, ok := s.file(link)
+	if !ok {
+		return nil, "", false
+	}
+	rest, _ := strings.CutPrefix(link, cifs)
+	_, rest, _ = strings.Cut(rest, "/")
+	share, _, _ := strings.Cut(rest, "/")
+	share, _ = url.PathUnescape(share)
+	folder := s.folders[strings.ToLower(share)]
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return nil, "", false
+	}
+	if rel, ok = below(folder, p); !ok {
+		root.Close()
+		return nil, "", false
+	}
+	return root, rel, true
+}
+
+// below is where p really is below folder, links in the way followed, in both: nothing when it is outside it.
+func below(folder, p string) (rel string, ok bool) {
+	folder, err := filepath.EvalSymlinks(folder)
+	if err != nil {
+		return "", false
+	}
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "", false
+	}
+	rel, err = filepath.Rel(folder, real)
+	return rel, err == nil && filepath.IsLocal(rel)
+}

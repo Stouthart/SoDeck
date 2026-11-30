@@ -1,8 +1,19 @@
-<!-- 1.4 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 1.5 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 1.5 - November 2026
+
+- **A SoLite room that is closed leaves at once:** when SoLite is closed or turned off on its device, Deck notices at its next read of the room, within seconds, rather than at its next search of the network: the room leaves the rooms, and a page that had it moves on to the rooms there are, where it used to say the room isn't answering. A device that drops off the network without a word goes after three reads without an answer. The room is back at the next search once SoLite is on, or at once with **Search again**.
+- **What a SoLite room's output does:** on Now Playing, the format's line ends with what SoLite's own screen says: `Direct output 96 kHz`, `Output 44.1 kHz`, or in orange, where the output runs at another rate than the track's, `Output 48 kHz`, with SoLite 1.1 on the device. It follows the device within seconds.
+- **Why a SoLite room won't play something:** Deck names the reason by what it is, such as "Spotify plays on Sonos rooms only" or, for a station of a music service, "it comes from a music service, which only a Sonos room can open", where it said that only a music server's tracks and stations play there, stations included.
+- **The Music library on a SoLite room:** where Deck runs on the machine that shares the library's folder, as on a router with the drive, the library's tracks play on a SoLite room: Deck hands the room each file by a signed address of its own, as it does a cover; a favorite that is such a file plays there too. It finds the shared folders in the machine's own file sharing settings, with nothing to set.
+- **Search again from the sidebar:** Settings' row at the sidebar's foot has the search's icon at its end, under the pointer or the keyboard, and always on a touch screen: it searches the network for rooms and sources, turning until it's done, and the lists then show what there is, without opening Settings.
+- **A volume slider that moves freely:** Now Playing's slider sets any level; **Volume step** is for − and +, on the page and from the keyboard, where it was the slider's step too.
+- **A group's volume, right at once:** after − or + on a group the level shows where it went, with no level in between, and a second press right after counts from there. A group's leader is a moment behind its speakers' new levels, so for two seconds Deck goes by the level it set itself.
+- **A line under the header:** the header has its bottom line back, a shade off the sidebar's color so it shows on the page: darker in light mode, lighter in dark mode.
 
 ## 1.4 - November 2026
 

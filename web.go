@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -43,6 +44,7 @@ type web struct {
 	scan      scanState
 	favicon   []byte // the tab's icon, also at /favicon.ico
 	covers    *covers
+	files     *shares // this machine's shared folders, whose files a room on its own gets from Deck (files.go); nil: none
 	st        *store
 	live      *live
 	tpl       *template.Template
@@ -94,7 +96,7 @@ type view struct {
 	LogoV     string // Settings: the logo's address, shown or not
 	LogoOn    bool   // Settings: it shows on this device
 	LogoIs    string // Settings: its type and size
-	Step      int    // the device's volume step: Settings' choice, and Now Playing's slider's step
+	Step      int    // the device's volume step, for Settings' choice: what − and + move by; a slider moves freely
 	Skip      int    // the device's Quick skip: Now Playing's buttons, and Settings; 0 for off
 	Ask       *ask   // a question before a room joins the group, or nil
 	Pop       bool   // the rooms panel opens again, after a room was grouped from it
@@ -347,6 +349,7 @@ func (w *web) routes() http.Handler {
 	mux.HandleFunc("GET /logo", w.logo)
 	mux.HandleFunc("GET /events", w.events)
 	mux.HandleFunc("GET /art", w.art)
+	mux.HandleFunc("GET /file", w.file)
 	// The tab's icon where a browser looks for it first, as some do, before the page names it: the same PNG.
 	mux.HandleFunc("GET /favicon.ico", func(rw http.ResponseWriter, r *http.Request) {
 		hd := rw.Header()
@@ -496,6 +499,7 @@ func (w *web) start(r *http.Request, page string, work func(snapshot)) (view, sn
 	if ok {
 		wg.Go(func() {
 			v.Now = readNow(ctx, g, snap.Names, snap.Models[g.ID], page == "now", nil)
+			w.h.heard(g, v.Now.err)
 			v.Now.Heart = w.h.heart(ctx, snap.Favorites, v.Now.item)
 		})
 	}
@@ -535,7 +539,7 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g, _, _ := chosenGroup(r, snap)
-		ctx := roomContext(r.Context(), g) // what the chosen room plays: a room on its own, any rate
+		ctx := w.forRoom(r.Context(), r, g) // what the chosen room plays: a room on its own, any rate, files by Deck
 		root := map[sourceKind]string{kindServer: "0", kindLibrary: "0", kindFavorites: "FV:2", kindSpotify: spotifyRoot}[s.Kind]
 		id := cmp.Or(q.Get("id"), root)
 		level = id
@@ -759,7 +763,7 @@ func (w *web) setView(rw http.ResponseWriter, r *http.Request) {
 // now shows what plays, with a way back to the page it was opened from (?back=).
 func (w *web) now(rw http.ResponseWriter, r *http.Request) {
 	v, _ := w.start(r, "now", nil)
-	v.Title, v.Up, v.UpLabel, v.Step = "Now Playing", back(r), "Back", stepOf(r)
+	v.Title, v.Up, v.UpLabel = "Now Playing", back(r), "Back"
 	if strings.HasPrefix(v.Up, "/now") { // never back to itself
 		v.Up = "/"
 	}
@@ -777,9 +781,10 @@ func (w *web) chooseRoom(rw http.ResponseWriter, r *http.Request) {
 	http.Redirect(rw, r, back(r), http.StatusSeeOther)
 }
 
-// refresh searches the network again, then goes back.
+// refresh searches the network again, then goes back. The search runs to its end also when the page that asked
+// leaves meanwhile: one broken off would find half of what there is, and the rest would count as gone.
 func (w *web) refresh(rw http.ResponseWriter, r *http.Request) {
-	w.h.scan(r.Context())
+	w.h.scan(context.WithoutCancel(r.Context()))
 	done(rw, r, "network")
 }
 

@@ -122,6 +122,21 @@ func TestNowhere(t *testing.T) {
 	}
 }
 
+func TestNowWithoutRoomsIgnoresOldChoice(t *testing.T) {
+	h := newHousehold()
+	h.scanned = time.Now()
+	close(h.ready)
+	app := newWeb(h, testStore(t), pollDefault).routes()
+	r := httptest.NewRequest(http.MethodGet, "/now", nil)
+	r.AddCookie(&http.Cookie{Name: "room", Value: "OLD"})
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, r)
+	if b := rec.Body.String(); rec.Code != http.StatusOK ||
+		!strings.Contains(b, `data-room=""`) || !strings.Contains(b, "No rooms found.") {
+		t.Errorf("Now Playing without a room: status %d, advertises old room: %t", rec.Code, strings.Contains(b, `data-room="OLD"`))
+	}
+}
+
 // testStore is a store in a folder of the test's own.
 func testStore(t *testing.T) *store {
 	t.Helper()

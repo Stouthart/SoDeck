@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,8 +11,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // A lone room joins the household's as a group of one, in the order of the names; one with an id already there
@@ -72,11 +75,37 @@ func TestSSDPSoLite(t *testing.T) {
 
 // What a room on its own can't play gets a reason in plain words; any other error stays as it is.
 func TestReason(t *testing.T) {
-	refused := &statusError{status: 500, code: notHere}
-	if got := reason(room{Lone: true}, refused); got != "only a music server's tracks and stations play there" {
+	said := &statusError{status: 500, code: notHere}
+	if got := reason(room{Lone: true}, said); got != loneOther {
 		t.Errorf("lone: %q", got)
 	}
-	if got := reason(room{}, refused); got != refused.Error() {
+	lone := room{Lone: true}
+	for link, want := range map[string]string{
+		"x-sonos-spotify:spotify%3atrack%3a1?sid=9":                 loneSpotify,
+		"x-rincon-cpcontainer:1006206cspotify%3aplaylist%3a1":       loneSpotify,
+		"x-sonosapi-stream:s1234?sid=254&flags=8224&sn=0":           loneService,
+		"x-sonosapi-radio:sonos%3a1?sid=303":                        loneService,
+		"x-rincon-cpcontainer:1006206clibrary%2fplaylists":          loneService,
+		"x-file-cifs://192.168.1.9/music/a.flac":                    loneShare,
+		"x-rincon-playlist:RINCON_000E58000000001400#A:ALBUM/Album": loneAlbum,
+		"x-rincon-stream:RINCON_000E58000000001400":                 loneOther,
+	} {
+		err := playsHere(lone, link)
+		if got := reason(lone, err); got != want || upnpCode(err) != notHere {
+			t.Errorf("%s: %q, code %d", link, got, upnpCode(err))
+		}
+	}
+	if got := reason(room{}, said); got != said.Error() {
+		t.Errorf("a speaker: %q", got)
+	}
+	phone := room{Name: "Phone", Lone: true}
+	if got := refused(phone, "play", "Radio 1", playsHere(phone, "x-sonosapi-stream:s1?sid=254")); got != "Phone cannot play Radio 1: "+loneService+"." {
+		t.Errorf("a held back station: %q", got)
+	}
+	if got := refused(phone, "take", "it", &statusError{status: 500, code: noTrack}); got != "Phone didn't take it: HTTP 500, UPnP error 711." {
+		t.Errorf("another error on a room on its own: %q", got)
+	}
+	if got := refused(room{Name: "Beam"}, "play", "it", said); got != "Beam didn't play it: "+said.Error()+"." {
 		t.Errorf("a speaker: %q", got)
 	}
 	other := &statusError{status: 500, code: noTrack}
@@ -262,5 +291,163 @@ func TestStepVolume(t *testing.T) {
 	}
 	if want := []string{"GetVolume", "SetVolume 28", "SetRelativeVolume -2"}; !slices.Equal(asked, want) {
 		t.Errorf("asked %q, want %q", asked, want)
+	}
+}
+
+// A group's leader says the group's old volume for a moment after every speaker got a new one: what Deck set stands
+// meanwhile, for what shows and for the next press of − or +, which counts from it; after that the leader's word.
+// Two presses at the same moment each take their turn and add two steps. The level stands for the speakers that got
+// it, in whatever order, and not for a group with another speaker in it, nor after a speaker refused a new level.
+func TestGroupVolumeJustSet(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	defer func(d time.Duration) { groupLag = d }(groupLag)
+	var mu sync.Mutex
+	var set []string
+	speaker := http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		service, action, _ := strings.Cut(strings.Trim(r.Header.Get("SOAPACTION"), `"`), "#")
+		if _, rest, ok := strings.Cut(string(body), "<DesiredVolume>"); ok {
+			v, _, _ := strings.Cut(rest, "<")
+			mu.Lock()
+			set = append(set, v)
+			mu.Unlock()
+		}
+		io.WriteString(rw, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:`+action+
+			`Response xmlns:u="`+service+`"><CurrentVolume>26</CurrentVolume></u:`+action+
+			`Response></s:Body></s:Envelope>`) // the leader, behind: always 26
+	})
+	leader := httptest.NewServer(speaker)
+	defer leader.Close()
+	var refuses atomic.Bool
+	member := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if refuses.Load() {
+			http.Error(rw, "refused", http.StatusBadGateway)
+			return
+		}
+		speaker.ServeHTTP(rw, r)
+	}))
+	defer member.Close()
+	host, other := strings.TrimPrefix(leader.URL, "http://"), strings.TrimPrefix(member.URL, "http://")
+	g := room{ID: "RINCON_G", Name: "Living Room + 1", Host: host, Own: host, Members: 1, Players: []string{host, other}}
+	ctx := context.Background()
+	groupSet.Delete(g.ID)
+	defer groupSet.Delete(g.ID)
+	if v := volume(ctx, g); v != 26 {
+		t.Fatalf("before anything is set: %d, want the leader's 26", v)
+	}
+	groupLag = time.Minute
+	if err := setVolume(ctx, g, 25); err != nil {
+		t.Fatal(err)
+	}
+	if v := volume(ctx, g); v != 25 {
+		t.Errorf("right after 25 was set: %d", v)
+	}
+	var presses sync.WaitGroup
+	for range 2 { // two presses of +, at the same moment
+		presses.Go(func() {
+			if err := stepVolume(ctx, g, 2); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	presses.Wait()
+	if v := volume(ctx, g); v != 29 {
+		t.Errorf("after two steps of 2 at once from 25: %d, want 29", v)
+	}
+	if want := []string{"25", "25", "27", "27", "29", "29"}; !slices.Equal(set, want) {
+		t.Errorf("the speakers were set to %q, want %q", set, want)
+	}
+	same := g
+	same.Players = []string{other, host}
+	if v := volume(ctx, same); v != 29 {
+		t.Errorf("the same speakers in another order: %d, want 29", v)
+	}
+	joined := g
+	joined.Players = []string{host, "192.168.1.30:1400"}
+	if v := volume(ctx, joined); v != 26 {
+		t.Errorf("with another speaker in the group: %d, want the leader's 26", v)
+	}
+	refuses.Store(true)
+	if err := setVolume(ctx, g, 31); err == nil {
+		t.Error("a speaker refused 31, and no error")
+	}
+	if v := volume(ctx, g); v != 26 {
+		t.Errorf("after a speaker refused: %d, want the leader's 26", v)
+	}
+	refuses.Store(false)
+	if err := setVolume(ctx, g, 29); err != nil {
+		t.Fatal(err)
+	}
+	groupLag = 0
+	if v := volume(ctx, g); v != 26 {
+		t.Errorf("once the moment is over: %d, want the leader's 26", v)
+	}
+}
+
+// A room on its own leaves by itself: at once when its device refuses the connection, after three silent reads in a
+// row otherwise; an answer in between, also an error of its own, starts the count anew. A speaker's room never does.
+func TestHeard(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	host := strings.TrimPrefix(srv.URL, "http://")
+	srv.Close() // nothing listens there now: a connection is refused
+	phone := room{ID: "P", Name: "Phone", Host: host, Own: host, Lone: true}
+	other := room{ID: "Q", Name: "Tablet", Host: "192.168.1.21:1400", Own: "192.168.1.21:1400", Lone: true}
+	h := newHousehold()
+	h.lone = []room{phone, other}
+	silence := errors.New("no answer in time")
+	for _, err := range []error{silence, silence, nil, silence, &statusError{status: 500, code: 701}, silence, silence} {
+		h.heard(phone, err)
+	}
+	if len(h.lone) != 2 {
+		t.Fatalf("two silent reads, twice: %+v", h.lone)
+	}
+	h.heard(room{ID: "P", Name: "Beam"}, silence) // a speaker's room of the same id: not counted
+	h.heard(phone, context.Canceled)              // a read the page gave up
+	if h.heard(phone, silence); len(h.lone) != 1 || h.lone[0].ID != "Q" {
+		t.Fatalf("three silent reads in a row: %+v", h.lone)
+	}
+	h.lone = []room{phone, other}
+	n := readNow(context.Background(), phone, nil, "", false, nil)
+	if !n.Failed || n.err == nil {
+		t.Fatalf("a read of a closed port: %+v", n)
+	}
+	if h.heard(phone, n.err); len(h.lone) != 1 || h.lone[0].ID != "Q" {
+		t.Errorf("a refused connection (%v): %+v", n.err, h.lone)
+	}
+}
+
+// A rescan can find an uncached room before a room whose model it already knows.
+func TestReadModelsWithNewRoom(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		io.WriteString(rw, `<root><device><displayName>SoLite</displayName></device></root>`)
+	}))
+	defer srv.Close()
+	h := newHousehold()
+	h.models["KNOWN"] = "Era 300"
+	topo := topology{Rooms: []room{{ID: "NEW", Own: srv.Listener.Addr().String()}, {ID: "KNOWN"}}}
+	got := h.readModels(t.Context(), topo)
+	if got["NEW"] != "SoLite" || got["KNOWN"] != "Era 300" {
+		t.Errorf("models: %v", got)
+	}
+}
+
+// What a room on its own says its output does, in its own screen's words; nothing while it doesn't tell.
+func TestLoneOutput(t *testing.T) {
+	for _, c := range []struct {
+		source, out, direct, want string
+		warn                      bool
+	}{
+		{"96000", "96000", "1", "Direct output 96 kHz", false},
+		{"44100", "44100", "0", "Output 44.1 kHz", false},
+		{"44100", "48000", "0", "Output 48 kHz", true},
+		{"44100", "0", "0", "", false},
+		{"0", "0", "0", "", false},
+		{"", "", "", "", false}, // a speaker, or a SoLite from before it told
+	} {
+		if got, warn := loneOutput(c.source, c.out, c.direct); got != c.want || warn != c.warn {
+			t.Errorf("%+v: %q, %v", c, got, warn)
+		}
 	}
 }

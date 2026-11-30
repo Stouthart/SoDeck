@@ -1,0 +1,239 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The shared folders as a router's file sharing and Samba write them: each share's folder, none of the settings'
+// own sections.
+func TestParseShares(t *testing.T) {
+	got := parseShares("[global]\n\tnetbios name = Router\n\tpath = /nowhere\n\n[Podcasts]\n\tpath = /mnt/usb/podcasts\n" +
+		"\tread only = yes\n; a note\n[music]\n  Path=/mnt/usb/music  \n[homes]\n\tpath = /home\n[ipc$]\n\tpath = /tmp\n" +
+		"[odd]\n\tpath = relative/folder\n")
+	if len(got) != 2 || got["podcasts"] != "/mnt/usb/podcasts" || got["music"] != "/mnt/usb/music" {
+		t.Errorf("shares %v", got)
+	}
+}
+
+// A track's link leads to a file in its share's folder, spelled as the link has it; never out of the folder, to
+// another machine's share, or to a share this machine hasn't.
+func TestShareFile(t *testing.T) {
+	s := &shares{folders: map[string]string{"podcasts": "/mnt/usb/podcasts"}, own: func(h string) bool { return h == "192.168.1.2" }}
+	for link, want := range map[string]string{
+		"x-file-cifs://192.168.1.2/podcasts/Show/Episode%201.mp3": "/mnt/usb/podcasts/Show/Episode 1.mp3",
+		"x-file-cifs://192.168.1.2/Podcasts/+New/a+b.mp3":         "/mnt/usb/podcasts/+New/a+b.mp3",
+	} {
+		if got, ok := s.file(link); !ok || got != want {
+			t.Errorf("%s: %q, %v", link, got, ok)
+		}
+	}
+	for _, link := range []string{
+		"x-file-cifs://192.168.1.2/podcasts/../secret.mp3", "x-file-cifs://192.168.1.2/podcasts/Show/%2e%2e/%2e%2e/x.mp3",
+		"x-file-cifs://192.168.1.2/podcasts/a%2fb.mp3", "x-file-cifs://192.168.1.2/podcasts/", "x-file-cifs://192.168.1.2/podcasts",
+		"x-file-cifs://192.168.1.9/podcasts/Show/a.mp3", "x-file-cifs://192.168.1.2/music/a.flac", "http://192.168.1.2/podcasts/a.mp3", "",
+	} {
+		if got, ok := s.file(link); ok {
+			t.Errorf("%s: handed out as %q", link, got)
+		}
+	}
+	if _, ok := (*shares)(nil).file("x-file-cifs://192.168.1.2/podcasts/a.mp3"); ok {
+		t.Error("no shares: a file all the same")
+	}
+}
+
+// A room on its own gets a shared file by Deck's own address, signed; a speaker's room, and a file Deck can't hand
+// out, keep the link they had.
+func TestOwnFiles(t *testing.T) {
+	s := &shares{folders: map[string]string{"podcasts": "/mnt/usb/podcasts"}, own: func(string) bool { return true }}
+	w := &web{files: s}
+	r := httptest.NewRequest("GET", "http://deck.home.example.com:8788/music-library", nil)
+	tracks := func() []entry {
+		return []entry{
+			{Res: &res{URL: "x-file-cifs://192.168.1.2/podcasts/Show/Episode%201.mp3", ProtocolInfo: "x-file-cifs:*:audio/mpeg:*"}},
+			{Res: &res{URL: "x-file-cifs://192.168.1.2/music/a.flac", ProtocolInfo: "x-file-cifs:*:audio/flac:*"}},
+			{Container: true},
+		}
+	}
+	es := tracks()
+	ownFiles(w.forRoom(context.Background(), r, room{Lone: true}), es)
+	link := "x-file-cifs://192.168.1.2/podcasts/Show/Episode%201.mp3"
+	want := "http://deck.home.example.com:8788/file?u=x-file-cifs%3A%2F%2F192.168.1.2%2Fpodcasts%2FShow%2FEpisode%25201.mp3&s=" + fileSign(link)
+	if es[0].Res.URL != want || es[0].Res.ProtocolInfo != "http-get:*:audio/mpeg:*" {
+		t.Errorf("the shared file: %+v", es[0].Res)
+	}
+	if !loneStream(es[0].Res.URL) || !strings.HasPrefix(es[1].Res.URL, cifs) {
+		t.Errorf("playable there %v; the other share's file %q", loneStream(es[0].Res.URL), es[1].Res.URL)
+	}
+	es = tracks()
+	ownFiles(w.forRoom(context.Background(), r, room{}), es)
+	if !strings.HasPrefix(es[0].Res.URL, cifs) {
+		t.Errorf("a speaker's room got %q", es[0].Res.URL)
+	}
+}
+
+// /file hands out a shared file by a signed address, whole or from a place in it; not by another signature, nor a
+// file a link in the folder leads out to.
+func TestFile(t *testing.T) {
+	dir := t.TempDir()
+	out := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "Show"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Show", "Episode 1.mp3"), []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "secret.mp3"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(out, "secret.mp3"), filepath.Join(dir, "Show", "way-out.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "Show", "Episode 1.mp3"), filepath.Join(dir, "Show", "same.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	h := newHousehold()
+	close(h.ready)
+	w := newWeb(h, testStore(t), pollDefault)
+	w.files = &shares{folders: map[string]string{"podcasts": dir}, own: func(string) bool { return true }}
+	app := w.routes()
+	ask := func(link, sign, from string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/file?u="+strings.ReplaceAll(strings.ReplaceAll(link, "%", "%25"), "+", "%2B")+"&s="+sign, nil)
+		if from != "" {
+			r.Header.Set("Range", from)
+		}
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, r)
+		return rec
+	}
+	link := "x-file-cifs://192.168.1.2/podcasts/Show/Episode%201.mp3"
+	if rec := ask(link, fileSign(link), ""); rec.Code != http.StatusOK || rec.Body.String() != "0123456789" ||
+		rec.Header().Get("Content-Type") != "audio/mpeg" || rec.Header().Get("Accept-Ranges") != "bytes" {
+		t.Errorf("whole: %d %q %v", rec.Code, rec.Body.String(), rec.Header())
+	}
+	if rec := ask(link, fileSign(link), "bytes=4-"); rec.Code != http.StatusPartialContent || rec.Body.String() != "456789" ||
+		rec.Header().Get("Content-Range") != "bytes 4-9/10" {
+		t.Errorf("from a place: %d %q %q", rec.Code, rec.Body.String(), rec.Header().Get("Content-Range"))
+	}
+	same := "x-file-cifs://192.168.1.2/podcasts/Show/same.mp3"
+	if rec := ask(same, fileSign(same), ""); rec.Code != http.StatusOK || rec.Body.String() != "0123456789" {
+		t.Errorf("a link that stays in the folder: %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := ask(link, artSign(link), ""); rec.Code != http.StatusNotFound {
+		t.Errorf("a cover's signature: %d", rec.Code)
+	}
+	for _, other := range []string{"x-file-cifs://192.168.1.2/podcasts/Show/way-out.mp3", "x-file-cifs://192.168.1.2/podcasts/Show",
+		"x-file-cifs://192.168.1.2/podcasts/Show/none.mp3", "x-file-cifs://192.168.1.2/music/a.flac"} {
+		if rec := ask(other, fileSign(other), ""); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: %d %q", other, rec.Code, rec.Body.String())
+		}
+	}
+	w.files = nil
+	if rec := ask(link, fileSign(link), ""); rec.Code != http.StatusNotFound {
+		t.Errorf("no shares: %d", rec.Code)
+	}
+}
+
+// A folder on the way swapped for a link out of the share, after the look and before the opening, opens nothing.
+func TestFileSwapped(t *testing.T) {
+	dir, out := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "Show"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Show", "Episode 1.mp3"), []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "Episode 1.mp3"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sh := &shares{folders: map[string]string{"podcasts": dir}, own: func(string) bool { return true }}
+	root, rel, ok := sh.root("x-file-cifs://192.168.1.2/podcasts/Show/Episode%201.mp3")
+	if !ok {
+		t.Fatal("no file")
+	}
+	defer root.Close()
+	if err := os.RemoveAll(filepath.Join(dir, "Show")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(out, filepath.Join(dir, "Show")); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := root.Open(rel); err == nil {
+		f.Close()
+		t.Error("opened a file outside the share")
+	}
+}
+
+// A favorite that is a file here plays on a room on its own by Deck's address; a speaker's room gets its own link.
+func TestFavoriteFile(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	var set []string
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if _, rest, ok := strings.Cut(string(body), "<CurrentURI>"); ok {
+			uri, _, _ := strings.Cut(rest, "</CurrentURI>")
+			set = append(set, strings.ReplaceAll(uri, "&amp;", "&"))
+		}
+		action := strings.Trim(r.Header.Get("SOAPACTION"), `"`)
+		action = action[strings.LastIndex(action, "#")+1:]
+		io.WriteString(rw, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:`+action+
+			`Response xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"></u:`+action+`Response></s:Body></s:Envelope>`)
+	}))
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+	w := &web{files: &shares{folders: map[string]string{"podcasts": "/mnt/usb/podcasts"}, own: func(string) bool { return true }}}
+	r := httptest.NewRequest("POST", "https://deck.home.example.com:8788/favorite", nil)
+	r.TLS = &tls.ConnectionState{}
+	link := "x-file-cifs://192.168.1.2/podcasts/Show/Episode%201.mp3"
+	for _, g := range []room{{ID: "P", Name: "Phone", Host: host, Own: host, Lone: true}, {ID: "B", Name: "Beam", Host: host, Own: host}} {
+		if err := playFavorite(w.forRoom(context.Background(), r, g), g, favorite{URI: link}, always); err != nil {
+			t.Fatalf("%s: %v", g.Name, err)
+		}
+	}
+	want := "https://deck.home.example.com:8788/file?u=x-file-cifs%3A%2F%2F192.168.1.2%2Fpodcasts%2FShow%2FEpisode%25201.mp3&s=" + fileSign(link)
+	if len(set) != 2 || set[0] != want || set[1] != link {
+		t.Errorf("set to play: %q", set)
+	}
+	other := favorite{URI: "x-file-cifs://192.168.1.2/music/a.flac"}
+	g := room{ID: "P", Name: "Phone", Host: host, Own: host, Lone: true}
+	if err := playFavorite(w.forRoom(context.Background(), r, g), g, other, always); upnpCode(err) != notHere {
+		t.Errorf("a file of a share Deck hasn't: %v", err)
+	}
+}
+
+// A favorite that is a library file says nothing of itself: a speaker reads the rest from its index. A room on its
+// own is told the favorite's own title, artist and cover, and shows that cover, a speaker's; a speaker's room, and
+// a favorite that tells its title, keep what they had.
+func TestToldFavorite(t *testing.T) {
+	bare := `<DIDL-Lite><item id="S://192.168.1.2/podcasts/Show/Episode 1.mp3"><upnp:class>object.item.audioItem.musicTrack</upnp:class></item></DIDL-Lite>`
+	art := "http://192.168.1.10:1400/getaa?u=x-file-cifs%3a%2f%2f192.168.1.2%2fpodcasts%2fShow%2fEpisode%25201.mp3&v=1"
+	e := entry{ID: "FV:2/7", Title: "Episode 1", Artist: "The Show", Art: art,
+		Fav: &favorite{URI: "x-file-cifs://192.168.1.2/podcasts/Show/Episode%201.mp3", Meta: bare}}
+	phone := room{ID: "P", Host: "192.168.1.20:1400", Own: "192.168.1.20:1400", Lone: true}
+	got := toldFavorite(phone, e)
+	tr, ok := parseTrack(got.Meta)
+	if !ok || tr.Title != "Episode 1" || tr.Artist != "The Show" || tr.Art != art || got.URI != e.Fav.URI {
+		t.Errorf("told: %+v from %s", tr, got.Meta)
+	}
+	if c := cover(phone, tr.Art, "https://deck.home.example.com/file?u=x", nil); c != art {
+		t.Errorf("its cover on a room on its own: %q", c)
+	}
+	if c := cover(phone, "/getaa?u=x", "https://deck.home.example.com/file?u=x", nil); c != "" {
+		t.Errorf("a cover on the phone itself: %q", c)
+	}
+	if got := toldFavorite(room{ID: "B"}, e); got.Meta != bare {
+		t.Errorf("a speaker's room: %s", got.Meta)
+	}
+	e.Fav = &favorite{URI: "x-rincon-mp3radio://stream.example.com/live", Meta: "<DIDL-Lite><item><dc:title>Station</dc:title></item></DIDL-Lite>"}
+	if got := toldFavorite(phone, e); got.Meta != e.Fav.Meta {
+		t.Errorf("a favorite that tells its title: %s", got.Meta)
+	}
+}

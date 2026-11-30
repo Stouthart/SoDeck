@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,6 +34,11 @@ func chosenGroup(r *http.Request, snap snapshot) (room, string, bool) {
 		chosen = snap.Topo.Rooms[0].ID
 	}
 	g, ok := snap.Topo.group(chosen)
+	if !ok && snap.Scanned {
+		// None there after a search: no room named, so a page of none doesn't follow one that is gone and come anew
+		// over and over (live.js). While the first search runs, the device's own stays named: it may be found yet.
+		return room{}, "", false
+	}
 	return g, chosen, ok
 }
 
@@ -67,13 +73,52 @@ func (w *web) played(rw http.ResponseWriter, r *http.Request, anchor string) {
 	done(rw, r, anchor)
 }
 
-const lonePlayback = "only a music server's tracks and stations play there"
+// Why a room on its own can't play something, in plain words, by what it is: its link tells.
+const (
+	loneSpotify = "Spotify plays on Sonos rooms only"
+	loneService = "it comes from a music service, which only a Sonos room can open"
+	loneShare   = "its file is on a share Deck can't hand out, so only a Sonos room can open it"
+	loneAlbum   = "a favorite album or playlist of the Music library plays on Sonos rooms only"
+	loneOther   = "only what it can fetch itself plays there: a music server's tracks, Music library files and stations with a web address"
+)
+
+// loneWhy is why a room on its own can't play link: Spotify's, another service's (its stations too, which a
+// speaker looks up at the service), a file on a share, a library album or playlist; else what it does play.
+func loneWhy(link string) string {
+	has := func(prefixes ...string) bool {
+		return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(link, p) })
+	}
+	switch {
+	case has("x-sonos-spotify:"), has("x-rincon-cpcontainer:") && strings.Contains(link, "spotify"):
+		return loneSpotify
+	case has("x-sonosapi-", "x-sonos-http:", "x-sonosprog-http:", "x-rincon-cpcontainer:"):
+		return loneService
+	case has(cifs):
+		return loneShare
+	case has("x-rincon-playlist:", "file:"):
+		return loneAlbum
+	}
+	return loneOther
+}
+
+// refused is the message for what g wouldn't do (verb: play or take; what: it, or a name): "cannot" with the
+// reason in plain words for what a room on its own never plays, "didn't" with the error for what went wrong.
+func refused(g room, verb, what string, err error) string {
+	did := " didn't "
+	if _, held := errors.AsType[*heldBack](err); held || g.Lone && upnpCode(err) == notHere {
+		did = " cannot "
+	}
+	return g.Name + did + verb + " " + what + ": " + reason(g, err) + "."
+}
 
 // reason is why g refused, for a message: the error itself, or in plain words for what a room on its own can't
-// play, which it answers with notHere: a music service's, a favorite of one, a shared folder's file.
+// play: by the link Deck held back (playsHere), or as the room itself answered (notHere).
 func reason(g room, err error) string {
+	if held, ok := errors.AsType[*heldBack](err); ok {
+		return loneWhy(held.link)
+	}
 	if g.Lone && upnpCode(err) == notHere {
-		return lonePlayback
+		return loneOther
 	}
 	return err.Error()
 }
@@ -125,22 +170,23 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
 		return
 	}
-	if g.Lone && s.Kind != kindServer { // Spotify's or the Music library's: said before it takes the room's turn
-		fail(rw, r, g.Name+" didn't play it: "+lonePlayback+".")
+	// Spotify's, or the Music library's where Deck can't hand its files out: said before it takes the room's turn.
+	if g.Lone && (s.Kind == kindSpotify || s.Kind == kindLibrary && w.files == nil) {
+		fail(rw, r, g.Name+" cannot play it: "+cmp.Or(map[bool]string{true: loneSpotify}[s.Kind == kindSpotify], loneShare)+".")
 		return
 	}
 	at, track, _ := strings.Cut(r.FormValue("t"), " ")
 	place, _ := strconv.Atoi(at)
 	// The turn as it's asked for: a newer play or clear, while its tracks load, wins.
 	wanted := takeTurn(g)
-	ctx := roomContext(context.WithoutCancel(r.Context()), g) // the queue fills on after the answer
+	ctx := w.forRoom(context.WithoutCancel(r.Context()), r, g) // the queue fills on after the answer
 	order := orderOf(r, "tracks")
 	if s.Kind == kindSpotify && track == "" && (order == orderCustom || !sorts(s, id)) {
 		// Play all of a Spotify album or playlist, in its own order: by its own link, one request however long.
 		if uri, meta, ok := w.sp.container(id, r.FormValue("title")); ok {
 			if err := queueContainer(ctx, g, uri, meta, "replace", wanted); err != nil {
 				log.Printf("play on %s: %v", g.Name, err)
-				fail(rw, r, g.Name+" didn't play it: "+reason(g, err)+".")
+				fail(rw, r, refused(g, "play", "it", err))
 				return
 			}
 			w.played(rw, r, "")
@@ -205,7 +251,7 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 	}
 	if err := playTracks(ctx, g, tracks, k, wanted); err != nil {
 		log.Printf("play on %s: %v", g.Name, err)
-		fail(rw, r, g.Name+" didn't play it: "+reason(g, err)+".")
+		fail(rw, r, refused(g, "play", "it", err))
 		return
 	}
 	anchor := ""
@@ -213,6 +259,19 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 		anchor = "e" + at
 	}
 	w.played(rw, r, anchor)
+}
+
+// toldFavorite is e's favorite as g is to play it. A speaker looks a library file's title, artist and cover up in
+// its own index, so such a favorite's details name none; a room on its own has no index: it is told what the
+// favorite itself says, as Favorites shows it.
+func toldFavorite(g room, e entry) favorite {
+	f := *e.Fav
+	if g.Lone && !strings.Contains(f.Meta, "<dc:title>") {
+		kind := cmp.Or(audioTypes[strings.ToLower(path.Ext(f.URI))], "*")
+		f.Meta = trackDIDL(entry{ID: e.ID, Title: e.Title, Artist: e.Artist, Art: e.Art,
+			Res: &res{URL: f.URI, ProtocolInfo: "http-get:*:" + kind + ":*"}})
+	}
+	return f
 }
 
 // playFav plays the favorite id.
@@ -242,9 +301,9 @@ func (w *web) playFav(rw http.ResponseWriter, r *http.Request) {
 			fail(rw, r, e.Title+" is a shortcut to a page of a service, which only the Sonos app can open.")
 			return
 		}
-		if err := playFavorite(ctx, g, *e.Fav, wanted); err != nil {
+		if err := playFavorite(w.forRoom(ctx, r, g), g, toldFavorite(g, e), wanted); err != nil {
 			log.Printf("favorite on %s: %v", g.Name, err)
-			fail(rw, r, g.Name+" didn't play "+e.Title+": "+reason(g, err)+".")
+			fail(rw, r, refused(g, "play", e.Title, err))
 			return
 		}
 		w.played(rw, r, "e"+strconv.Itoa(i))
@@ -325,7 +384,7 @@ func (w *web) control(rw http.ResponseWriter, r *http.Request) {
 }
 
 // skipSteps are Quick skip's choices, in seconds; 0 is off.
-var skipSteps = []int{0, 5, 10, 15, 30, 60}
+var skipSteps = []int{0, 5, 10, 15, 30}
 
 // skipOf is the device's Quick skip (Settings): 0 for off, as at first.
 func skipOf(r *http.Request) int {
@@ -399,7 +458,7 @@ func (w *web) queue(rw http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		ctx := roomContext(r.Context(), g)
+		ctx := w.forRoom(r.Context(), r, g)
 		control := "http://" + g.Host + "/MediaServer/ContentDirectory/Control"
 		check := queueCheck(g, w.h.known)
 		p, err = browse(ctx, control, "Q:0", browseFilter, start, pageSize,
@@ -452,21 +511,21 @@ func (w *web) queueAdd(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
 		return
 	}
-	if g.Lone && s.Kind != kindServer { // as a play: before it takes the room's turn
-		fail(rw, r, g.Name+" didn't take it: "+lonePlayback+".")
+	if g.Lone && (s.Kind == kindSpotify || s.Kind == kindLibrary && w.files == nil) { // as a play: before its turn
+		fail(rw, r, g.Name+" cannot take it: "+cmp.Or(map[bool]string{true: loneSpotify}[s.Kind == kindSpotify], loneShare)+".")
 		return
 	}
 	wanted := always // Play next, Add to end of queue: in turn, but nothing stops them
 	if how == "now" || how == "replace" {
 		wanted = takeTurn(g) // as a play, as it's asked for: a newer one while the tracks load wins
 	}
-	ctx := roomContext(context.WithoutCancel(r.Context()), g) // the queue fills on after the answer
+	ctx := w.forRoom(context.WithoutCancel(r.Context()), r, g) // the queue fills on after the answer
 	if s.Kind == kindSpotify && r.FormValue("track") != "1" {
 		// A Spotify album or playlist whole: by its own link, one request however long (spotifyContainer).
 		if uri, meta, ok := w.sp.container(id, title); ok {
 			if err := queueContainer(ctx, g, uri, meta, how, wanted); err != nil {
 				log.Printf("queue on %s: %v", g.Name, err)
-				fail(rw, r, g.Name+" didn't take it: "+reason(g, err)+".")
+				fail(rw, r, refused(g, "take", "it", err))
 				return
 			}
 			w.played(rw, r, "")
@@ -514,7 +573,7 @@ func (w *web) queueAdd(rw http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		log.Printf("queue on %s: %v", g.Name, err)
-		fail(rw, r, g.Name+" didn't take it: "+reason(g, err)+".")
+		fail(rw, r, refused(g, "take", "it", err))
 		return
 	}
 	w.played(rw, r, "")

@@ -165,11 +165,54 @@ func grc(ctx context.Context, host, action, args string, names ...string) ([]str
 		"<InstanceID>0</InstanceID>"+args, names...)
 }
 
+// groupSet is the level Deck just gave a group, by the group's id, which stands for the group's volume for groupLag.
+// Every speaker of the group got that level, but the group's leader counts the others' in a moment later, and says a
+// level in between meanwhile: 26 on the way from 25 to 27. Asked right after, as the page is told at once and as the
+// next press of − or + counts from it, the leader's own word would show 26 and have that press end one short.
+// A level stands only for the speakers that got it: a group that is joined or left meanwhile is asked. And a change
+// to a group's volume takes its turn (mu), its reading and all its settings together, so two presses of + that come
+// at the same moment add two steps, not one twice.
+var groupSet sync.Map // group id → *groupVolume
+
+type groupVolume struct {
+	mu   sync.Mutex
+	last atomic.Pointer[setLevel]
+}
+
+type setLevel struct {
+	v       int
+	at      time.Time
+	players []string // the speakers that got it, sorted
+}
+
+var groupLag = 2 * time.Second
+
+// justSet is the level Deck gave g's speakers within groupLag, if they are the same speakers still.
+func justSet(g room) (int, bool) {
+	s, ok := groupSet.Load(g.ID)
+	if !ok {
+		return 0, false
+	}
+	last := &s.(*groupVolume).last
+	l := last.Load()
+	if l == nil {
+		return 0, false
+	}
+	if time.Since(l.at) >= groupLag {
+		last.CompareAndSwap(l, nil)
+		return 0, false
+	}
+	return l.v, slices.Equal(l.players, slices.Sorted(slices.Values(g.Players)))
+}
+
 // volume is the group's volume, or the room's own; -1 when unknown.
 func volume(ctx context.Context, g room) int {
 	var out []string
 	var err error
 	if g.Members > 0 {
+		if v, ok := justSet(g); ok {
+			return v
+		}
 		out, err = grc(ctx, g.Host, "GetGroupVolume", "", "CurrentVolume")
 	} else {
 		out, err = rc(ctx, g.Own, "GetVolume", "", "CurrentVolume")
@@ -187,8 +230,32 @@ func volume(ctx context.Context, g room) int {
 // setVolume sets the room's volume. A group's is absolute, unlike the Sonos app's: every speaker gets v itself,
 // side by side; one that doesn't answer doesn't keep the others from theirs.
 func setVolume(ctx context.Context, g room, v int) error {
-	d := "<DesiredVolume>" + strconv.Itoa(min(max(v, 0), 100)) + "</DesiredVolume>"
-	if g.Members == 0 {
+	return changeVolume(ctx, g, v, false)
+}
+
+// changeVolume sets the room's volume to v, or with step moves it by v from what it is. A group's change takes its
+// turn among the group's (groupSet): the level it reads is the one the change before it left.
+func changeVolume(ctx context.Context, g room, v int, step bool) error {
+	var gv *groupVolume
+	if g.Members > 0 {
+		s, _ := groupSet.LoadOrStore(g.ID, &groupVolume{})
+		gv = s.(*groupVolume)
+		gv.mu.Lock()
+		defer gv.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err // given up while it waited its turn
+		}
+	}
+	if step {
+		at := volume(ctx, g)
+		if at < 0 {
+			return errors.New("no volume from " + g.Name)
+		}
+		v += at
+	}
+	v = min(max(v, 0), 100)
+	d := "<DesiredVolume>" + strconv.Itoa(v) + "</DesiredVolume>"
+	if gv == nil {
 		_, err := rc(ctx, g.Own, "SetVolume", d)
 		return err
 	}
@@ -198,7 +265,13 @@ func setVolume(ctx context.Context, g room, v int) error {
 		wg.Go(func() { _, errs[i] = rc(ctx, p, "SetVolume", d) })
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		gv.last.Store(nil) // some speakers may have the new level, some the old: the leader is asked
+		return err
+	}
+	// What the group has now, whatever its leader says for a moment.
+	gv.last.Store(&setLevel{v: v, at: time.Now(), players: slices.Sorted(slices.Values(g.Players))})
+	return nil
 }
 
 // stepVolume moves the volume by d from what it is right now. A room on its own is asked for the step itself: a
@@ -209,11 +282,7 @@ func stepVolume(ctx context.Context, g room, d int) error {
 		_, err := rc(ctx, g.Own, "SetRelativeVolume", "<Adjustment>"+strconv.Itoa(d)+"</Adjustment>")
 		return err
 	}
-	v := volume(ctx, g)
-	if v < 0 {
-		return errors.New("no volume from " + g.Name)
-	}
-	return setVolume(ctx, g, v+d)
+	return changeVolume(ctx, g, d, true)
 }
 
 func muted(ctx context.Context, g room) bool {
@@ -288,6 +357,16 @@ func setMode(ctx context.Context, g room, m mode) error {
 	return err
 }
 
+// heldBack is the error for a link a room on its own can't play, which Deck doesn't send it: the error the room
+// would answer (notHere), with the link, for a reason in plain words (reason).
+type heldBack struct{ link string }
+
+func (e *heldBack) Error() string { return e.Unwrap().Error() }
+
+func (e *heldBack) Unwrap() error {
+	return &statusError{status: http.StatusInternalServerError, code: notHere}
+}
+
 // playsHere is nil when g can play every link of uris: a speaker, any; a room on its own, what it fetches itself, a
 // music server's file or a station's stream. Else the error such a room would answer. Asked before a queue is
 // emptied for what it would then refuse.
@@ -297,7 +376,7 @@ func playsHere(g room, uris ...string) error {
 	}
 	for _, u := range uris {
 		if !loneStream(u) {
-			return &statusError{status: http.StatusInternalServerError, code: notHere}
+			return &heldBack{link: u}
 		}
 	}
 	return nil
@@ -632,10 +711,14 @@ func playFavorite(ctx context.Context, g room, f favorite, wanted func() bool) e
 	if !wanted() {
 		return nil // overtaken: the newer one plays
 	}
-	if err := playsHere(g, f.URI); err != nil {
+	link := f.URI
+	if own, ok := ownFile(ctx, link); ok { // a file here, for a room on its own: by Deck's own address
+		link = own
+	}
+	if err := playsHere(g, link); err != nil {
 		return err
 	}
-	uri, md := esc(f.URI), esc(f.Meta)
+	uri, md := esc(link), esc(f.Meta)
 	container := false
 	for _, p := range []string{"x-rincon-cpcontainer:", "x-rincon-playlist:", "file:"} {
 		container = container || strings.HasPrefix(f.URI, p)

@@ -392,6 +392,7 @@ func browse(ctx context.Context, control, id, filter string, start, count int, p
 	total, _ := strconv.Atoi(out[2])
 	es := parse(out[0])
 	anyRate(ctx, es)
+	ownFiles(ctx, es)
 	return page{es, returned, total, out[3]}, nil
 }
 
