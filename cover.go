@@ -88,18 +88,25 @@ type coverFile struct {
 	made time.Time
 }
 
+// coverFetch shares a successful fetch with its waiting pages even when no copy can be kept.
+type coverFetch struct {
+	done chan struct{}
+	b    []byte
+	ext  string
+}
+
 type covers struct {
 	dir    string
 	limit  int64  // what the copies may take (-covers); past it, the oldest go; 0 keeps none
 	floor  uint64 // coverFloor; a test raises it
 	jobs   chan struct{}
 	mu     sync.Mutex
-	have   map[string]coverFile     // by key; files are renamed and deleted under mu
-	bytes  int64                    // their sizes, added up
-	busy   map[string]chan struct{} // the keys being fetched: closed when done
-	failed map[string]coverMiss     // a key → until when its cover isn't asked for again
-	from   map[string]*coverSource  // the devices covers come from, by address (host:port)
-	freed  chan struct{}            // closed, and made anew, when a device's place comes free
+	have   map[string]coverFile    // by key; files are renamed and deleted under mu
+	bytes  int64                   // their sizes, added up
+	busy   map[string]*coverFetch  // the keys being fetched
+	failed map[string]coverMiss    // a key → until when its cover isn't asked for again
+	from   map[string]*coverSource // the devices covers come from, by address (host:port)
+	freed  chan struct{}           // closed, and made anew, when a device's place comes free
 }
 
 // coverMiss is a cover not asked for again until until: one its device hasn't got (none), or didn't answer for.
@@ -125,7 +132,7 @@ func openCovers(dir string, limit int64) (*covers, error) {
 		return nil, err
 	}
 	cv := &covers{dir: dir, limit: limit, floor: coverFloor, jobs: make(chan struct{}, coverJobs),
-		have: map[string]coverFile{}, busy: map[string]chan struct{}{}, failed: map[string]coverMiss{}}
+		have: map[string]coverFile{}, busy: map[string]*coverFetch{}, failed: map[string]coverMiss{}}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -190,29 +197,34 @@ func (cv *covers) serve(rw http.ResponseWriter, r *http.Request, u string, c *ht
 			noArt(rw, m.none)
 			return
 		}
-		if done, ok := cv.busy[key]; ok { // another page asks for it already: its copy, once there
+		if job, ok := cv.busy[key]; ok { // another page asks for it already: share what comes
 			cv.mu.Unlock()
 			select {
-			case <-done:
+			case <-job.done:
+				if job.ext != "" {
+					sendCover(rw, job.b, job.ext)
+					return
+				}
 				continue
 			case <-r.Context().Done():
 				return
 			}
 		}
-		done := make(chan struct{})
-		cv.busy[key] = done
+		job := &coverFetch{done: make(chan struct{})}
+		cv.busy[key] = job
 		cv.mu.Unlock()
 		b, ext, err := cv.fetch(r.Context(), u, c, from)
 		if errors.Is(err, errLeft) { // gone before its turn: another page asking for it fetches it
 			cv.mu.Lock()
 			delete(cv.busy, key)
-			close(done)
+			close(job.done)
 			cv.mu.Unlock()
 			return
 		}
 		cv.mu.Lock()
 		switch {
 		case err == nil:
+			job.b, job.ext = b, ext
 			cv.keep(key, ext, b)
 		case errors.Is(err, errNoCover):
 			cv.failed[missKey] = coverMiss{time.Now().Add(coverRetry), true}
@@ -220,7 +232,7 @@ func (cv *covers) serve(rw http.ResponseWriter, r *http.Request, u string, c *ht
 			cv.failed[missKey] = coverMiss{time.Now().Add(coverSoon), false}
 		}
 		delete(cv.busy, key)
-		close(done)
+		close(job.done)
 		cv.mu.Unlock()
 		switch {
 		case err == nil:

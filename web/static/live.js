@@ -130,7 +130,6 @@
     if (!was || was.index !== s.index) markQueue(s.index);
     if (!was || was.key !== s.key) markTracks(s.key);
     if (!regroup(s.groups)) favs(s.favs);
-    controls(s);
   }
 
   // paintPlayer puts the state s on the player and Now Playing: show's, and again on a page read in place.
@@ -145,16 +144,19 @@
     each(".now-page .by", e => { e.textContent = by; e.hidden = !by; });
     each(".now-page .src", e => {
       // The source, the format (green when lossless), and for a room on a phone what its output does (in the
-      // warning color when it resamples; never green, which on this line says lossless): four parts, the first and
-      // third with the dots between.
-      const [src, fmt, dot, out] = e.children;
-      e.hidden = !s.source && !s.format && !s.output;
+      // warning color when it resamples; never green, which on this line says lossless), and in the warning color how
+      // many times that output ran out of sound: six parts, with the dots between the first and the second, the
+      // second and the third, and the output and the count.
+      const [src, fmt, dot, out, dotDry, dry] = e.children;
+      e.hidden = !s.source && !s.format && !s.output && !s.outputDry;
       src.textContent = s.source + (s.source && s.format ? " · " : "");
       fmt.textContent = s.format;
       fmt.classList.toggle("good", s.lossless);
       dot.textContent = s.output && (s.source || s.format) ? " · " : "";
       out.textContent = s.output || "";
       out.classList.toggle("warn", !!s.outputWarn);
+      dotDry.textContent = s.outputDry && (s.source || s.format || s.output) ? " · " : "";
+      dry.textContent = s.outputDry || "";
     });
     // The sleep timer: Now Playing's line while one runs, and its card in Room settings when that's this room's, with
     // what is left and the choice that covers it, as the page draws them. One that couldn't be read (-1, as a state
@@ -266,76 +268,6 @@
     if (!local || v < 0) text(".level", v >= 0 ? String(v) : "–");
     volumeBar(v >= 0, st.failed);
     each(".vslide", e => { if (v >= 0 && !local) { e.value = v; fill(e); } });
-  }
-
-  // Media controls, on a device that chose them (Settings › Media controls; data-media on the page): what plays, its
-  // cover and place, on the lock screen, in the media notification or Control Center, and on a keyboard's media keys;
-  // their play, pause, previous, next and seeking go to the room. A device shows them only for a page that plays
-  // audio, so the page plays silence (hush) while the room plays, and stops it while the room doesn't, so the device's
-  // own audio is free then: the controls stay, paused, for as long as the device keeps them. The silence starts with
-  // the room, as the page comes too: a browser allows that once Deck had a tap or key, also on the page before (Now
-  // Playing from the player, a folder, Settings). One that refuses it has it start at the page's first tap or key.
-  // Phones and tablets alone (a touch screen): a desktop has its own players' keys.
-  const ms = "mediaSession" in navigator && document.documentElement.hasAttribute("data-media") &&
-    matchMedia("(pointer: coarse)").matches && document.querySelector(".dock, .now-page") ? navigator.mediaSession : null;
-  let hush = null, hushed = false; // hushed: the silence has played, so the device shows the controls
-  let refused = false;             // the browser refused it (no tap or key yet): tried again at one, not before
-  // mediaActs: each device button's [whether the speaker takes it now, what it does].
-  const playing = () => !!st && st.playing;
-  const mediaActs = {
-    play: [() => !playing() && allowed("toggle"), () => { quiet(true, true); press("toggle"); }],
-    pause: [() => playing() && !st.stopOnly && allowed("toggle"), () => { quiet(false); press("toggle"); }],
-    stop: [() => playing() && !!st.stopOnly && allowed("toggle"), () => { quiet(false); press("toggle"); }],
-    previoustrack: [() => allowed("previous"), () => press("previous")],
-    nexttrack: [() => allowed("next"), () => press("next")],
-    seekbackward: [() => allowed("back"), () => press("back")],
-    seekforward: [() => allowed("forward"), () => press("forward")],
-    seekto: [() => allowed("seek"), d => send("/control", { do: "seek", to: String(Math.floor(d.seekTime)), back: location.pathname })],
-  };
-  let mediaKey = null, metadataKey = null;
-  // quiet plays the silence or stops it (on): with the room, or ahead of it, when the controls' Play or Pause is used.
-  // Refused (no tap or key yet), it waits for one (tapped: wake, or the controls' own Play), rather than ask again at
-  // the room's every change.
-  function quiet(on, tapped) {
-    if (!ms || !hush && !on) return;
-    if (!hush) {
-      hush = new Audio("/static/silence.m4a");
-      hush.loop = true;
-    }
-    if (on && hush.paused) {
-      if (refused && !tapped) return;
-      hush.play().then(() => { hushed = true; refused = false; },
-        e => { if (e.name === "NotAllowedError") refused = true; });
-    } else if (!on && !hush.paused) hush.pause();
-  }
-  function controls(s) {
-    if (!ms) return;
-    const title = s.failed ? s.room + " isn't answering" : s.title, artist = s.by || s.room;
-    const keyForMetadata = JSON.stringify([title, artist, s.album, s.cover]);
-    if (keyForMetadata !== metadataKey) {
-      ms.metadata = new MediaMetadata({
-        title, artist, album: s.album,
-        artwork: s.cover ? [{ src: new URL(s.cover, location.href).href, sizes: "512x512" }] : [],
-      });
-      metadataKey = keyForMetadata;
-    }
-    ms.playbackState = s.playing ? "playing" : "paused";
-    try { if (ms.setPositionState) ms.setPositionState(s.length ? { duration: s.length, position: place(), playbackRate: 1 } : undefined); } catch { }
-    // The device's buttons are the page's: one the speaker doesn't take now isn't there (no handler), and one asked
-    // all the same sends nothing (mediaActs checks again). Set anew only when that changes.
-    const on = Object.keys(mediaActs).filter(a => mediaActs[a][0]()), key = on.join();
-    if (key !== mediaKey) {
-      mediaKey = key;
-      for (const a in mediaActs) {
-        try { ms.setActionHandler(a, on.includes(a) ? d => { if (mediaActs[a][0]()) mediaActs[a][1](d); } : null); } catch { }
-      }
-    }
-    quiet(s.playing);
-  }
-  if (ms) {
-    // On a finger's lift, not its touch: a browser lets audio start there (pointerup, click), and on a key.
-    const wake = () => quiet(playing(), true);
-    for (const ev of ["pointerup", "click", "keydown"]) document.addEventListener(ev, wake, true);
   }
 
   // reread reads the page again and puts its main part, title and sidebar lists (with the logo) in place, as they
@@ -466,9 +398,9 @@
     };
   };
   const shut = () => { if (es) { es.close(); es = null; } };
-  // Hidden, the stream closes, unless the media controls show what plays, paused too: then the lock screen needs it.
+  // Hidden, the stream closes.
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) { if (!hushed) shut(); }
+    if (document.hidden) shut();
     else { open(); tick(); }
   });
   if (!document.hidden) open();
@@ -709,8 +641,8 @@
 
   // Settings' forms, in place. A row of choices has its pill slide to the one tapped at once, and back to the last
   // one Deck took when it doesn't take this one; Volume step and Quick skip need no more. The others (Search again,
-  // Spotify, the logo) bring the page's parts again in place (reread), nothing else moving; Appearance and Media
-  // controls reload, as the theme and the media controls are the page's own: either once the pill is there. A row's
+  // Spotify, the logo) bring the page's parts again in place (reread), nothing else moving; Appearance reloads,
+  // as the theme is the page's own, once the pill is there. A row's
   // choices go out one at a time, as a room's do: one tapped while another is on its way, while the pill slides or
   // while the page is read again waits for that, the latest alone (picking), so the choice shown is the last one
   // Deck got. A tap keeps what its own form sends, and the choice is lit on the row the page has now (shown), as
@@ -771,7 +703,7 @@
           await new Promise(done => setTimeout(done, Math.max(0, tap.at + quick - performance.now())));
           if (newer()) continue;
         }
-        if (/\/settings\/(theme|media)$/.test(action)) { location.reload(); return; }
+        if (/\/settings\/theme$/.test(action)) { location.reload(); return; }
         await reread();
         if (!newer()) return;
       }

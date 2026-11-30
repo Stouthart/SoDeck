@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
@@ -94,6 +95,13 @@ func TestTopology(t *testing.T) {
 	if len(topo.Groups) != 1 || topo.Groups[0].Name != "Living Room + 1" || len(topo.Groups[0].Players) != 2 ||
 		topo.Rooms[0].Host != "192.168.8.10:1400" {
 		t.Errorf("grouped: %+v", topo)
+	}
+	renamed, err := parseTopology(strings.Replace(grouped, `ZoneName="Kitchen"`, `ZoneName="Dining Room"`, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renamed.groupsKey() == topo.groupsKey() {
+		t.Error("renaming a room other than the leader doesn't tell open pages to read their room lists again")
 	}
 }
 
@@ -206,6 +214,10 @@ func swapLAN(f func(netip.Addr) bool) func() {
 	old := lanCheck.Swap(&f)
 	return func() { lanCheck.Store(old) }
 }
+
+type testTransport func(*http.Request) (*http.Response, error)
+
+func (f testTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // TestTooHigh: a track above 48 kHz can't play, and its row shows why, the format apart from the rest of its line.
 func TestTooHigh(t *testing.T) {

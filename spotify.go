@@ -384,6 +384,8 @@ func (sp *spotify) wait(ctx context.Context, l *spotifyLink) {
 		case err != nil:
 			if ctx.Err() == nil {
 				sp.finish(l, nil, "Spotify refused the sign-in: "+err.Error()+".")
+			} else {
+				sp.finish(l, nil, "The sign-in took too long. Link again to try once more.")
 			}
 			return
 		}

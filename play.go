@@ -396,24 +396,6 @@ func skipOf(r *http.Request) int {
 	return 0
 }
 
-// mediaOn: the device chose to show what plays in its media controls (Settings › Media controls); off at first, as
-// the silence it takes, while the room plays, pauses the device's other audio.
-func mediaOn(r *http.Request) bool {
-	c, err := r.Cookie("media")
-	return err == nil && c.Value == "on"
-}
-
-// setMedia keeps the device's choice of media controls.
-func (w *web) setMedia(rw http.ResponseWriter, r *http.Request) {
-	v := r.FormValue("media")
-	if v != "on" && v != "off" {
-		http.Error(rw, "Bad form.", http.StatusBadRequest)
-		return
-	}
-	setChoice(rw, r, "media", map[bool]string{true: "on", false: ""}[v == "on"])
-	done(rw, r, "media")
-}
-
 // setSkip keeps the device's Quick skip.
 func (w *web) setSkip(rw http.ResponseWriter, r *http.Request) {
 	n, err := strconv.Atoi(r.FormValue("skip"))

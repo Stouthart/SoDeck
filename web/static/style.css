@@ -782,10 +782,11 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 .now-page > :last-child { margin-bottom: auto; }
 
 /* The cover's room: as tall as the column is wide, less when the screen is shorter; the cover the largest square in
-   it. Then the 8 and 16px rhythm: 16 under the cover, 2 between the lines of text; by what's drawn, 24 from the text
+   it. Then the 8 and 16px rhythm, but for 20 under the cover, a little more room before its title, 2 between the
+   lines of text; by what's drawn, 24 from the text
    to the bar's line, 8 from it to the times, 16 from them to the round buttons (the text's line leaves 3 below its
    letters, the times' 5 above theirs and 3 below, the 20px slider has its 4px line in its middle). */
-.cover-fit { position: relative; container-type: size; flex: 0 1 100cqw; min-height: 160px; margin-bottom: var(--gap); }
+.cover-fit { position: relative; container-type: size; flex: 0 1 100cqw; min-height: 160px; margin-bottom: calc(var(--gap) + 4px); }
 
 .now-page .art {
   width: min(100cqw, 100cqh);
@@ -1185,11 +1186,6 @@ p.label { margin: 0 0 8px; }
 .ask { position: fixed; inset: 0; z-index: 10; height: fit-content; box-shadow: 0 0 0 100vmax var(--scrim); }
 
 .end { justify-content: flex-end; }
-
-/* A setting for a phone or tablet alone (a touch screen), as Media controls. */
-@media not (pointer: coarse) {
-  .touch { display: none; }
-}
 
 /* A control sent from the page, until the room answers. */
 .busy { opacity: .6; }

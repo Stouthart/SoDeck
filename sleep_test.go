@@ -106,7 +106,7 @@ func TestSleepTimer(t *testing.T) {
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	host := srv.Listener.Addr().String()
-	lead := room{ID: "RINCON_L", Name: "Living Room + 1", Host: host, Own: host, Players: []string{host}, Members: 2}
+	lead := room{ID: "RINCON_L", Name: "Living Room + 1", Host: host, Own: host, Players: []string{host}, Members: 1}
 	l := room{ID: "RINCON_L", Name: "Living Room", Host: host, Own: host, Players: []string{host}}
 	k := room{ID: "RINCON_K", Name: "Kitchen", Host: host, Own: host, Players: []string{host}}
 	study := room{ID: "RINCON_S", Name: "Study", Host: host, Own: host, Players: []string{host}}
@@ -143,6 +143,9 @@ func TestSleepTimer(t *testing.T) {
 		t.Error("the followed room's card is kept by its state: it has no seconds to count down from")
 	}
 	other := page("/rooms?room=" + study.ID)
+	if strings.Contains(other, "the timer stops every room in the group") {
+		t.Error("a room that isn't grouped has the group's warning")
+	}
 	if !strings.Contains(other, `id="sleep" data-sleep-seconds="1390"`) ||
 		!strings.Contains(other, `<span class="meta">24 min left</span>`) {
 		t.Error("another room's card: the minutes shown, and the seconds its countdown starts from")

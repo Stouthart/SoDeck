@@ -1,8 +1,15 @@
-<!-- 1.5 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 2.0 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 2.0 - November 2026
+
+- **Sturdier:** two presses of the volume count twice on a single Sonos room too; pages waiting for the same cover share it even when it can't be kept; a Spotify sign-in that runs out of time while awaiting a reply ends as it should. A renamed room in a group updates on open pages, and the sleep timer's group note shows with two rooms too.
+- **No media controls:** Deck no longer shows what plays on a phone's lock screen or in its media notification. It had to play silence on the device to do so, which paused the device's other audio and took over its volume buttons; a controller isn't a player, and SoLite, which is, has media controls of its own. Settings loses the card.
+- **A SoLite room is kept for a minute:** when SoLite is closed or turned off on its device, or the device drops off the network, Deck says the room isn't answering and keeps it for 60 seconds, long enough to install SoLite again and turn it on, when the room is back with no search; Deck's own search every five minutes in that minute doesn't send it away, but **Search again** does. After the minute Deck notices at its next read, within seconds, rather than at its next search of the network: the room leaves the rooms, and a page that had it moves on to the rooms there are. The room is back at the next search once SoLite is on, or at once with **Search again**.
+- **More of what a SoLite room's output does:** with SoLite 1.2, the line on Now Playing also names what the music plays to, after the rate, such as `Direct 96 kHz · Cayin RU7`, and in orange how many times the output ran out of sound in this track, such as `2 underruns`, only while there are any. The line is shorter too: `Direct 96 kHz`, where it read `Direct output 96 kHz`.
 
 ## 1.5 - November 2026
 

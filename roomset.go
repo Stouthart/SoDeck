@@ -346,7 +346,7 @@ func (w *web) roomSettings(rw http.ResponseWriter, r *http.Request) {
 		}
 		if g, ok := snap.Topo.group(id); ok {
 			followed, _, _ := chosenGroup(r, snap)
-			grouped, live = g.Members > 1, followed.ID == g.ID
+			grouped, live = g.Members > 0, followed.ID == g.ID
 			wg.Go(func() { left, readAt = sleepLeft(r.Context(), g), time.Now() })
 		}
 		vals, err = readRoom(r.Context(), open)

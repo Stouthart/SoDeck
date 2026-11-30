@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // TestSpotifyPage reads a getMetadata reply as Sonos's Spotify service sends it: a playlist as a container, a track
@@ -69,6 +71,45 @@ func TestSpotifyPage(t *testing.T) {
 		if _, ok := internetURL(u); ok {
 			t.Errorf("%s taken", u)
 		}
+	}
+}
+
+func TestSpotifyLinkTimeout(t *testing.T) {
+	old := internet
+	defer func() { internet = old }()
+	for _, replaced := range []bool{false, true} {
+		t.Run(map[bool]string{false: "expired", true: "replaced"}[replaced], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), linkEvery+time.Second)
+				defer cancel()
+				l := &spotifyLink{URL: "old page", uri: "https://spotify-v5.ws.sonos.com/smapi", cancel: cancel}
+				sp := &spotify{pending: l}
+				asked := false
+				internet = &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+					asked = true
+					if replaced {
+						sp.mu.Lock()
+						sp.pending = &spotifyLink{URL: "new page", cancel: func() {}}
+						sp.mu.Unlock()
+						cancel()
+					}
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				})}
+				sp.wait(ctx, l)
+				page, failed := sp.state()
+				if !asked {
+					t.Fatal("the timeout wasn't during a request")
+				}
+				if replaced {
+					if page != "new page" || failed != "" {
+						t.Errorf("the new sign-in was changed: %q, %q", page, failed)
+					}
+				} else if page != "" || !strings.Contains(failed, "took too long") {
+					t.Errorf("expired sign-in: page %q, failure %q", page, failed)
+				}
+			})
+		})
 	}
 }
 

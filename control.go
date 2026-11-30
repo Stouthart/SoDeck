@@ -165,7 +165,8 @@ func grc(ctx context.Context, host, action, args string, names ...string) ([]str
 		"<InstanceID>0</InstanceID>"+args, names...)
 }
 
-// groupSet is the level Deck just gave a group, by the group's id, which stands for the group's volume for groupLag.
+// groupSet keeps each group's volume changes in turn, a single room too, and the level Deck just gave a group,
+// by the group's id, which stands for the group's volume for groupLag.
 // Every speaker of the group got that level, but the group's leader counts the others' in a moment later, and says a
 // level in between meanwhile: 26 on the way from 25 to 27. Asked right after, as the page is told at once and as the
 // next press of − or + counts from it, the leader's own word would show 26 and have that press end one short.
@@ -234,17 +235,14 @@ func setVolume(ctx context.Context, g room, v int) error {
 }
 
 // changeVolume sets the room's volume to v, or with step moves it by v from what it is. A group's change takes its
-// turn among the group's (groupSet): the level it reads is the one the change before it left.
+// turn among the group's (groupSet), a single room too: the level it reads is the one the change before it left.
 func changeVolume(ctx context.Context, g room, v int, step bool) error {
-	var gv *groupVolume
-	if g.Members > 0 {
-		s, _ := groupSet.LoadOrStore(g.ID, &groupVolume{})
-		gv = s.(*groupVolume)
-		gv.mu.Lock()
-		defer gv.mu.Unlock()
-		if err := ctx.Err(); err != nil {
-			return err // given up while it waited its turn
-		}
+	s, _ := groupSet.LoadOrStore(g.ID, &groupVolume{})
+	gv := s.(*groupVolume)
+	gv.mu.Lock()
+	defer gv.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err // given up while it waited its turn
 	}
 	if step {
 		at := volume(ctx, g)
@@ -255,7 +253,8 @@ func changeVolume(ctx context.Context, g room, v int, step bool) error {
 	}
 	v = min(max(v, 0), 100)
 	d := "<DesiredVolume>" + strconv.Itoa(v) + "</DesiredVolume>"
-	if gv == nil {
+	if g.Members == 0 {
+		gv.last.Store(nil) // an earlier group's level no longer stands
 		_, err := rc(ctx, g.Own, "SetVolume", d)
 		return err
 	}

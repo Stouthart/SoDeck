@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -208,6 +210,64 @@ func TestCoverFetchesOnce(t *testing.T) {
 	}
 	if m := d.most.Load(); m > coverPerDevice {
 		t.Errorf("%d fetches at once from one device, want %d at most", m, coverPerDevice)
+	}
+}
+
+// Waiting pages share the fetched image even when no copy can be kept.
+func TestCoverFetchesOnceWithoutCopy(t *testing.T) {
+	for _, why := range []string{"disabled", "too large", "no space", "write failed"} {
+		t.Run(why, func(t *testing.T) {
+			cv, err := openCovers(t.TempDir(), 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cv.floor = 0
+			switch why {
+			case "disabled":
+				cv.limit = 0
+			case "too large":
+				cv.limit = 1
+			case "no space":
+				cv.floor = ^uint64(0)
+			case "write failed":
+				blocked := filepath.Join(cv.dir, "not-a-folder")
+				if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				cv.dir = blocked
+			}
+			synctest.Test(t, func(t *testing.T) {
+				hold := make(chan struct{})
+				var hits atomic.Int32
+				image := "\xff\xd8\xff\xe0" + strings.Repeat("j", 1000)
+				c := &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+					hits.Add(1)
+					<-hold
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header),
+						Body: io.NopCloser(strings.NewReader(image))}, nil
+				})}
+				var wg sync.WaitGroup
+				for range 5 {
+					wg.Go(func() {
+						rec := httptest.NewRecorder()
+						cv.serve(rec, httptest.NewRequest(http.MethodGet, "/art", nil), "http://192.168.8.10/c.jpg", c, nil)
+						if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/jpeg" ||
+							rec.Body.String() != image {
+							t.Errorf("shared cover: %d %q, %d bytes", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
+						}
+					})
+				}
+				synctest.Wait()
+				close(hold)
+				wg.Wait()
+				if n := hits.Load(); n != 1 {
+					t.Errorf("five waiting pages made %d fetches, want one", n)
+				}
+				if len(cv.have) != 0 {
+					t.Error("a copy was kept")
+				}
+			})
+		})
 	}
 }
 

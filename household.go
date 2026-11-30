@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -55,13 +54,13 @@ type household struct {
 	mu        sync.RWMutex
 	topo      topology
 	topoAt    time.Time
-	topoBusy  chan struct{}     // while a read of the grouping is under way: closed when done, which others wait for
-	player    string            // a player's "ip:port", to read the grouping from
-	lone      []room            // the SoLite players found: rooms beside the household's, never grouped
-	silent    map[string]int    // a room on its own, by id → the reads in a row it left unanswered (heard)
-	models    map[string]string // a room's model by its id
-	servers   []*server         // the UPnP servers, then the music library
-	favorites *server           // nil without a player
+	topoBusy  chan struct{}        // while a read of the grouping is under way: closed when done, which others wait for
+	player    string               // a player's "ip:port", to read the grouping from
+	lone      []room               // the SoLite players found: rooms beside the household's, never grouped
+	silent    map[string]time.Time // a room on its own, by id → when its reads in a row that went unanswered began (heard)
+	models    map[string]string    // a room's model by its id
+	servers   []*server            // the UPnP servers, then the music library
+	favorites *server              // nil without a player
 	scanned   time.Time
 	ready     chan struct{} // closed once the first search is done
 
@@ -90,17 +89,18 @@ func (h *household) speakers() []string {
 type node struct{ title, parent string }
 
 func newHousehold() *household {
-	return &household{models: map[string]string{}, silent: map[string]int{}, ready: make(chan struct{})}
+	return &household{models: map[string]string{}, silent: map[string]time.Time{}, ready: make(chan struct{})}
 }
 
-// loneSilent: the reads in a row a room on its own may leave unanswered before it counts as gone.
-const loneSilent = 3
+// loneGrace: how long a room on its own may go unanswered, its app closed or its device off the network, before it
+// counts as gone: long enough to install the app on the device again and turn it on, when it is back with no search.
+const loneGrace = 60 * time.Second
 
 // heard notes how a read of g went, for a room on its own: err is nil, or why it didn't answer. Such a room leaves
-// the rooms by itself, where a speaker's household tells of its own. One whose device refuses the connection is
-// off, its app closed: it goes at once. One that stays silent loneSilent reads in a row has left the network: it
-// goes then. An error it sent itself is an answer, and a read the page gave up says nothing. A room that went is
-// back at the next search that finds it; its pages come anew, with the rooms there are (liveState.Gone).
+// the rooms by itself, where a speaker's household tells of its own: after loneGrace of reads in a row that went
+// unanswered, a closed port or silence alike. Meanwhile it stays, failing, and an answer ends the wait. An error it
+// sent itself is an answer, and a read the page gave up says nothing. A room that went is back at the next search
+// that finds it; its pages come anew, with the rooms there are (liveState.Gone).
 func (h *household) heard(g room, err error) {
 	if !g.Lone || errors.Is(err, context.Canceled) {
 		return
@@ -111,7 +111,12 @@ func (h *household) heard(g room, err error) {
 		delete(h.silent, g.ID)
 		return
 	}
-	if h.silent[g.ID]++; h.silent[g.ID] < loneSilent && !errors.Is(err, syscall.ECONNREFUSED) {
+	first, waiting := h.silent[g.ID]
+	if !waiting {
+		h.silent[g.ID] = time.Now()
+		return
+	}
+	if time.Since(first) < loneGrace {
 		return
 	}
 	delete(h.silent, g.ID)
@@ -125,6 +130,28 @@ func (h *household) heard(g room, err error) {
 		h.lone = kept
 		log.Printf("%s is off: %v", g.Name, err)
 	}
+}
+
+// withWaiting is the rooms a search found, and with them those on their own held that it didn't find, for less than
+// loneGrace: their app is being installed again, and a search before it is on again must not send them away. A room
+// the search is the first to miss starts its wait there, as a read of it that failed would; one that has waited
+// longer than loneGrace is let go. silent is changed: it holds when each wait began.
+func withWaiting(found, held []room, silent map[string]time.Time) []room {
+	out := found
+	for _, r := range held {
+		if slices.ContainsFunc(found, func(f room) bool { return f.ID == r.ID }) {
+			continue
+		}
+		since, waiting := silent[r.ID]
+		if !waiting {
+			silent[r.ID] = time.Now()
+		} else if time.Since(since) >= loneGrace {
+			delete(silent, r.ID)
+			continue
+		}
+		out = append(out[:len(out):len(out)], r)
+	}
+	return out
 }
 
 // run searches at once and then every rescanAge until ctx is done.
@@ -166,9 +193,16 @@ func (h *household) wait(ctx context.Context, d time.Duration) {
 	}
 }
 
-// scan searches for Sonos players, SoLite rooms, and media servers. The Sonos household comes from the first
+// scan searches for Sonos players, SoLite rooms, and media servers, as Deck does by itself: a room on its own that
+// isn't answering, and isn't found, is kept for the wait it has (loneGrace). The Sonos household comes from the first
 // player that answers; the independent rooms and server descriptions are read side by side.
-func (h *household) scan(ctx context.Context) {
+func (h *household) scan(ctx context.Context) { h.search(ctx, true) }
+
+// searchAsked is the search a person asked for, with Search again: what it doesn't find is gone, a room on its own that
+// isn't answering too, however short a time it has been silent.
+func (h *household) searchAsked(ctx context.Context) { h.search(ctx, false) }
+
+func (h *household) search(ctx context.Context, keepWaiting bool) {
 	h.scanMu.Lock()
 	defer h.scanMu.Unlock()
 	start := time.Now()
@@ -284,6 +318,14 @@ func (h *household) scan(ctx context.Context) {
 	h.mu.Lock()
 	if house.player != "" {
 		h.topo, h.topoAt, h.player, h.favorites = house.topo, time.Now(), house.player, house.favorites
+	}
+	for _, r := range lone {
+		delete(h.silent, r.ID) // found: it answered, whatever its reads said before
+	}
+	if keepWaiting {
+		lone = withWaiting(lone, h.lone, h.silent)
+	} else {
+		clear(h.silent) // what a person asked to search for again starts over: nothing waits
 	}
 	h.lone = lone
 	h.servers = servers

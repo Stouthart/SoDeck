@@ -9,7 +9,7 @@
 {{else}}{{with .Now}}<div class="cover-fit">{{template "cover" .Cover}}</div>
 <h2{{if .Failed}} class="warn"{{end}}>{{if .Failed}}{{.Room}} isn't answering{{else}}{{.Title}}{{end}}</h2>
 <p class="meta by"{{if not (join2 .By .Album)}} hidden{{end}}>{{join2 .By .Album}}</p>
-<p class="meta src"{{if not (or .Source .Format .Output)}} hidden{{end}}><span>{{.Source}}{{if and .Source .Format}} · {{end}}</span><span{{if .Lossless}} class="good"{{end}}>{{.Format}}</span><span>{{if and .Output (or .Source .Format)}} · {{end}}</span><span{{if .OutputWarn}} class="warn"{{end}}>{{.Output}}</span></p>
+<p class="meta src"{{if not (or .Source .Format .Output .OutputDry)}} hidden{{end}}><span>{{.Source}}{{if and .Source .Format}} · {{end}}</span><span{{if .Lossless}} class="good"{{end}}>{{.Format}}</span><span>{{if and .Output (or .Source .Format)}} · {{end}}</span><span{{if .OutputWarn}} class="warn"{{end}}>{{.Output}}</span><span>{{if and .OutputDry (or .Source .Format .Output)}} · {{end}}</span><span class="warn">{{.OutputDry}}</span></p>
 <p class="meta sleep"{{if le .Sleep 0}} hidden{{end}}><a href="{{$.RoomsLink}}#sleep">Stops in <span>{{if gt .Sleep 0}}{{.Sleep}}{{end}}</span> min</a></p>
 <progress value="{{.Elapsed}}" max="{{or .Length 1}}"{{if .Length}} aria-hidden="true"{{else}} hidden{{end}}></progress>
 <input class="seek" type="range" min="0" max="{{or .Length 1}}" value="{{.Elapsed}}" step="1" aria-label="Position" aria-valuetext="{{clock .Elapsed}} of {{clock .Length}}" hidden>
@@ -87,13 +87,6 @@
 <form class="segs" method="post" action="/settings/skip" aria-label="Quick skip"><input type="hidden" name="back" value="{{.Here}}">
 {{range skips}}<button class="seg{{if eq . $.Skip}} on{{end}}" name="skip" value="{{.}}" aria-pressed="{{eq . $.Skip}}">{{if .}}{{.}} s{{else}}Off{{end}}</button>
 {{end}}</form>
-</section>
-<section class="section touch" id="media">
-<h2 id="media-title">Media controls</h2>
-<p class="meta">What plays, on this device's lock screen while Deck is open. To show it, Deck plays silence here: other audio pauses, and the volume buttons don't change the room.</p>
-<form class="segs" method="post" action="/settings/media" aria-labelledby="media-title"><input type="hidden" name="back" value="{{.Here}}">
-<button class="seg{{if not .Media}} on{{end}}" name="media" value="off" aria-pressed="{{not .Media}}">Off</button><button class="seg{{if .Media}} on{{end}}" name="media" value="on" aria-pressed="{{.Media}}">On</button>
-</form>
 </section>
 <section class="section" id="appearance">
 <h2 id="appearance-title">Appearance</h2>

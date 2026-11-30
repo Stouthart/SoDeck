@@ -115,12 +115,16 @@ func isPlayer(host string) bool {
 	return err == nil && onLAN(a)
 }
 
-// groupsKey is the grouping in short: each group's leader, name and players, hashed. It changes when rooms are
-// grouped anew, here or elsewhere, or renamed: open pages then read their room lists again (live.js).
+// groupsKey is the grouping in short: each group's leader, name and players, and every room's id and name, hashed.
+// It changes when rooms are grouped anew, here or elsewhere, or renamed: open pages then read their room lists
+// again (live.js).
 func (t topology) groupsKey() string {
 	h := fnv.New64a()
 	for _, g := range t.Groups {
 		h.Write([]byte(g.ID + "\x00" + g.Name + "\x00" + strings.Join(g.Players, ",") + "\x01"))
+	}
+	for _, r := range t.Rooms {
+		h.Write([]byte(r.ID + "\x00" + r.Name + "\x02"))
 	}
 	return strconv.FormatUint(h.Sum64(), 36)
 }

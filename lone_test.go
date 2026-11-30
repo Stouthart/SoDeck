@@ -294,6 +294,72 @@ func TestStepVolume(t *testing.T) {
 	}
 }
 
+func TestSingleVolumeConcurrent(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	old := lan
+	defer func() { lan = old }()
+	g := room{ID: t.Name(), Name: "Kitchen", Host: "192.168.8.10:1400", Own: "192.168.8.10:1400"}
+	defer groupSet.Delete(g.ID)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	var level atomic.Int32
+	level.Store(25)
+	hold, reads := make(chan struct{}), make(chan struct{}, 2)
+	lan = &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		service, action, _ := strings.Cut(strings.Trim(r.Header["SOAPACTION"][0], `"`), "#")
+		out := ""
+		switch action {
+		case "GetVolume":
+			n := level.Load()
+			reads <- struct{}{}
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+			out = "<CurrentVolume>" + strconv.Itoa(int(n)) + "</CurrentVolume>"
+		case "SetVolume":
+			n, err := strconv.Atoi(fields(body, "DesiredVolume")["DesiredVolume"])
+			if err != nil {
+				return nil, err
+			}
+			level.Store(int32(n))
+		}
+		reply := envelope + `<u:` + action + `Response xmlns:u="` + service + `">` + out +
+			`</u:` + action + `Response></s:Body></s:Envelope>`
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(reply))}, nil
+	})}
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			if err := stepVolume(ctx, g, 2); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	select {
+	case <-reads:
+	case <-ctx.Done():
+		wg.Wait()
+		t.Fatal("neither press read the volume")
+	}
+	// With the lock, the second read must wait for the first change to finish.
+	select {
+	case <-reads:
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(hold)
+	wg.Wait()
+	if got := level.Load(); got != 29 {
+		t.Errorf("two steps of 2 from 25 set %d, want 29", got)
+	}
+}
+
 // A group's leader says the group's old volume for a moment after every speaker got a new one: what Deck set stands
 // meanwhile, for what shows and for the next press of − or +, which counts from it; after that the leader's word.
 // Two presses at the same moment each take their turn and add two steps. The level stands for the speakers that got
@@ -384,8 +450,9 @@ func TestGroupVolumeJustSet(t *testing.T) {
 	}
 }
 
-// A room on its own leaves by itself: at once when its device refuses the connection, after three silent reads in a
-// row otherwise; an answer in between, also an error of its own, starts the count anew. A speaker's room never does.
+// A room on its own leaves by itself, but only after loneGrace of reads in a row that went unanswered, a refused
+// connection (its app closed, as while it is installed again) or silence alike; an answer in between, also an error
+// of its own, ends the wait. A speaker's room never leaves this way.
 func TestHeard(t *testing.T) {
 	defer swapLAN(func(netip.Addr) bool { return true })()
 	srv := httptest.NewServer(http.NotFoundHandler())
@@ -396,24 +463,72 @@ func TestHeard(t *testing.T) {
 	h := newHousehold()
 	h.lone = []room{phone, other}
 	silence := errors.New("no answer in time")
-	for _, err := range []error{silence, silence, nil, silence, &statusError{status: 500, code: 701}, silence, silence} {
-		h.heard(phone, err)
+	for _, err := range []error{silence, silence, silence, silence} {
+		h.heard(phone, err) // many reads, but within the wait
 	}
 	if len(h.lone) != 2 {
-		t.Fatalf("two silent reads, twice: %+v", h.lone)
+		t.Fatalf("silent reads within the wait: %+v", h.lone)
 	}
+	h.heard(phone, nil) // an answer ends the wait
+	h.heard(phone, silence)
+	h.silent["P"] = time.Now().Add(-loneGrace + 10*time.Second) // ten seconds short of it
+	h.heard(phone, silence)
+	if len(h.lone) != 2 {
+		t.Fatalf("ten seconds before the wait is over: %+v", h.lone)
+	}
+	h.heard(phone, &statusError{status: 500, code: 701}) // an error it sent itself is an answer
+	if _, waiting := h.silent["P"]; waiting {
+		t.Error("an answer of its own didn't end the wait")
+	}
+	h.heard(phone, silence)
+	h.silent["P"] = time.Now().Add(-loneGrace - time.Second)
 	h.heard(room{ID: "P", Name: "Beam"}, silence) // a speaker's room of the same id: not counted
 	h.heard(phone, context.Canceled)              // a read the page gave up
-	if h.heard(phone, silence); len(h.lone) != 1 || h.lone[0].ID != "Q" {
-		t.Fatalf("three silent reads in a row: %+v", h.lone)
+	if len(h.lone) != 2 {
+		t.Fatalf("not counted, yet gone: %+v", h.lone)
 	}
+	if h.heard(phone, silence); len(h.lone) != 1 || h.lone[0].ID != "Q" {
+		t.Fatalf("after the wait: %+v", h.lone)
+	}
+	// A closed port is silence like the rest: the room waits, and goes after the wait.
 	h.lone = []room{phone, other}
 	n := readNow(context.Background(), phone, nil, "", false, nil)
 	if !n.Failed || n.err == nil {
 		t.Fatalf("a read of a closed port: %+v", n)
 	}
+	if h.heard(phone, n.err); len(h.lone) != 2 {
+		t.Fatalf("a refused connection (%v), the first read: %+v", n.err, h.lone)
+	}
+	h.silent["P"] = time.Now().Add(-loneGrace - time.Second)
 	if h.heard(phone, n.err); len(h.lone) != 1 || h.lone[0].ID != "Q" {
-		t.Errorf("a refused connection (%v): %+v", n.err, h.lone)
+		t.Errorf("a refused connection (%v), after the wait: %+v", n.err, h.lone)
+	}
+}
+
+// A search that doesn't find a room on its own holds it for loneGrace, from the first time it was missed, by a read or
+// by a search; one that has waited longer it lets go; a room it finds is its own, wherever it was.
+func TestWithWaiting(t *testing.T) {
+	a, b, c, d := room{ID: "A"}, room{ID: "B"}, room{ID: "C"}, room{ID: "D"}
+	moved := room{ID: "A", Host: "192.168.1.30:1400"}
+	silent := map[string]time.Time{
+		"A": time.Now(),                               // found, at another address: the found one stands
+		"B": time.Now().Add(-10 * time.Second),        // waiting: stays
+		"C": time.Now().Add(-loneGrace - time.Second), // waited too long: goes
+	}
+	got := withWaiting([]room{moved}, []room{a, b, c, d}, silent)
+	if len(got) != 3 || got[0].Host != moved.Host || got[1].ID != "B" || got[2].ID != "D" {
+		t.Fatalf("rooms after a search: %+v", got)
+	}
+	if _, waiting := silent["D"]; !waiting {
+		t.Error("a room the search missed first didn't start its wait")
+	}
+	if _, waiting := silent["C"]; waiting {
+		t.Error("a room let go kept its wait")
+	}
+	// Missed again a search later, after the wait: gone.
+	silent["D"] = time.Now().Add(-loneGrace - time.Second)
+	if got := withWaiting(nil, []room{d}, silent); len(got) != 0 {
+		t.Errorf("a room missed twice, a minute apart: %+v", got)
 	}
 }
 
@@ -433,21 +548,33 @@ func TestReadModelsWithNewRoom(t *testing.T) {
 	}
 }
 
-// What a room on its own says its output does, in its own screen's words; nothing while it doesn't tell.
+// What a room on its own says its output does, in its own screen's words, with the name of what it plays to when it
+// tells one; nothing while it doesn't tell.
 func TestLoneOutput(t *testing.T) {
 	for _, c := range []struct {
-		source, out, direct, want string
-		warn                      bool
+		source, out, direct, name, want string
+		warn                            bool
 	}{
-		{"96000", "96000", "1", "Direct output 96 kHz", false},
-		{"44100", "44100", "0", "Output 44.1 kHz", false},
-		{"44100", "48000", "0", "Output 48 kHz", true},
-		{"44100", "0", "0", "", false},
-		{"0", "0", "0", "", false},
-		{"", "", "", "", false}, // a speaker, or a SoLite from before it told
+		{"96000", "96000", "1", "", "Direct 96 kHz", false},
+		{"96000", "96000", "1", "Cayin RU7", "Direct 96 kHz · Cayin RU7", false},
+		{"44100", "44100", "0", "", "Output 44.1 kHz", false},
+		{"44100", "48000", "0", "Noble FoKus Prestige Encore", "Output 48 kHz · Noble FoKus Prestige Encore", true},
+		{"44100", "48000", "0", "  ", "Output 48 kHz", true}, // a name of spaces is none
+		{"44100", "0", "0", "Cayin RU7", "", false},          // no rate, no line: the name alone says nothing
+		{"0", "0", "0", "", "", false},
+		{"", "", "", "", "", false}, // a speaker, or a SoLite from before it told
 	} {
-		if got, warn := loneOutput(c.source, c.out, c.direct); got != c.want || warn != c.warn {
+		if got, warn := loneOutput(c.source, c.out, c.direct, c.name); got != c.want || warn != c.warn {
 			t.Errorf("%+v: %q, %v", c, got, warn)
+		}
+	}
+}
+
+// How many times a room on its own's output ran out of sound, in the screen's words; nothing for none.
+func TestLoneDry(t *testing.T) {
+	for count, want := range map[string]string{"": "", "0": "", "-1": "", "x": "", "1": "1 underrun", "2": "2 underruns", "14": "14 underruns"} {
+		if got := loneDry(count); got != want {
+			t.Errorf("loneDry(%q) = %q, want %q", count, got, want)
 		}
 	}
 }

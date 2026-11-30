@@ -106,7 +106,6 @@ type view struct {
 	Plays     bool   // the room plays its queue: clearing it stops the music
 	Covers    string // Settings: the covers' copies, how many and how much
 	CoversAre string // its color: good while copies are kept, warn while the drive is too full for new ones
-	Media     bool   // the device shows what plays in its media controls (Settings › Media controls; live.js)
 	Act       *entry // the entry whose queue choices show as a page (?act=, without the script), or nil
 	ActBack   string // this page without them, where those choices come back to
 	Library   bool   // the Music library's top level: its Scan for new content (a header icon, or a row in the ⋮ panel)
@@ -312,7 +311,7 @@ func newWeb(h *household, st *store, poll time.Duration) *web {
 	cv, err := openCovers(filepath.Join(st.dir, "covers"), mustSize(coverLimit))
 	if err != nil { // covers are still sent, but not kept
 		log.Printf("cover copies: %v", err)
-		cv = &covers{jobs: make(chan struct{}, coverJobs), have: map[string]coverFile{}, busy: map[string]chan struct{}{},
+		cv = &covers{jobs: make(chan struct{}, coverJobs), have: map[string]coverFile{}, busy: map[string]*coverFetch{},
 			failed: map[string]coverMiss{}}
 	}
 	return &web{h: h, sp: sp, covers: cv, favicon: favicon, st: st, live: newLive(h, poll), tpl: tpl, static: http.FileServerFS(static),
@@ -342,7 +341,6 @@ func (w *web) routes() http.Handler {
 	mux.HandleFunc("POST /settings/theme", w.setTheme)
 	mux.HandleFunc("POST /settings/step", w.setStep)
 	mux.HandleFunc("POST /settings/skip", w.setSkip)
-	mux.HandleFunc("POST /settings/media", w.setMedia)
 	mux.HandleFunc("POST /settings/logo", w.uploadLogo)
 	mux.HandleFunc("POST /settings/logo/show", w.showLogo)
 	mux.HandleFunc("POST /settings/logo/remove", w.removeLogo)
@@ -367,9 +365,6 @@ func (w *web) routes() http.Handler {
 	mux.HandleFunc("POST /queue/clear", w.clearQueue)
 	mux.HandleFunc("POST /queue/add", w.queueAdd)
 	mux.Handle("GET /static/{file}", http.StripPrefix("/static", http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, ".m4a") { // the media controls' silence, as every browser plays it
-			rw.Header().Set("Content-Type", "audio/mp4")
-		}
 		if r.URL.Query().Get("v") == w.assetHash {
 			rw.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
@@ -452,7 +447,7 @@ func (w *web) start(r *http.Request, page string, work func(snapshot)) (view, sn
 	ctx := r.Context()
 	w.h.wait(ctx, firstWait)
 	snap := w.h.snapshot(ctx)
-	v := view{Page: page, Here: r.URL.RequestURI(), Searching: !snap.Scanned, Skip: skipOf(r), Media: mediaOn(r)}
+	v := view{Page: page, Here: r.URL.RequestURI(), Searching: !snap.Scanned, Skip: skipOf(r)}
 	if lg, _ := w.st.logo(); lg.File != "" { // the logo, unless this device hides it
 		v.LogoV, v.LogoOn, v.LogoIs = "/logo?v="+lg.V, !logoHidden(r), logoKind(lg)
 		if v.LogoOn {
@@ -784,7 +779,7 @@ func (w *web) chooseRoom(rw http.ResponseWriter, r *http.Request) {
 // refresh searches the network again, then goes back. The search runs to its end also when the page that asked
 // leaves meanwhile: one broken off would find half of what there is, and the rest would count as gone.
 func (w *web) refresh(rw http.ResponseWriter, r *http.Request) {
-	w.h.scan(context.WithoutCancel(r.Context()))
+	w.h.searchAsked(context.WithoutCancel(r.Context()))
 	done(rw, r, "network")
 }
 
