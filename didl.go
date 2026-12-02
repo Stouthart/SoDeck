@@ -27,7 +27,7 @@ func roomContext(ctx context.Context, g room) context.Context {
 }
 
 // anyRate gives es to a room that plays any rate, when ctx is for one: each track in its file's own form, the
-// first supported link the server names, and none of them too high.
+// first supported link the server names, with DSD still held back.
 func anyRate(ctx context.Context, es []entry) {
 	if ctx.Value(anyRateKey{}) == nil {
 		return
@@ -154,7 +154,7 @@ func join(sep string, parts ...string) string {
 }
 
 // entry is a container or track from a Browse. Res is the first resource Sonos can play, else the first; Top is the
-// first link a lone room can fetch, whatever its rate (Any, set by anyRate); Fav is
+// first non-DSD link a lone room can fetch, whatever its rate (Any, set by anyRate); Fav is
 // set for a Sonos favorite. File is the title as the server gave it when it's the file's name, which Title shows as a
 // name (fileTitle); a speaker gets it back as it was.
 type entry struct {
@@ -174,6 +174,36 @@ type entry struct {
 // no URI: it can't be played over UPnP.
 type favorite struct{ URI, Meta string }
 
+// A favorite plays its own URI, not another resource its saved metadata may also name.
+func (f favorite) dsd() bool {
+	if (res{URL: f.URI}).dsd() {
+		return true
+	}
+	if f.URI == "" || !plainText(f.Meta) {
+		return false
+	}
+	var md struct {
+		Resources []struct {
+			URL      string `xml:",chardata"`
+			Protocol string `xml:"protocolInfo,attr"`
+			Rate     string `xml:"sampleFrequency,attr"`
+		} `xml:"item>res"`
+	}
+	if err := xml.Unmarshal([]byte(f.Meta), &md); err != nil {
+		return false
+	}
+	uri := strings.ReplaceAll(f.URI, "%20", " ")
+	for _, r := range md.Resources {
+		if strings.ReplaceAll(strings.TrimSpace(r.URL), "%20", " ") == uri {
+			hz, _ := strconv.Atoi(r.Rate)
+			if (res{URL: f.URI, ProtocolInfo: r.Protocol, Hz: hz}).dsd() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Acts: the ⋮ menu's queue choices apply: an album or a playlist, or a track that plays; not a favorite.
 func (e entry) Acts() bool {
 	if e.Fav != nil {
@@ -185,12 +215,47 @@ func (e entry) Acts() bool {
 	return e.Playable()
 }
 
-// Playable: Sonos can play it.
+// Playable: the room can play it. A Sonos room, what it takes (maxHz); a room on its own, a file at any rate, but no DSD.
 func (e entry) Playable() bool {
 	if e.Fav != nil {
-		return e.Fav.URI != ""
+		return e.Fav.URI != "" && (!e.Any || !e.dsd())
 	}
-	return e.Res != nil && e.Res.URL != "" && (e.Any || e.Res.Hz <= maxHz)
+	if e.Res == nil || e.Res.URL == "" {
+		return false
+	}
+	if e.Any {
+		return !e.dsd()
+	}
+	return e.Res.Hz <= maxHz
+}
+
+// dsd: a DSD file (DSF or DFF), by its rate (1 MHz and up), its MIME type or its file's extension. Android has no
+// reader for it, so a room on its own (SoLite) can't play it.
+func (e entry) dsd() bool {
+	if e.Container {
+		return false
+	}
+	if e.Fav != nil {
+		return e.Fav.dsd()
+	}
+	return e.Res != nil && e.Res.dsd()
+}
+
+func (r res) dsd() bool {
+	if r.Hz >= 1_000_000 {
+		return true
+	}
+	if p := strings.Split(r.ProtocolInfo, ":"); len(p) > 2 {
+		m := strings.ToLower(p[2])
+		if strings.Contains(m, "dsf") || strings.Contains(m, "dff") || strings.Contains(m, "dsd") {
+			return true
+		}
+	}
+	u := strings.ToLower(r.URL)
+	if i := strings.IndexAny(u, "?#"); i >= 0 {
+		u = u[:i]
+	}
+	return strings.HasSuffix(u, ".dsf") || strings.HasSuffix(u, ".dff")
 }
 
 // Detail is a row's line under its title: the artist, or a container's size, or for a track also its format and
@@ -219,17 +284,32 @@ func (e entry) Detail() string {
 
 // TooHigh: a track above what Sonos plays over UPnP (48 kHz), listed for a room held to that. Its format is why it
 // can't play, so a row shows it in the warning color.
-func (e entry) TooHigh() bool { return !e.Container && !e.Any && e.Res != nil && e.Res.Hz > maxHz }
+func (e entry) TooHigh() bool {
+	if e.Container {
+		return false
+	}
+	if e.Any { // a room on its own plays any rate: only DSD is more than it takes
+		return e.dsd()
+	}
+	if e.Fav != nil || e.Res == nil {
+		return false
+	}
+	return e.Res.Hz > maxHz
+}
 
-// around is a too-high track's detail line in two parts, the format apart, last: "Artist · 5:40 · ", the format.
+// around is an unsupported track's detail line in two parts, the format apart, last: "Artist · 5:40 · ", the format.
 type around struct{ Before, Format string }
 
 func (e entry) Around() around {
-	a := around{Format: e.Res.format("")}
+	a := around{}
 	length := ""
-	if s := seconds(e.Res.Duration); s > 0 {
-		length = clock(s)
+	if e.Res != nil {
+		a.Format = e.Res.format("")
+		if s := seconds(e.Res.Duration); s > 0 {
+			length = clock(s)
+		}
 	}
+	a.Format = cmp.Or(a.Format, "DSD")
 	if before := join(" · ", e.Artist, length); before != "" {
 		a.Before = before + " · "
 	}
@@ -356,7 +436,7 @@ func parseDIDL(doc string, check func(string) string) []entry {
 				if playable == nil && r.URL != "" && hz <= maxHz { // one whose link was refused leaves room for the next
 					playable = r
 				}
-				if top == nil && loneStream(r.URL) {
+				if top == nil && loneStream(r.URL) && !r.dsd() {
 					top = r
 				}
 			}

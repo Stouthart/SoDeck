@@ -1,8 +1,15 @@
-<!-- 2.0 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 2.1 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 2.1 - December 2026
+
+- **The bar's dot where the fill is:** the dot of Now Playing's bar sat on the whole second before the blue fill it belongs to, up to a second behind, which a short track showed plainly. It is now where the fill is, and moves four times a second while the track plays. A drag still seeks to the second, and the arrow keys on the bar move one second each (ten with ⇧ or Page Up and Page Down), even on a short track; the keyboard's focus shows as a soft ring on the dot, on the volume and the other levels too, not as a frame around the bar; the volume and the levels take the keyboard once touched, as the bar does. Starting a drag cancels any key seek that has not gone out yet.
+- **The bar comes sooner with a SoLite room:** a room that has only just been told to play has no length for a moment, and Deck read it again only at its next interval, so the bar could come five seconds late. While a track that plays has no length yet, Deck reads the room again every half second, up to eight times; a Sonos room that starts slowly gains from it too.
+- **DSD isn't offered to a SoLite room:** Android has no reader for DSD, so a DSF or DFF file grays out for a SoLite room with its format in the warning color, as a track too high for a Sonos room does, and the queue choices leave it out. If the server offers a playable form of that track, Deck uses it. Favorites and shared files keep the same guard; a file known only by its extension still shows "DSD" as the reason. A Sonos room is as it was.
+- **Chosen source in view:** without the sidebar, the chip of the source you opened scrolls itself into view in a browser that supports it, as Edge does, rather than waiting past the end of the row. Elsewhere the row starts at the left, as before.
 
 ## 2.0 - November 2026
 

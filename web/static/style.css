@@ -416,8 +416,9 @@ input[type="file"]::file-selector-button {
 }
 
 /* A chip that's chosen. A chosen segment (Settings, a room's settings) has the same wash and edge, as the pill on its
-   row's track (below). */
-.chip.on { background: var(--chosen); border-color: var(--accent); color: var(--accent-text); }
+   row's track (below). Each source is a new page, whose chips start at the left: the chosen one scrolls itself into
+   view where the browser knows scroll-initial-target (Chromium); where it doesn't, the row stays as it was. */
+.chip.on { background: var(--chosen); border-color: var(--accent); color: var(--accent-text); scroll-initial-target: nearest; }
 
 /* Favorites, the heart before the servers: a round chip with an icon in place of a name, an outline also while
    chosen, when it's green (below). */
@@ -1235,6 +1236,14 @@ p.label { margin: 0 0 8px; }
   border-radius: 50%;
   background: var(--accent);
 }
+
+/* A slider's keyboard focus (the seek bar, which has the keyboard once it is touched, and the levels) shows as a soft
+   ring on the dot, not as the frame (:focus-visible's outline) around the whole bar. */
+:is(.seek, .range):focus-visible { outline: none; }
+
+:is(.seek, .range):focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent); }
+
+:is(.seek, .range):focus-visible::-moz-range-thumb { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent); }
 
 /* On a touch screen the seek bar and the levels take a finger: 40px tall to grab, a 20px knob, the 4px line where
    it was (the margins give back the 20px they grow by). */

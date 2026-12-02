@@ -626,3 +626,44 @@ func TestSlowReads(t *testing.T) {
 		t.Errorf("the rest, asked at every one of 14 reads: %v", f.asked)
 	}
 }
+
+// TestNextReadWhileLoading: a track that plays and has no length yet is read again soon, a few times, then at the
+// usual interval.
+func TestNextReadWhileLoading(t *testing.T) {
+	l := newLive(nil, 5*time.Second)
+	read := time.Now()
+	for name, c := range map[string]struct {
+		quick int
+		since time.Duration // from the read's start to now
+		want  time.Duration
+	}{
+		"not loading":                 {0, 0, 5 * time.Second},
+		"first read of a loading one": {1, 0, quickEvery},
+		"last quick read":             {quickReads, 0, quickEvery},
+		"past the budget":             {quickReads + 1, 0, 5 * time.Second},
+		"the read took 300 ms":        {1, 300 * time.Millisecond, 200 * time.Millisecond},
+		"the read took longer":        {1, time.Second, 0},
+	} {
+		w := &watcher{was: liveState{Playing: true}, at: read, quick: c.quick}
+		if got := l.next(w, read, read.Add(c.since)); got != c.want {
+			t.Errorf("%s: next read in %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+func TestLoading(t *testing.T) {
+	for name, c := range map[string]struct {
+		s    liveState
+		want bool
+	}{
+		"playing, no length yet": {liveState{Playing: true}, true},
+		"playing with a length":  {liveState{Playing: true, Length: 200}, false},
+		"paused":                 {liveState{}, false},
+		"failed":                 {liveState{Playing: true, Failed: true}, false},
+		"gone":                   {liveState{Playing: true, Gone: true}, false},
+	} {
+		if got := loading(c.s); got != c.want {
+			t.Errorf("%s: loading %v, want %v", name, got, c.want)
+		}
+	}
+}

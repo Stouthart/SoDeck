@@ -167,7 +167,7 @@ func ownFile(ctx context.Context, link string) (string, bool) {
 func ownFiles(ctx context.Context, es []entry) {
 	for i := range es {
 		if e := &es[i]; !e.Container && e.Res != nil {
-			if u, ok := ownFile(ctx, e.Res.URL); ok {
+			if u, ok := ownFile(ctx, e.Res.URL); ok && !e.dsd() {
 				r := *e.Res
 				r.URL = u
 				if _, kind, ok := strings.Cut(r.ProtocolInfo, ":"); ok {

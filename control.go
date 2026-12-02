@@ -357,8 +357,11 @@ func setMode(ctx context.Context, g room, m mode) error {
 }
 
 // heldBack is the error for a link a room on its own can't play, which Deck doesn't send it: the error the room
-// would answer (notHere), with the link, for a reason in plain words (reason).
-type heldBack struct{ link string }
+// would answer (notHere), with the link or the known DSD format, for a reason in plain words (reason).
+type heldBack struct {
+	link string
+	dsd  bool
+}
 
 func (e *heldBack) Error() string { return e.Unwrap().Error() }
 
@@ -709,6 +712,9 @@ func playFavorite(ctx context.Context, g room, f favorite, wanted func() bool) e
 	defer fs.mu.Unlock()
 	if !wanted() {
 		return nil // overtaken: the newer one plays
+	}
+	if g.Lone && f.dsd() {
+		return &heldBack{link: f.URI, dsd: true}
 	}
 	link := f.URI
 	if own, ok := ownFile(ctx, link); ok { // a file here, for a room on its own: by Deck's own address

@@ -13,16 +13,18 @@ import (
 // Live: what a room plays, pushed to its open pages as it changes. A room's speaker is asked at the polling interval
 // (-poll, 5 s unless told otherwise), with an earlier read a second after the playing track's estimated end;
 // only while at least one page follows it (one asking for every page on it), and a change made from Deck is
-// asked at once. The pages get it as server-sent events and move the progress themselves every second;
+// asked at once. The pages get it as server-sent events and move the progress themselves, four times a second;
 // with no script, they show what was read when they loaded, as before.
 
 const (
 	pollDefault     = 5 * time.Second
 	pollMin         = time.Second
 	pollMax         = 10 * time.Second
-	liveDrift       = 2                // seconds a position may move otherwise than by playing before the pages hear of it
-	liveBeat        = 20 * time.Second // a comment on a quiet stream, so nothing between closes it as idle
-	streamWriteWait = 5 * time.Second  // a write to a stream, so a page that stopped reading can't hold it
+	quickEvery      = 500 * time.Millisecond // a track that plays has no length yet (loading): read again this soon,
+	quickReads      = 8                      // up to this many times after a change made from Deck
+	liveDrift       = 2                      // seconds a position may move otherwise than by playing before the pages hear of it
+	liveBeat        = 20 * time.Second       // a comment on a quiet stream, so nothing between closes it as idle
+	streamWriteWait = 5 * time.Second        // a write to a stream, so a page that stopped reading can't hold it
 )
 
 // liveState is what a page shows of what plays.
@@ -98,6 +100,7 @@ type watcher struct {
 	kept    slow
 	keptFor uint64
 	anew    int
+	quick   int // the reads in a row of a track that plays and has no length yet; only run uses it
 }
 
 // follow adds a page to room's followers, with the room's state as it is now if one was read: the latest, its place
@@ -150,6 +153,10 @@ func (l *live) kick(room string) {
 	}
 }
 
+// loading: a track that plays and has no length yet, as a room that has only just been told to play (or a station,
+// which never has one: the reads for it are few, see quickReads).
+func loading(s liveState) bool { return s.Playing && s.Length == 0 && !s.Failed && !s.Gone }
+
 // run asks w's room at the polling interval, sooner at a track's end (next), or when kicked, until no page follows it.
 func (l *live) run(w *watcher) {
 	t := time.NewTimer(l.every)
@@ -177,6 +184,9 @@ func (l *live) run(w *watcher) {
 // passed, polling returns to its normal cadence. Only run reads w.was and w.at.
 func (l *live) next(w *watcher, started, now time.Time) time.Duration {
 	d := max(time.Duration(0), l.every-now.Sub(started))
+	if w.quick > 0 && w.quick <= quickReads {
+		d = min(d, max(time.Duration(0), quickEvery-now.Sub(started)))
+	}
 	if s := w.was; s.Playing && s.Length > 0 && s.Elapsed <= s.Length {
 		end := w.at.Add(time.Duration(s.Length-s.Elapsed)*time.Second + time.Second).Sub(now)
 		if end > 0 && end < d {
@@ -199,7 +209,7 @@ func (l *live) poll(w *watcher) {
 	var s liveState
 	if g, ok := snap.Topo.group(w.room); ok {
 		if kicks != w.keptFor {
-			w.keptFor, w.anew = kicks, 2
+			w.keptFor, w.anew, w.quick = kicks, 2, 0
 		}
 		if w.anew > 0 {
 			w.anew--
@@ -215,6 +225,13 @@ func (l *live) poll(w *watcher) {
 		s.Gone = true
 	}
 	s.Groups = snap.Topo.groupsKey()
+	// A track that plays and has no length yet is loading, as a room that has only just been told to play: read again
+	// soon, a few times, for its length (the page has no bar without it), rather than at the next interval.
+	if loading(s) {
+		w.quick++
+	} else {
+		w.quick = 0
+	}
 	now := time.Now()
 	l.mu.Lock()
 	w.latest, w.latestAt = s, now

@@ -79,6 +79,7 @@ const (
 	loneService = "it comes from a music service, which only a Sonos room can open"
 	loneShare   = "its file is on a share Deck can't hand out, so only a Sonos room can open it"
 	loneAlbum   = "a favorite album or playlist of the Music library plays on Sonos rooms only"
+	loneDSD     = "Android has no reader for DSD files"
 	loneOther   = "only what it can fetch itself plays there: a music server's tracks, Music library files and stations with a web address"
 )
 
@@ -115,6 +116,9 @@ func refused(g room, verb, what string, err error) string {
 // play: by the link Deck held back (playsHere), or as the room itself answered (notHere).
 func reason(g room, err error) string {
 	if held, ok := errors.AsType[*heldBack](err); ok {
+		if held.dsd {
+			return loneDSD
+		}
 		return loneWhy(held.link)
 	}
 	if g.Lone && upnpCode(err) == notHere {
@@ -286,7 +290,7 @@ func (w *web) playFav(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wanted := takeTurn(g) // as it's asked for, before the favorites are read
-	ctx := r.Context()
+	ctx := w.forRoom(r.Context(), r, g)
 	s := snap.Favorites
 	p, err := favoritesAll(ctx, s, w.h.known) // all of them, as their page lists them: the 101st plays too
 	if err != nil {
@@ -298,10 +302,14 @@ func (w *web) playFav(rw http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if !e.Playable() {
+			if e.Any && e.dsd() {
+				fail(rw, r, refused(g, "play", e.Title, &heldBack{link: e.Fav.URI, dsd: true}))
+				return
+			}
 			fail(rw, r, e.Title+" is a shortcut to a page of a service, which only the Sonos app can open.")
 			return
 		}
-		if err := playFavorite(w.forRoom(ctx, r, g), g, toldFavorite(g, e), wanted); err != nil {
+		if err := playFavorite(ctx, g, toldFavorite(g, e), wanted); err != nil {
 			log.Printf("favorite on %s: %v", g.Name, err)
 			fail(rw, r, refused(g, "play", e.Title, err))
 			return

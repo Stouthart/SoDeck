@@ -1,5 +1,5 @@
 // Deck's one script. What plays follows the room as it changes (server-sent events from /events), the progress moves
-// every second, the player's buttons, the heart and a tap on a track or favorite act without a new page, Now Playing
+// four times a second, the player's buttons, the heart and a tap on a track or favorite act without a new page, Now Playing
 // seeks, and the player has its keys. Without it, every page works by its forms and links alone, with their access
 // keys.
 "use strict";
@@ -66,7 +66,7 @@
       if (e.hidden !== !n) e.hidden = !n;
       if (!n) return;
       if (+e.max !== n) e.max = n;
-      if (seeking < 0 && +e.value !== Math.floor(p)) e.value = Math.floor(p);
+      if (seeking < 0 && +e.value !== p) e.value = p; // the dot where the fill is, not on the second before it
       const time = clock(e.value) + " of " + clock(n);
       if (e.getAttribute("aria-valuetext") !== time) e.setAttribute("aria-valuetext", time);
       e.style.setProperty("--p", (p / n * 100) + "%");
@@ -404,7 +404,7 @@
     else { open(); tick(); }
   });
   if (!document.hidden) open();
-  setInterval(() => { if (!document.hidden && st?.playing && seeking < 0) tick(); }, 1000);
+  setInterval(() => { if (!document.hidden && st?.playing && seeking < 0) tick(); }, 250); // the dot moves, not once a second
 
   // note shows what went wrong at the top of the page, as a note after a form does.
   let noteRev = 0;
@@ -589,10 +589,12 @@
   const go = sel => { const a = document.querySelector(sel); if (a) location.href = a.href; return !!a; };
 
   // The player's keys, anywhere but in a field: ⌘ is Ctrl but on a Mac. Space
-  // on a button or link is the browser's own, to press it.
+  // on a button or link is the browser's own, to press it. A slider is no field:
+  // it keeps its plain keys, and the player's work while it has the focus.
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   document.addEventListener("keydown", e => {
-    if (e.defaultPrevented || e.isComposing || e.target.closest("input, textarea, select, [contenteditable]")) return;
+    if (e.defaultPrevented || e.isComposing) return;
+    if (e.target.closest("input:not([type=range]), textarea, select, [contenteditable]")) return;
     const cmd = mac ? e.metaKey : e.ctrlKey, alt = e.altKey, shift = e.shiftKey, k = e.code;
     if (mac ? e.ctrlKey : e.metaKey) return;
     if (k !== "Escape" && document.querySelector("dialog[open], #clear:popover-open")) return;
@@ -803,9 +805,38 @@
 
   // Seeking: dragging shows where it would go; letting go (or a key) goes there. Listened for on the document, as a
   // page read again in place (reread) brings a new seek bar.
-  document.addEventListener("pointerdown", e => { if (e.target.matches(".seek")) seekCanceled = false; });
+  let keyTimer = 0;
+  document.addEventListener("pointerdown", e => {
+    if (!e.target.matches(".seek")) return;
+    clearTimeout(keyTimer);
+    cancelSeek();
+    seekCanceled = false;
+    tick();
+  });
+  // A slider has the keyboard once it is touched, the seek bar and the levels, the volume's among them: a browser
+  // leaves a slider without focus after a drag, and its arrow keys then go nowhere.
+  document.addEventListener("pointerup", e => {
+    if (e.target.matches(".seek, .range") && document.activeElement !== e.target) e.target.focus();
+  });
+  // The keys on the bar, made here and not by the browser's steps, which for a bar that takes any place are a percent
+  // of the track (a second on a short one, half a minute on a long one): ← → one second, with ⇧, or Page, ten; Home and
+  // End the track's ends. ⌘⇧← → are Deck's own, 15 seconds. A run of keys is one seek, a moment after the last.
   document.addEventListener("keydown", e => {
-    if (e.target.matches(".seek") && !e.repeat && /^(Arrow|Home$|End$|Page)/.test(e.key)) seekCanceled = false;
+    if (!e.target.matches(".seek") || e.metaKey || e.ctrlKey || e.altKey || !allowed("seek") || !st?.length) return;
+    const by = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 10, PageDown: -10 }[e.key];
+    let to;
+    if (by !== undefined) to = Math.round(pos()) + (e.shiftKey && Math.abs(by) === 1 ? 10 * by : by);
+    else if (e.key === "Home") to = 0;
+    else if (e.key === "End") to = st.length;
+    else return;
+    e.preventDefault();
+    seekCanceled = false;
+    seeking = Math.min(st.length, Math.max(0, to));
+    const bar = e.target;
+    bar.value = seeking;
+    tick();
+    clearTimeout(keyTimer);
+    keyTimer = setTimeout(() => { if (bar.isConnected) bar.dispatchEvent(new Event("change", { bubbles: true })); }, 350);
   });
   document.addEventListener("pointercancel", e => { if (e.target.matches(".seek")) { cancelSeek(); tick(); } });
   document.addEventListener("input", e => {
@@ -818,8 +849,10 @@
   // it (show), as another track's does, or seekHold, when the room's word counts if it has the room elsewhere.
   // Refused, the room's place again at once.
   document.addEventListener("change", async e => {
-    if (!e.target.matches(".seek") || seeking < 0 || !allowed("seek")) return;
-    const from = place(), preview = seekPreview = { to: seeking, from, at: performance.now() };
+    if (!e.target.matches(".seek")) return;
+    if (seeking < 0 || !allowed("seek")) return;
+    const to = Math.round(seeking); // the bar takes any place; a seek goes to the second
+    const from = place(), preview = seekPreview = { to, from, at: performance.now() };
     seeking = -1;
     tick();
     const ok = await send("/control", { do: "seek", to: String(preview.to), back: location.pathname }) !== null;

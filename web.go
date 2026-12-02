@@ -579,7 +579,7 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 		whole = sorts(s, id) && (orderOf(r, "tracks") != orderCustom || orderOf(r, "items") != orderCustom)
 		switch {
 		case whole && s.Kind == kindFavorites:
-			p, err = favoritesAll(r.Context(), s, w.h.known)
+			p, err = favoritesAll(ctx, s, w.h.known)
 		case whole:
 			var es []entry
 			es, err = w.sp.allKept(r.Context(), snap.Player, id)
