@@ -134,8 +134,8 @@ func sourceOf(uri, model string) source {
 type track struct {
 	Title, Artist, Album, Art, Format, URI, Protocol string
 	Lossless                                         bool
-	Told                                             bool // the speaker said some of its quality: rate, depth or lossless
-	Hz                                               int
+	Told                                             bool // the speaker said some of its quality: rate, a lossless depth or lossless
+	Hz, Kbps                                         int
 }
 
 // parseTrack reads TrackMetaData; ok is false for none.
@@ -145,7 +145,7 @@ func parseTrack(didl string) (track, bool) {
 	}
 	var t track
 	var stream, info, quality string
-	var hz, bits int
+	var hz, bits, rate int
 	d := xml.NewDecoder(strings.NewReader(didl))
 	for {
 		tok, err := d.Token()
@@ -180,6 +180,7 @@ func parseTrack(didl string) (track, bool) {
 			if n, err := strconv.Atoi(attr(e, "bitsPerSample")); err == nil {
 				bits = n
 			}
+			rate = kbps(attr(e, "bitrate"))
 			t.URI = strings.TrimSpace(text(d))
 		case "streamInfo": // Sonos's own, as for Spotify: "bd:16,sr:44100,c:0,l:1,d:0"; l is lossless
 			for kv := range strings.SplitSeq(text(d), ",") {
@@ -199,9 +200,9 @@ func parseTrack(didl string) (track, bool) {
 			}
 		}
 	}
-	r := res{ProtocolInfo: info, Hz: hz, Bits: bits}
-	t.Protocol, t.Hz = info, hz
-	t.Told = hz > 0 || bits > 0 || quality != ""
+	r := res{ProtocolInfo: info, Hz: hz, Bits: bits, Kbps: rate}
+	t.Protocol, t.Hz, t.Kbps = info, hz, rate
+	t.Told = hz > 0 || bits > 0 && !r.lossy(quality) || quality != ""
 	t.Format, t.Lossless = r.format(quality), r.lossless(quality)
 	// A stream's own title is often its station's, else its link's file name: not a name to show.
 	if linkTitle(t.Title, t.URI) {
@@ -241,6 +242,7 @@ type nowPlaying struct {
 	Lossless        bool
 	Output          string // a room on its own: what its output does with what plays (loneOutput)
 	OutputWarn      bool   // and that it resamples
+	OutputName      string // and the name Android has for what it plays to; "" where it tells none
 	OutputDry       string // and how many times it ran out of sound in this track, "2 underruns"; "" for none (loneDry)
 	Elapsed, Length int
 	Index           int    // its place in the queue, from 1
@@ -428,15 +430,18 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 	// asks the speaker for its quality (see quality.go), once per track.
 	if full && hasTrack && t.Hz == 0 {
 		if q, ok := trackQuality.of(ctx, g, uri); ok {
-			t.Format, t.Lossless = q.format(t.Protocol), q.lossless
+			t.Format, t.Lossless = q.format(t.Protocol, t.Kbps), q.lossless
 		}
 	}
 	if full && strings.HasPrefix(uri, "x-sonos-htastream:") { // the TV's: what it sends, as Dolby Atmos (MAT)
 		t.Format = tvFormat(ctx, g.Host)
 	}
 	if full && kind == srcRadio && !t.Told { // a station's, the speaker saying none: what its stream says (radio.go)
-		if f, lossless := stationFormats.of(uri); f != "" {
-			t.Format, t.Lossless = f, lossless
+		if f := stationFormats.of(uri); f.codec != "" {
+			if !f.lossless() {
+				f.kbps = cmp.Or(t.Kbps, f.kbps) // the track's own bit rate, where its details have one
+			}
+			t.Format, t.Lossless = f.format(), f.lossless()
 		}
 	}
 
@@ -483,7 +488,8 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 	}
 	now.Format, now.Lossless = t.Format, t.Lossless && t.Format != ""
 	if g.Lone {
-		now.Output, now.OutputWarn = loneOutput(pos[5], pos[6], pos[7], pos[9])
+		now.Format = loneFormat(now.Format, pos[5])
+		now.Output, now.OutputName, now.OutputWarn = loneOutput(pos[5], pos[6], pos[7], pos[9])
 		now.OutputDry = loneDry(pos[8])
 	}
 	if acts != nil {
@@ -549,24 +555,36 @@ var tvFormats = map[int]string{
 	118489090: "Multichannel PCM 7.1", 118489146: "Dolby Digital Plus 7.1", 118489148: "Dolby TrueHD 7.1",
 }
 
+// loneFormat is a room on its own's format line with the rate the device plays the track at, where the line has
+// none: a station's details and its stream may tell no rate, and the device knows it, as its own screen shows.
+// "AAC" becomes "AAC 44.1 kHz"; a depth stays last. source is that rate in Hz, as the room tells it.
+func loneFormat(format, source string) string {
+	hz, _ := strconv.Atoi(source)
+	if hz <= 0 || strings.Contains(format, "Hz") {
+		return format
+	}
+	if i := strings.LastIndexByte(format, ' '); strings.HasSuffix(format, "-bit") {
+		return join(" ", format[:max(i, 0)], khz(hz), format[i+1:])
+	}
+	return join(" ", format, khz(hz))
+}
+
 // loneOutput is what a room on its own says its output does, in its own screen's words: the direct output, at the
 // track's own rate; or Android's mixer, at that same rate or at another, which resamples (warn: the rate shows in the
-// warning color); then the name Android has for what the music plays to, as a USB DAC's, when it tells one. "" while
-// nothing plays, or where the device doesn't tell. source and out are rates in Hz, direct "1" or "0".
-func loneOutput(source, out, direct, name string) (text string, warn bool) {
+// warning color, where it is green otherwise); and to, the name Android has for what the music plays to, as a USB
+// DAC's, when it tells one. Both "" while nothing plays, or where the device doesn't tell. source and out are rates
+// in Hz, direct "1" or "0".
+func loneOutput(source, out, direct, name string) (text, to string, warn bool) {
 	s, _ := strconv.Atoi(source)
 	o, _ := strconv.Atoi(out)
 	if s <= 0 || o <= 0 {
-		return "", false
+		return "", "", false
 	}
 	text, warn = "Output "+khz(o), o != s
 	if direct == "1" {
 		text, warn = "Direct "+khz(o), false
 	}
-	if name = strings.TrimSpace(name); name != "" {
-		text += " · " + name
-	}
-	return text, warn
+	return text, strings.TrimSpace(name), warn
 }
 
 // loneDry is how many times a room on its own's output ran out of sound in the track that plays, in the screen's
@@ -624,10 +642,10 @@ func cover(g room, ref, uri string, names map[string]string) string {
 	}
 	base := &url.URL{Scheme: "http", Host: g.Host, Path: "/"}
 	if u, err := base.Parse(ref); err == nil && u.Scheme == "http" {
-		// A room on its own has no covers of its own: a Music library file's is a speaker's, which /art asks only
-		// where the address is one Deck knows.
+		// A room on its own has one cover of its own, that of a file on its device (deviceFile): a Music library
+		// file's is a speaker's, which /art asks only where the address is one Deck knows.
 		if _, known := names[u.Hostname()]; known || !g.Lone && u.Host == g.Host ||
-			g.Lone && u.Host != g.Host && u.Path == "/getaa" {
+			g.Lone && u.Path == "/getaa" && (u.Host != g.Host || deviceFile(u)) {
 			return u.String()
 		}
 	}
@@ -635,6 +653,13 @@ func cover(g room, ref, uri string, names map[string]string) string {
 		return ""
 	}
 	return coverCopy(g.Host, uri)
+}
+
+// deviceFile: u asks a player for the cover of a file on its own device, as a track of SoPlay's library, which
+// Android names content://…; a room on its own serves those, and no other cover.
+func deviceFile(u *url.URL) bool {
+	files := u.Query()["u"]
+	return u.Path == "/getaa" && len(files) == 1 && strings.HasPrefix(files[0], "content://")
 }
 
 // sourceName is uri's source in the Sonos app's words; "" for one without a name.

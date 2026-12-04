@@ -102,7 +102,7 @@ type view struct {
 	Pop       bool   // the rooms panel opens again, after a room was grouped from it
 	Favs      string // the favorites' page: their change counter as read, which the page's script follows
 	Of        string // after the title, in gray: Room settings' room
-	Rev       string // the queue's change counter as read, which a ✕ sends along
+	Rev       string // the queue's change counter as read, which a ⊖ sends along
 	Plays     bool   // the room plays its queue: clearing it stops the music
 	Covers    string // Settings: the covers' copies, how many and how much
 	CoversAre string // its color: good while copies are kept, warn while the drive is too full for new ones
@@ -837,7 +837,7 @@ func (w *web) art(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, err := lanURL(raw)
-	if err != nil || !w.h.known(u.Host) {
+	if err != nil || !w.h.known(u.Host) && !w.h.ownCover(u) {
 		var ok bool
 		if u, ok = internetURL(raw); !ok { // else Spotify's covers, from its image servers alone
 			http.NotFound(rw, r)

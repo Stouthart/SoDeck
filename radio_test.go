@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,9 +35,47 @@ func TestStationFormat(t *testing.T) {
 		for k, v := range c.h {
 			h.Set(k, v)
 		}
-		if got, lossless := stationFormat(h); got != c.want || lossless != c.lossless {
-			t.Errorf("%v: %q %v, want %q %v", c.h, got, lossless, c.want, c.lossless)
+		if a := stationFormat(h); a.format() != c.want || a.lossless() != c.lossless {
+			t.Errorf("%v: %q %v, want %q %v", c.h, a.format(), a.lossless(), c.want, c.lossless)
 		}
+	}
+}
+
+func TestRadioNowBitRate(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	old := stationFormats
+	stationFormats = newRadios(nil)
+	t.Cleanup(func() { stationFormats = old })
+	for _, c := range []struct{ name, attrs, headerRate, headerHz, want string }{
+		{"didl-bit-rate", ` bitrate="6000"`, "", "44100", "AAC 48 kb/s 44.1 kHz"},
+		{"decoder-depth", ` bitsPerSample="16"`, "64", "44100", "AAC 64 kb/s 44.1 kHz"},
+		{"didl-complete", ` bitrate="6000" sampleFrequency="48000"`, "64", "44100", "AAC 48 kb/s 48 kHz"},
+		{"device-rate", "", "", "", "AAC 44.1 kHz"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			uri := "aac://radio.example/" + c.name
+			h := http.Header{}
+			h.Set("Content-Type", "audio/aac")
+			h.Set("Icy-Br", c.headerRate)
+			h.Set("Icy-Sr", c.headerHz)
+			stationFormats.read[streamLink(uri)] = radioRead{stationFormat(h), time.Now()}
+			doc := `<DIDL-Lite><item><title>Fixture</title><res protocolInfo="http-get:*:audio/aac:*"` +
+				c.attrs + `>` + uri + `</res></item></DIDL-Lite>`
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, action, _ := strings.Cut(strings.Trim(r.Header.Get("SOAPACTION"), `"`), "#")
+				out := map[string]string{
+					"GetTransportInfo": "<CurrentTransportState>PLAYING</CurrentTransportState>",
+					"GetPositionInfo":  "<TrackMetaData>" + esc(doc) + "</TrackMetaData><TrackURI>" + uri + "</TrackURI><X_SourceRate>44100</X_SourceRate>",
+				}[action]
+				w.Write(reply("AVTransport", action, out))
+			}))
+			defer srv.Close()
+			host := srv.Listener.Addr().String()
+			n := readNow(t.Context(), room{ID: host, Host: host, Own: host, Lone: true}, nil, "SoPlay", true, nil)
+			if n.Failed || n.Format != c.want || stateOf(n).Format != c.want {
+				t.Errorf("Now Playing: %q, %v; want %q", n.Format, n.err, c.want)
+			}
+		})
 	}
 }
 
@@ -76,12 +115,12 @@ func TestStationRead(t *testing.T) {
 	defer srv.Close()
 	rs := newRadios(srv.Client()) // the test's own server is on this machine, which the real client refuses
 	uri := "x-rincon-mp3radio://" + srv.URL + "/live"
-	if f, _ := rs.of(uri); f != "" {
-		t.Fatalf("a first ask has nothing yet: %q", f)
+	if a := rs.of(uri); a.codec != "" {
+		t.Fatalf("a first ask has nothing yet: %q", a.format())
 	}
 	var f string
 	for range 100 {
-		if f, _ = rs.of(uri); f != "" {
+		if f = rs.of(uri).format(); f != "" {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -93,8 +132,8 @@ func TestStationRead(t *testing.T) {
 	if n := asked.Load(); n != 1 {
 		t.Errorf("asked %d times, want once", n)
 	}
-	if f, _ := rs.of("x-sonosapi-hls:abc?sid=254"); f != "" {
-		t.Errorf("an HLS station: %q", f)
+	if a := rs.of("x-sonosapi-hls:abc?sid=254"); a.codec != "" {
+		t.Errorf("an HLS station: %q", a.format())
 	}
 }
 
@@ -138,8 +177,8 @@ func TestRadioLocal(t *testing.T) {
 		w.Header().Set("Content-Type", "audio/mpeg")
 	}))
 	defer srv.Close()
-	if f, _ := readStation(t.Context(), radioClient(), srv.URL+"/live"); f != "" || asked.Load() != 0 {
-		t.Errorf("a station on this machine was read: %q, asked %d", f, asked.Load())
+	if a := readStation(t.Context(), radioClient(), srv.URL+"/live"); a.codec != "" || asked.Load() != 0 {
+		t.Errorf("a station on this machine was read: %q, asked %d", a.format(), asked.Load())
 	}
 }
 

@@ -43,7 +43,7 @@ type quality struct {
 // format is the format line for a track whose resource is protocol: its type by name where that names one ("MP3"),
 // else Lossless or Lossy; the rate, and the bit depth for lossless music alone, as a lossy stream's is only what its
 // decoder puts out: "MP3 44.1 kHz", "FLAC 96 kHz 24-bit", "Lossless 44.1 kHz 16-bit" (Spotify).
-func (q quality) format(protocol string) string {
+func (q quality) format(protocol string, kbps int) string {
 	r := res{ProtocolInfo: protocol, Hz: q.hz}
 	kind := ""
 	if r.codec() == "" {
@@ -51,6 +51,8 @@ func (q quality) format(protocol string) string {
 	}
 	if q.lossless {
 		r.Bits = q.bits
+	} else {
+		r.Kbps = kbps
 	}
 	return r.format(kind)
 }

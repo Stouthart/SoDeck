@@ -83,7 +83,6 @@ form { margin: 0; }
   --cw: calc(var(--n) * var(--tile) + (var(--n) - 1) * var(--gap));
   --rw: min(var(--cw), 6 * var(--tile) + 5 * var(--gap));
   --pl: var(--gap);
-  --lead: calc(var(--gap) + 5px); /* where Rooms is drawn: a gap, and its letters' place in their 20px line (15px) */
   display: grid;
   grid-template-columns: var(--side) minmax(0, 1fr);
   min-height: 100%; /* its row, and the pane in it, at least the window's height: a short page's player at its foot */
@@ -146,14 +145,12 @@ form { margin: 0; }
 .side .plus { display: inline; }
 
 /* A list's name, in the sidebar and in a panel: the sidebar's first as high as the first row of covers, --gap below
-   the header's line. */
+   the header's line as drawn: its letters start 5px into their 20px line, so its margin is that much less. */
 .side h2, .pop h2 { margin: 0 0 8px; line-height: 20px; color: var(--text2); font-size: 15px; font-weight: 500; }
 
-.side h2 { margin-top: var(--gap); }
-
-/* The next list's name (Sources) two gaps below the card before it, as groups stand apart: 16px between blocks, 32
-   between groups. */
-.side-body > h2 { margin-top: calc(2 * var(--gap)); }
+/* The next list's name (Sources) two gaps below the card before it, as drawn, as groups stand apart: 16px between
+   blocks, 32 between groups. */
+.side-body > h2 { margin-top: calc(2 * var(--gap) - 5px); }
 
 /* A list's name stands over its card's pictures, the card's hairline and the rows' 8px in (9px): the sidebar's lists,
    and a pop-up's; a question's (Clear queue, Group …?) stays over its text. Where a list has nothing, what it says
@@ -267,7 +264,14 @@ h1 .count { flex: none; color: var(--text2); font-size: 15px; font-weight: 400; 
    corners and 12px to its text. */
 .side-head .brand { display: inline-flex; align-items: center; gap: 12px; }
 
-.mark { flex: none; width: 28px; height: 28px; border-radius: 7px; }
+.mark { flex: none; position: relative; width: 28px; height: 28px; border-radius: 7px; }
+
+/* In dark mode it's 1px lower: on a dark device with Appearance at System, or with Appearance at Dark. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .mark { top: 1px; }
+}
+
+:root[data-theme="dark"] .mark { top: 1px; }
 
 .actions { display: flex; gap: 8px; }
 
@@ -315,8 +319,12 @@ main { scroll-margin-top: var(--head); }
   color: var(--text);
 }
 
-/* A switch that's on, and a button whose panel is open, shown as one: Sort, and a phone's view button. */
-.icon.on, body:has(#order:popover-open) .icon[popovertarget="order"] {
+/* A switch that's on, and a button whose panel is open, shown as one: Sort, a phone's view button, its rooms button and
+   the Queue's Clear (the panel is the browser's popover, so :has finds it open, without a script). The Clear of the
+   header alone: the Cancel in its panel has the same target. */
+.icon.on, body:has(#order:popover-open) .icon[popovertarget="order"],
+body:has(#rooms:popover-open) .pill[popovertarget="rooms"],
+body:has(#clear:popover-open) .bar .pill[popovertarget="clear"] {
   background: var(--chosen);
   box-shadow: inset 0 0 0 1.5px var(--accent);
   color: var(--accent-text);
@@ -325,6 +333,13 @@ main { scroll-margin-top: var(--head); }
 .icon.flat { background: none; }
 
 .icon.flat.on { box-shadow: none; }
+
+/* Buttons that sit together in a header are one capsule, as in Courrier: the panel's gray round them all with nothing
+   between them, each button keeping its own hover. Play all, Sort and View (a phone's ⋮ with the sort in it) are one;
+   a button on its own stays a circle: Scan, Clear, the room's pill, the gear. A button whose panel is open keeps its
+   lit look inside it (the rule above, by its panel, is the more specific). */
+.capsule { display: flex; align-items: center; border-radius: 999px; background: var(--panel); }
+.capsule .icon:not(.on) { background: none; }
 
 .icon.off { visibility: hidden; }
 
@@ -387,38 +402,77 @@ input[type="file"]::file-selector-button {
 
 .where .rn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* The chips scroll sideways, so their row clips what's outside it: 4px of room all round for a chip's focus ring,
-   taken back by the margins, so the chips stay where they are (2px under the header's row). */
+/* The sources without the sidebar: chips on one track, as a row of choices (below), each as wide as its name. The
+   row scrolls sideways, track and all, so it clips what's outside it: 4px of room all round for a chip's focus ring,
+   taken back by the margins, so the track stays where it is (2px under the header's row). */
 .chips {
   flex-basis: calc(100% + 8px);
   display: flex;
-  gap: 8px;
   overflow-x: auto;
   scrollbar-width: none;
   margin: -2px -4px -4px;
   padding: 4px;
 }
 
+.track {
+  --x: 0px; /* the sliding pill's place and width (below) */
+  --w: 40px;
+  position: relative;
+  isolation: isolate;
+  flex: none;
+  display: flex;
+  border-radius: 20px;
+  background: var(--panel);
+}
+
 /* A chip is as tall as every round control (40px: the icons, pills and segments), so the heart sits right under
    the Up arrow. */
 .chip {
+  position: relative;
+  z-index: 1; /* its name over the sliding pill */
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 40px;
   padding: 0 16px;
-  border: 1.5px solid transparent;
   border-radius: 20px;
-  background: var(--panel);
   font-size: 14px;
   white-space: nowrap;
 }
 
-/* A chip that's chosen. A chosen segment (Settings, a room's settings) has the same wash and edge, as the pill on its
-   row's track (below). Each source is a new page, whose chips start at the left: the chosen one scrolls itself into
-   view where the browser knows scroll-initial-target (Chromium); where it doesn't, the row stays as it was. */
-.chip.on { background: var(--chosen); border-color: var(--accent); color: var(--accent-text); scroll-initial-target: nearest; }
+/* A chip that's chosen is the pill on the track: the wash and edge of a chosen segment (Settings, a room's settings).
+   Each source is a new page, whose row starts at the left: the chosen one scrolls itself into view, to the middle of
+   the row as far as the row's ends allow (scroll-snap-align, sideways alone; the row doesn't snap), where the browser
+   knows scroll-initial-target (Chromium); where it doesn't, the row stays as it was. */
+.chip.on {
+  background: var(--chosen);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  color: var(--accent-text);
+  scroll-initial-target: nearest;
+  scroll-snap-align: none center;
+}
+
+/* A tap on another source slides the pill there before its page comes (live.js): the track's own pill (::after)
+   stands where the chosen chip did (--x, --w) and moves to the tapped one, in the time any change takes, while the
+   chips themselves have no ground. Without the script the page comes at once. */
+.track::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: 0 auto 0 0;
+  display: none;
+  width: var(--w);
+  border-radius: 20px;
+  background: var(--chosen);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  translate: var(--x);
+  transition: translate var(--quick), width var(--quick), background-color var(--quick), box-shadow var(--quick);
+}
+
+.track.slide::after { display: block; }
+
+.track.slide .chip.on { background: none; box-shadow: none; }
 
 /* Favorites, the heart before the servers: a round chip with an icon in place of a name, an outline also while
    chosen, when it's green (below). */
@@ -430,7 +484,9 @@ input[type="file"]::file-selector-button {
 
 .side .row.favorites.on .art { background: var(--chosen-green); color: var(--green); }
 
-.chip.heart.on { background: var(--chosen-green); border-color: var(--green); color: var(--green); }
+.chip.heart.on { background: var(--chosen-green); box-shadow: inset 0 0 0 1.5px var(--green); color: var(--green); }
+
+.track.slide:has(.heart.on)::after { background: var(--chosen-green); box-shadow: inset 0 0 0 1.5px var(--green); }
 
 @media (hover: hover) {
   .side .row.favorites:hover .t, .chip.heart:hover { color: var(--green); }
@@ -441,12 +497,12 @@ input[type="file"]::file-selector-button {
 .empty { grid-column: 1 / -1; margin: 0; padding: 48px 0; color: var(--text2); text-align: center; }
 
 /* What a level holds, as tiles or as a list, and the settings cards: the tiles all the content's width, the list and
-   the cards six tiles' at most (--rw), centered. The pane's content: as far below the header as the sidebar's Rooms
-   is drawn (--lead), and as far above the player when no pager comes between; the same on every screen. */
+   the cards six tiles' at most (--rw), centered. The pane's content: a gap below the header, level with the sidebar's
+   Rooms as drawn, and as far above the player when no pager comes between; the same on every screen. */
 .tiles, .rows, .cards {
   width: 100%;
   margin: 0 auto;
-  padding: var(--lead) var(--r) var(--lead) var(--pl);
+  padding: var(--gap) var(--r) var(--gap) var(--pl);
 }
 
 .rows, .cards { max-width: calc(var(--rw) + var(--pl) + var(--r)); }
@@ -553,9 +609,9 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
 .side .row, .pop .row { grid-template-columns: 48px minmax(0, 1fr); }
 
 /* A row with a control at its end (split): a room, whose circle groups it, ✓ in the text's color, ○ in the quieter
-   gray; a favorite, whose ✕ removes it. The rest of the row (pick) chooses or plays. The control takes the row's
-   height, its glyph a gap (16px) in from the card's edge by what it draws (the circle 2 of its 24 units inside, the ✕
-   5), as the rows' chevrons stand. */
+   gray; a favorite, whose ⊖ removes it. The rest of the row (pick) chooses or plays. The control takes the row's
+   height, its glyph a gap (16px) in from the card's edge by what it draws (a room's circle and the ⊖ 2 of their 24
+   units inside), as the rows' chevrons stand. */
 .list .row.split {
   grid-template-columns: minmax(0, 1fr);
   grid-auto-flow: column;
@@ -574,7 +630,6 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
   color: var(--text2);
 }
 
-.x { padding-right: calc(var(--gap) - 22px * 5 / 24); }
 
 /* An album's, a playlist's or a track's ⋮, before its › or number: its queue choices. Its dots are
    drawn 10 of 24 units in from either side: 8px from the › or number by what they draw, the button as wide as any
@@ -613,7 +668,7 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
 /* The queue choices: without the script, Cancel under them, as a question's. */
 .act > .inline { margin-top: var(--gap); }
 
-.busy-x .x { pointer-events: none; opacity: .6; } /* a queue's ✕ rests while the one before goes */
+.busy-x .x { pointer-events: none; opacity: .6; } /* a queue's ⊖ rests while the one before goes */
 
 .check.in { color: var(--text); }
 
@@ -625,7 +680,7 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
    name's baseline, a space's width from it. */
 .t .no { margin-right: .35em; color: var(--text2); font-size: 13px; font-variant-numeric: tabular-nums; }
 
-/* A row's last item ends a gap (16px) in from the card's edge, as a favorite's ✕ and a room's circle: a container's
+/* A row's last item ends a gap (16px) in from the card's edge, as a favorite's ⊖ and a room's circle: a container's
    chevron by what it draws (8 of its 24 units inside). */
 .row .chev { margin-right: calc(var(--gap) - 8px - 22px * 8 / 24); }
 
@@ -638,7 +693,7 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
 .chev { color: var(--text2); }
 
 /* What a play comes back to (a cover, e<n>) lands below the header, above the player. */
-.row .art, .tile .art { scroll-margin: calc(var(--head) + var(--lead)) 0 calc(3 * var(--gap) + 49px); }
+.app :is(.row, .tile) .art { scroll-margin: calc(var(--head) + var(--gap)) 0 calc(3 * var(--gap) + 49px); }
 
 .pager { display: flex; align-items: center; justify-content: center; gap: var(--gap); padding: 0 0 var(--gap); }
 
@@ -706,10 +761,6 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
 
 .ctl { flex: none; }
 
-/* In the player, the heart and the volume stand apart from the round buttons: 40px (5 × 8) by what's drawn either
-   side, the last circle to Mute's speaker (3 of its 24 units in), as the heart's to the first circle (below). */
-.ctl .vol { margin-left: calc(40px - 8px - (40px - 22px) / 2 - 22px * 3 / 24); }
-
 /* − level + is one control: no gap inside it, the buttons' own room around their glyphs. */
 .step { display: flex; align-items: center; }
 
@@ -718,6 +769,12 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
 .vol .mute { margin-right: calc((2em - 1.2em) / 2 - 8px - 9px - 22px * 3 / 24); }
 
 .level { min-width: 2em; text-align: center; font-variant-numeric: tabular-nums; color: var(--text2); }
+
+/* In the mini player, Mute, −, the level and + are one capsule, as the buttons that sit together in a header are in Courrier:
+   the panel's gray round them all with nothing between them, each button keeping its own hover. It is a shape of its own, so
+   the row's 8px is the gap to what's beside it, not the 40px "by what's drawn" the bare glyphs were set apart by. */
+.dock .vol { gap: 0; border-radius: 999px; background: var(--panel); }
+.dock .vol .mute { margin-right: 0; }
 
 .warn { color: var(--warning); }
 
@@ -753,7 +810,7 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
   max-width: calc(3 * var(--tile) + 2 * var(--gap) + var(--pl) + var(--r));
   min-height: 0;
   margin: 0 auto;
-  padding: var(--lead) var(--r) var(--lead) var(--pl); /* as a browse page's: below the header, above the player */
+  padding: var(--gap) var(--r) var(--gap) var(--pl); /* as a browse page's: below the header, above the player */
   display: flex;
   flex-direction: column;
   overflow-y: auto;
@@ -768,7 +825,7 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
    (going: it fades); a page without the script has it over its top, at its margins. */
 .now-page > .note, .cover-fit > .note { position: absolute; z-index: 3; transition: opacity var(--quick); }
 
-.now-page > .note { inset: var(--lead) var(--r) auto var(--pl); }
+.now-page > .note { inset: var(--gap) var(--r) auto var(--pl); }
 
 .cover-fit > .note {
   top: var(--gap);
@@ -853,8 +910,6 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 
 .now-foot .end { display: flex; align-items: center; gap: 8px; justify-self: end; }
 
-.now-foot .ctl .vol { margin-left: 0; }
-
 /* The slider between Mute and its level, each in 40px (96px with their gaps), so it stands under the progress bar. */
 .now-foot .mid { min-width: 0; }
 
@@ -871,7 +926,7 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
   background: var(--card);
   border: 1px solid transparent; /* no edge: its ground sets it apart; the 1px kept, so nothing moves */
   border-radius: 12px;
-  scroll-margin-top: calc(var(--head) + var(--lead));
+  scroll-margin-top: calc(var(--head) + var(--gap));
 }
 
 .section h2 { margin: 0 0 16px; line-height: 20px; font-size: 15px; font-weight: 500; } /* as the sidebar's list names */
@@ -1095,7 +1150,7 @@ input[type="file"]::file-selector-button {
    rooms' circles by what it draws (20px, 3 of its 24 units inside, the card's hairline and a gap in); 40px to take,
    reaching out around it. In the sidebar, where each room has its own, it's there for its key (⌃⌥R) alone: seen
    only when focused. */
-.list-head { display: flex; align-items: center; justify-content: space-between; margin: var(--gap) 0 8px; }
+.list-head { display: flex; align-items: center; justify-content: space-between; margin: calc(var(--gap) - 5px) 0 8px; }
 
 .side .list-head h2 { margin: 0; }
 
@@ -1154,12 +1209,9 @@ p.label { margin: 0 0 8px; }
 
 /* The heart: filled in green while what plays is a favorite, as in the apps. At the end of the player and of Now
    Playing's foot, in the same spot: its glyph's right side on the content's edge, as the tiles above end (its
-   button's room, 9px, and its inset, 2 of its 24 units, out past it). In the player 40px from the control before it
-   by what's drawn, as the volume stands from Next: the volume's + (5 units in), or Play's circle where the volume
-   isn't (below). Its place kept while it's hidden, as for the TV, so nothing moves. */
+   button's room, 9px, and its inset, 2 of its 24 units, out past it). In the player the row's 8px from the control before
+   it, Play's circle or the volume's capsule, like every control of the row. Its place kept while it's hidden, as for the TV, so nothing moves. */
 .icon.flat.fave.on { color: var(--green); }
-
-.dock .fave { margin-left: calc(40px - 8px - (40px - 22px) - 22px * 7 / 24); }
 
 .dock .fave, .now-foot .end > .fave { margin-right: calc((22px - 40px) / 2 - 22px * 2 / 24); }
 
@@ -1311,7 +1363,6 @@ p.label { margin: 0 0 8px; }
     --cw: 100cqw;
     --rw: 100cqw; /* the list, the cards and the players fill the width too */
     --head: calc(var(--top) + 101px); /* + 8px and the chips' 42 */
-    --lead: var(--gap); /* no sidebar's Rooms to line up with: a gap below the header and above the player */
   }
   .app:not(:has(.chips)) { --head: calc(var(--top) + 51px); } /* Now Playing and the Queue: no chips, one row */
   .side, .roomy, .desk { display: none; }
@@ -1320,35 +1371,30 @@ p.label { margin: 0 0 8px; }
   .edge { background-color: var(--bg); } /* the header's, without the sidebar */
 }
 
-/* Without the sidebar, below three tiles across (431px), the player has Play alone; from three, the heart after it,
-   40px from its circle by what's drawn; from four (597px, a tablet upright, as the Astra), the volume between them. */
+/* Without the sidebar, below three tiles across (431px), the player has Play alone; from three, the heart after it;
+   from four (597px, a tablet upright, as the Astra), the volume between them. */
 @container (max-width: 430.98px) {
   .dock .fave, .dock .fave[hidden] { display: none !important; }
-}
-
-@container (min-width: 431px) and (max-width: 596.98px) {
-  .dock .fave { margin-left: calc(40px - 8px - (40px - 22px) / 2 - 22px * 2 / 24); }
 }
 
 @container (min-width: 597px) and (max-width: 862.98px) {
   .dock .vol.roomy { display: flex; }
 }
 
-/* With the sidebar, the heart in the player where four tiles fit across (1029px), and with or without it Previous and
-   Next where five do (1195 and 763px): only there does the title keep its room beside them. */
+/* With the sidebar, the heart in the player where four tiles fit across (1029px). Previous and Next there too, and without
+   the sidebar from 680px: only there does the title keep 245px or more beside them (the volume's capsule and the row's
+   8px gaps leave it that; at 597px, four tiles, it would have 162, and 116 at three tiles with the sidebar). */
 @container (min-width: 863px) and (max-width: 1028.98px) {
   .dock .fave, .dock .fave[hidden] { display: none !important; }
-  /* the volume's last + at the row's end instead, ending on the content's edge as the heart does (5 units in) */
-  .dock .step > .icon:last-child { margin-right: calc((22px - 40px) / 2 - 22px * 5 / 24); }
 }
 
 .dock .roomy:is([value="previous"], [value="next"]) { display: none; }
 
-@container (min-width: 763px) and (max-width: 862.98px) {
+@container (min-width: 680px) and (max-width: 862.98px) {
   .dock .roomy:is([value="previous"], [value="next"]) { display: inline-grid; }
 }
 
-@container (min-width: 1195px) {
+@container (min-width: 1029px) {
   .dock .roomy:is([value="previous"], [value="next"]) { display: inline-grid; }
 }
 

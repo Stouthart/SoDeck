@@ -602,7 +602,7 @@ func (w *web) clearQueue(rw http.ResponseWriter, r *http.Request) {
 	w.played(rw, r, "")
 }
 
-// unqueue removes queue track n (from 1), that one alone, as its row's ✕ asks: by its place, with the queue's change
+// unqueue removes queue track n (from 1), that one alone, as its row's ⊖ asks: by its place, with the queue's change
 // counter (rev) as the page read it, so the speaker refuses it when the queue changed meanwhile and another track
 // is at that place now, rather than taking that one.
 func (w *web) unqueue(rw http.ResponseWriter, r *http.Request) {

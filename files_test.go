@@ -229,6 +229,15 @@ func TestToldFavorite(t *testing.T) {
 	if c := cover(phone, "/getaa?u=x", "https://deck.home.example.com/file?u=x", nil); c != "" {
 		t.Errorf("a cover on the phone itself: %q", c)
 	}
+	own := "/getaa?s=1&u=content%3A%2F%2Fmedia%2Fexternal%2Faudio%2Fmedia%2F12"
+	if c := cover(phone, own, "content://media/external/audio/media/12", nil); c != "http://192.168.1.20:1400"+own {
+		t.Errorf("the cover of a file on the phone: %q", c)
+	}
+	for _, ref := range []string{"/art?u=content%3A%2F%2Fmedia%2F12", own + "&u=x", "/getaa?u=x-file-cifs%3A%2F%2Fnas%2Fa.mp3"} {
+		if c := cover(phone, ref, "content://media/external/audio/media/12", nil); c != "" {
+			t.Errorf("%s on the phone itself: %q", ref, c)
+		}
+	}
 	if got := toldFavorite(room{ID: "B"}, e); got.Meta != bare {
 		t.Errorf("a speaker's room: %s", got.Meta)
 	}

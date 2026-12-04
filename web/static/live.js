@@ -143,19 +143,24 @@
     text(".dock .meta", by);
     each(".now-page .by", e => { e.textContent = by; e.hidden = !by; });
     each(".now-page .src", e => {
-      // The source, the format (green when lossless), and for a room on a phone what its output does (in the
-      // warning color when it resamples; never green, which on this line says lossless), and in the warning color how
-      // many times that output ran out of sound: six parts, with the dots between the first and the second, the
-      // second and the third, and the output and the count.
-      const [src, fmt, dot, out, dotDry, dry] = e.children;
-      e.hidden = !s.source && !s.format && !s.output && !s.outputDry;
+      // The source and the format (green when lossless), with a dot between the two.
+      const [src, fmt] = e.children;
+      e.hidden = !s.source && !s.format;
       src.textContent = s.source + (s.source && s.format ? " · " : "");
       fmt.textContent = s.format;
       fmt.classList.toggle("good", s.lossless);
-      dot.textContent = s.output && (s.source || s.format) ? " · " : "";
+    });
+    each(".now-page .dev", e => {
+      // For a room on a phone, on a line of its own: what its output does (green at the track's own rate, in the
+      // warning color when it resamples), the name of what it plays to, and in the warning color how many times that
+      // output ran out of sound: four parts, with the dots before the name and before the count.
+      const [out, name, dot, dry] = e.children;
+      e.hidden = !s.output && !s.outputDry;
       out.textContent = s.output || "";
       out.classList.toggle("warn", !!s.outputWarn);
-      dotDry.textContent = s.outputDry && (s.source || s.format || s.output) ? " · " : "";
+      out.classList.toggle("good", !s.outputWarn);
+      name.textContent = s.outputName ? " · " + s.outputName : "";
+      dot.textContent = s.output && s.outputDry ? " · " : "";
       dry.textContent = s.outputDry || "";
     });
     // The sleep timer: Now Playing's line while one runs, and its card in Room settings when that's this room's, with
@@ -274,7 +279,7 @@
   // are now; a note showing stays. Asked while a read is under way, it reads once more after it, one read for all
   // asking then (followup), so what changed meanwhile isn't lost. false when it couldn't.
   let reading = null, followup = null, queueRemoving = false;
-  const gone = new Set(); // favorites whose ✕ was tapped, while their removal is on its way: their rows stay gone
+  const gone = new Set(); // favorites whose ⊖ was tapped, while their removal is on its way: their rows stay gone
   function reread() {
     if (followup) return followup;
     if (reading) {
@@ -288,7 +293,7 @@
     return reading;
   }
 
-  // restRemovals: the queue's ✕ rest (busy) while a removal is on its way, on a page read again meanwhile too.
+  // restRemovals: the queue's ⊖ rest (busy) while a removal is on its way, on a page read again meanwhile too.
   function restRemovals(m, busy) {
     m.classList.toggle("busy-x", busy);
     for (const x of m.querySelectorAll("form[action='/queue/jump'] .x")) x.disabled = busy;
@@ -321,6 +326,7 @@
       document.querySelector(".bar h1").replaceWith(document.adoptNode(h));
       for (const sel of [".side-body", ".bar .chips", ".bar .actions"]) {
         const o = document.querySelector(sel), x = d.querySelector(sel);
+        if (sel === ".bar .chips" && o?.querySelector(".track.slide")) continue; // the new source's page is on its way
         if (o && x && !o.isEqualNode(x)) o.replaceWith(document.adoptNode(x)); // as it is: a turning icon turns on
       }
       // The rooms panel's rows, in place: it stays open, if it is, and its head (a focused ✕) as it is.
@@ -358,7 +364,7 @@
     }
   }
 
-  // The favorites' page, open while they change (by the heart, a ✕, or elsewhere, as in the Sonos app): its list
+  // The favorites' page, open while they change (by the heart, a ⊖, or elsewhere, as in the Sonos app): its list
   // and count are read again; while a read is under way, after it (reread), as the stream sends a change once.
   function favs(rev) {
     if (rev && document.getElementById("unfav") && document.querySelector("main")?.dataset.favs !== rev) reread();
@@ -462,8 +468,8 @@
       "form[action='/library/scan']")) return;
     e.preventDefault();
     const fields = new FormData(f, b); // as tapped, before the heart turns
-    // A queued track's ✕: the row goes at once, and the queue is read again after (its places and change counter
-    // have moved), the other ✕ resting till then; when the speaker refused, why, and the queue as it is.
+    // A queued track's ⊖: the row goes at once, and the queue is read again after (its places and change counter
+    // have moved), the other ⊖ resting till then; when the speaker refused, why, and the queue as it is.
     if (b && b.matches(".x") && f.matches("form[action$='/queue/jump']")) {
       if (queueRemoving) return;
       queueRemoving = true;
@@ -479,8 +485,8 @@
       }
       return;
     }
-    // A favorite's ✕: the row goes at once; the list comes back as it is when the removal fails. The forms go by
-    // their id attribute: the ✕ buttons, named id, shadow f.id.
+    // A favorite's ⊖: the row goes at once; the list comes back as it is when the removal fails. The forms go by
+    // their id attribute: the ⊖ buttons, named id, shadow f.id.
     if (f.matches("#unfav") && b) {
       const id = b.value;
       if (gone.has(id)) return;
@@ -763,6 +769,44 @@
     f.elements.namedItem("n").value = a.dataset.n; // where its row is, to find it there
     f.elements.namedItem("title").value = a.dataset.title;
     p.showPopover();
+  });
+
+  // The sources' row, without the sidebar: the pill slides to the tapped source before its page comes, as a row of
+  // choices' does (the track's own pill, in style.css); then the page, as the link's would. Leaving restores the
+  // page's own source and cancels any slide that hasn't navigated yet.
+  let slid = null, slideTimer = 0;
+  document.addEventListener("click", e => {
+    const plain = !e.defaultPrevented && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
+    const a = e.target.closest(".track .chip"), t = a?.parentElement, on = t?.querySelector(".chip.on");
+    // Another link tapped while the pill slides: that link's page, not the source's. Not for one that stays on this page
+    const to = !a && plain ? e.target.closest("a[href]") : null;
+    if (to && !to.target && !to.getAttribute("href").startsWith("#")) clearTimeout(slideTimer);
+    if (!on || a === on || !plain) return;
+    e.preventDefault();
+    const at = c => {
+      t.style.setProperty("--x", c.offsetLeft + "px");
+      t.style.setProperty("--w", c.offsetWidth + "px");
+    };
+    if (!slid) {
+      at(on);
+      t.classList.add("slide");
+      t.offsetWidth; // the pill stands where the chosen chip did, before it moves
+      slid = { t, on };
+    }
+    on.classList.remove("on");
+    a.classList.add("on");
+    slid.a = a;
+    at(a);
+    clearTimeout(slideTimer); // a second tap on the way: the last one's page
+    slideTimer = setTimeout(() => { location.href = a.href; }, quick);
+  });
+  addEventListener("pagehide", () => {
+    if (!slid) return;
+    clearTimeout(slideTimer);
+    slid.a.classList.remove("on");
+    slid.on.classList.add("on");
+    slid.t.classList.remove("slide");
+    slid = null;
   });
 
   // Now Playing's volume slider: the level shows as it moves and goes out as it changes, one request at a time, the

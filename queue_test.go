@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// TestUnqueue: a queue track's ✕ sends its place and the queue's change counter as read; a counter that isn't one
+// TestUnqueue: a queue track's ⊖ sends its place and the queue's change counter as read; a counter that isn't one
 // is refused before the speaker; when the speaker refuses (the queue changed), the page says so.
 func TestUnqueue(t *testing.T) {
 	defer swapLAN(func(netip.Addr) bool { return true })()

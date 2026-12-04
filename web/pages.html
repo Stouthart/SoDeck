@@ -1,4 +1,5 @@
-{{/* Now Playing: the cover, what plays, where it comes from and in what format (a lossless one in green), while a
+{{/* Now Playing: the cover, what plays, where it comes from and in what format (a lossless one in green), for a
+   room on a phone what its output runs at (green at the track's own rate) and the name of what it plays to, while a
    sleep timer runs how long till it stops (a link to its card in Room settings), how far it is; at the pane's foot,
    in the player's bar, the queue at its start, the heart at its end, and between them Mute, a volume slider and its
    level, with the script; without it, Mute and − level + before the heart. */}}
@@ -9,7 +10,8 @@
 {{else}}{{with .Now}}<div class="cover-fit">{{template "cover" .Cover}}</div>
 <h2{{if .Failed}} class="warn"{{end}}>{{if .Failed}}{{.Room}} isn't answering{{else}}{{.Title}}{{end}}</h2>
 <p class="meta by"{{if not (join2 .By .Album)}} hidden{{end}}>{{join2 .By .Album}}</p>
-<p class="meta src"{{if not (or .Source .Format .Output .OutputDry)}} hidden{{end}}><span>{{.Source}}{{if and .Source .Format}} · {{end}}</span><span{{if .Lossless}} class="good"{{end}}>{{.Format}}</span><span>{{if and .Output (or .Source .Format)}} · {{end}}</span><span{{if .OutputWarn}} class="warn"{{end}}>{{.Output}}</span><span>{{if and .OutputDry (or .Source .Format .Output)}} · {{end}}</span><span class="warn">{{.OutputDry}}</span></p>
+<p class="meta src"{{if not (or .Source .Format)}} hidden{{end}}><span>{{.Source}}{{if and .Source .Format}} · {{end}}</span><span{{if .Lossless}} class="good"{{end}}>{{.Format}}</span></p>
+<p class="meta dev"{{if not (or .Output .OutputDry)}} hidden{{end}}><span class="{{if .OutputWarn}}warn{{else}}good{{end}}">{{.Output}}</span><span>{{with .OutputName}} · {{.}}{{end}}</span><span>{{if and .Output .OutputDry}} · {{end}}</span><span class="warn">{{.OutputDry}}</span></p>
 <p class="meta sleep"{{if le .Sleep 0}} hidden{{end}}><a href="{{$.RoomsLink}}#sleep">Stops in <span>{{if gt .Sleep 0}}{{.Sleep}}{{end}}</span> min</a></p>
 <progress value="{{.Elapsed}}" max="{{or .Length 1}}"{{if .Length}} aria-hidden="true"{{else}} hidden{{end}}></progress>
 <input class="seek" type="range" min="0" max="{{or .Length 1}}" value="{{.Elapsed}}" step="any" aria-label="Position" aria-valuetext="{{clock .Elapsed}} of {{clock .Length}}" hidden>

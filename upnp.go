@@ -377,7 +377,7 @@ type page struct {
 // browseFilter is only what the rows and playback use: a server that honors it leaves genre and date off the wire.
 const browseFilter = "dc:title,dc:creator,upnp:artist,upnp:album,upnp:class,upnp:albumArtURI," +
 	"upnp:albumArtURI@dlna:profileID,upnp:originalTrackNumber,upnp:originalDiscNumber,res,res@protocolInfo," +
-	"res@sampleFrequency,res@bitsPerSample,res@duration,@childCount"
+	"res@sampleFrequency,res@bitsPerSample,res@bitrate,res@duration,@childCount"
 
 // browse reads a page of a ContentDirectory's container id; parse makes its entries.
 func browse(ctx context.Context, control, id, filter string, start, count int, parse func(string) []entry) (page, error) {

@@ -60,10 +60,20 @@ func loneStream(raw string) bool {
 	return err == nil && u.Hostname() != ""
 }
 
-// res is a track's audio as its server offers it; 0 where the server doesn't say.
+// res is a track's audio as its server offers it; 0 where the server doesn't say. Kbps is its bit rate in kbit/s.
 type res struct {
 	URL, ProtocolInfo, Duration string
-	Hz, Bits                    int
+	Hz, Bits, Kbps              int
+}
+
+// kbps is a res's bitrate attribute, which counts bytes a second, in kbit/s; 0 for none, and for a number larger
+// than the attribute holds (32 bits), which would come out as another rate.
+func kbps(bytes string) int {
+	n, err := strconv.ParseUint(bytes, 10, 32)
+	if err != nil {
+		return 0
+	}
+	return int((n*8 + 500) / 1000)
 }
 
 // codec is the format's name by the protocolInfo's MIME type, as FLAC or MP3.
@@ -115,16 +125,35 @@ func (r res) lossless(quality string) bool {
 	return false
 }
 
+// lossy is whether the format is never lossless, by its stream's quality or its codec's name. M4A, Ogg and WMA are
+// files that hold either kind, and a type Deck has no name for may be lossless: none of them is lossy here.
+func (r res) lossy(quality string) bool {
+	if quality != "" {
+		return quality != "Lossless"
+	}
+	switch r.codec() {
+	case "MP3", "AAC", "AACP", "VORBIS", "OPUS":
+		return true
+	}
+	return false
+}
+
 // format is "FLAC 44.1 kHz 16-bit", as far as the server tells; a stream's quality ("Lossless") follows the codec.
+// Music that isn't lossless has its bit rate, where the server tells it, and no depth, which is only what its decoder
+// puts out: "MP3 320 kb/s 44.1 kHz", as a radio station's, or "MP3 44.1 kHz" without a bit rate.
 func (r res) format(quality string) string {
 	parts := []string{r.codec(), quality}
+	rated := r.Kbps > 0 && !r.lossless(quality)
+	if rated {
+		parts = append(parts, strconv.Itoa(r.Kbps)+" kb/s")
+	}
 	switch {
 	case r.Hz >= 1_000_000: // DSD
 		parts = append(parts, strconv.FormatFloat(float64(r.Hz)/1e6, 'f', 1, 64)+" MHz")
 	case r.Hz > 0:
 		parts = append(parts, khz(r.Hz))
 	}
-	if r.Bits > 0 {
+	if r.Bits > 0 && !rated && !r.lossy(quality) {
 		parts = append(parts, strconv.Itoa(r.Bits)+"-bit")
 	}
 	return join(" ", parts...)
@@ -429,7 +458,7 @@ func parseDIDL(doc string, check func(string) string) []entry {
 				hz, _ := strconv.Atoi(attr(t, "sampleFrequency"))
 				bits, _ := strconv.Atoi(attr(t, "bitsPerSample"))
 				r := &res{URL: check(strings.TrimSpace(text(d))), ProtocolInfo: attr(t, "protocolInfo"),
-					Duration: attr(t, "duration"), Hz: hz, Bits: bits}
+					Duration: attr(t, "duration"), Hz: hz, Bits: bits, Kbps: kbps(attr(t, "bitrate"))}
 				if first == nil {
 					first = r
 				}

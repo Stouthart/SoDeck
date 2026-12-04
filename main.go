@@ -18,7 +18,7 @@ import (
 )
 
 // version is Deck's version, shown in Settings.
-const version = "2.1"
+const version = "2.2"
 
 func main() {
 	addr := flag.String("addr", ":8788", "listen `address`")

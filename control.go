@@ -614,7 +614,8 @@ func enqueue(ctx context.Context, g room, batch []entry, pos int, next bool) (in
 	return n, nil
 }
 
-// trackDIDL is a track's metadata as the speaker shows it, and hands its rate and bit depth back for Now Playing.
+// trackDIDL is a track's metadata as the speaker shows it, and hands its rate, bit depth and bit rate back for Now
+// Playing.
 func trackDIDL(e entry) string {
 	r := e.Res
 	attrs := ""
@@ -626,6 +627,9 @@ func trackDIDL(e entry) string {
 	}
 	if r.Bits > 0 {
 		attrs += ` bitsPerSample="` + strconv.Itoa(r.Bits) + `"`
+	}
+	if r.Kbps > 0 {
+		attrs += ` bitrate="` + strconv.Itoa(r.Kbps*125) + `"` // bytes a second, as a server writes it
 	}
 	art := ""
 	if e.Art != "" {

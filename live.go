@@ -41,6 +41,7 @@ type liveState struct {
 	Lossless bool   `json:"lossless"`
 	Output   string `json:"output"`     // a room on its own: what its output does with what plays
 	OutWarn  bool   `json:"outputWarn"` // and that it resamples
+	OutName  string `json:"outputName"` // and the name of what it plays to
 	OutDry   string `json:"outputDry"`  // and how many times it ran out of sound in this track, in the warning color
 	Elapsed  int    `json:"elapsed"`
 	Length   int    `json:"length"`
@@ -62,7 +63,7 @@ type liveState struct {
 
 func stateOf(n nowPlaying) liveState {
 	return liveState{Room: n.Room, Failed: n.Failed, Playing: n.Playing, Title: n.Title, By: n.By, Album: n.Album,
-		Cover: artPath(n.Cover), Source: n.Source, Format: n.Format, Lossless: n.Lossless, Output: n.Output, OutWarn: n.OutputWarn, OutDry: n.OutputDry, Elapsed: n.Elapsed,
+		Cover: artPath(n.Cover), Source: n.Source, Format: n.Format, Lossless: n.Lossless, Output: n.Output, OutWarn: n.OutputWarn, OutName: n.OutputName, OutDry: n.OutputDry, Elapsed: n.Elapsed,
 		Length: n.Length, Index: n.Index, Key: n.Key, Sleep: n.Sleep, Volume: n.Volume, Muted: n.Muted,
 		HasMode: n.HasMode, Shuffle: n.Mode.Shuffle, Repeat: n.Mode.Repeat, Heart: n.Heart, Can: n.Can,
 		StopOnly: n.StopOnly}

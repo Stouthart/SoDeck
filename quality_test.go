@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -16,16 +17,74 @@ func TestQualityFormat(t *testing.T) {
 	for _, c := range []struct {
 		q        quality
 		protocol string
+		kbps     int
 		want     string
 	}{
-		{quality{bits: 16, hz: 44100, lossless: true}, spotifyProtocol, "Lossless 44.1 kHz 16-bit"},
-		{quality{bits: 16, hz: 44100}, spotifyProtocol, "Lossy 44.1 kHz"},
-		{quality{bits: 16, hz: 44100}, "x-file-cifs:*:audio/mpeg:*", "MP3 44.1 kHz"},
-		{quality{bits: 24, hz: 96000, lossless: true}, "x-file-cifs:*:audio/flac:*", "FLAC 96 kHz 24-bit"},
+		{quality{bits: 16, hz: 44100, lossless: true}, spotifyProtocol, 0, "Lossless 44.1 kHz 16-bit"},
+		{quality{bits: 16, hz: 44100}, spotifyProtocol, 0, "Lossy 44.1 kHz"},
+		{quality{bits: 16, hz: 44100}, "x-file-cifs:*:audio/mpeg:*", 320, "MP3 320 kb/s 44.1 kHz"},
+		{quality{bits: 24, hz: 96000, lossless: true}, "x-file-cifs:*:audio/flac:*", 0, "FLAC 96 kHz 24-bit"},
 	} {
-		if got := c.q.format(c.protocol); got != c.want {
+		if got := c.q.format(c.protocol, c.kbps); got != c.want {
 			t.Errorf("%+v %s: %q, want %q", c.q, c.protocol, got, c.want)
 		}
+	}
+}
+
+// TestBitRate: a track that isn't lossless shows the bit rate its description gives, in bytes a second, and no depth,
+// with a bit rate or without; a lossless one stays as it is, and so do M4A and Ogg, which hold either; and the rate goes on
+// to the room with the track, to come back for Now Playing.
+func TestBitRate(t *testing.T) {
+	for _, c := range []struct{ kind, attrs, want string }{
+		{"mpeg", `sampleFrequency="44100" bitsPerSample="16" bitrate="40000"`, "MP3 320 kb/s 44.1 kHz"},
+		{"mpeg", `sampleFrequency="44100" bitsPerSample="16"`, "MP3 44.1 kHz"},
+		{"opus", `sampleFrequency="48000" bitsPerSample="16"`, "OPUS 48 kHz"},
+		{"ogg", `sampleFrequency="48000" bitsPerSample="16"`, "OGG 48 kHz 16-bit"},
+		{"mp4", `sampleFrequency="44100" bitsPerSample="16"`, "M4A 44.1 kHz 16-bit"},
+		{"x-ms-wma", `sampleFrequency="44100" bitsPerSample="16"`, "MS-WMA 44.1 kHz 16-bit"},
+		{"mpeg", `bitrate="30662"`, "MP3 245 kb/s"},
+		{"flac", `sampleFrequency="44100" bitsPerSample="16" bitrate="110000"`, "FLAC 44.1 kHz 16-bit"},
+		{"mpeg", `sampleFrequency="44100" bitrate="soon"`, "MP3 44.1 kHz"},
+		{"mpeg", `sampleFrequency="44100" bitrate="2305843009213694077"`, "MP3 44.1 kHz"},
+	} {
+		doc := `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">` +
+			`<item id="-1"><res protocolInfo="http-get:*:audio/` + c.kind + `:*" ` + c.attrs + `>http://192.168.1.2/a</res>` +
+			`<dc:title>A</dc:title></item></DIDL-Lite>`
+		if tr, ok := parseTrack(doc); !ok || tr.Format != c.want {
+			t.Errorf("%s %s: %q, want %q", c.kind, c.attrs, tr.Format, c.want)
+		}
+	}
+	e := entry{Title: "A", Res: &res{URL: "http://192.168.1.2/a", ProtocolInfo: "http-get:*:audio/mpeg:*", Hz: 44100, Kbps: 320}}
+	if d := trackDIDL(e); !strings.Contains(d, ` bitrate="40000"`) {
+		t.Errorf("the bit rate isn't handed on: %s", d)
+	}
+}
+
+func TestBrowseBitRate(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		attrs := ""
+		if strings.Contains(string(b), "res@bitrate") {
+			attrs = ` bitrate="40000"`
+		}
+		doc := `<DIDL-Lite><item id="1"><title>Track</title><res protocolInfo="http-get:*:audio/mpeg:*"` +
+			attrs + `>http://127.0.0.1/track.mp3</res></item></DIDL-Lite>`
+		w.Write(browseReply(doc, 1))
+	}))
+	defer srv.Close()
+	p, err := browse(t.Context(), srv.URL, "0", browseFilter, 0, pageSize,
+		func(doc string) []entry { return parseDIDL(doc, func(s string) string { return s }) })
+	if err != nil || len(p.Entries) != 1 {
+		t.Fatalf("browse: %+v, %v", p, err)
+	}
+	if got := p.Entries[0].Detail(); got != "MP3 320 kb/s" {
+		t.Errorf("track line: %q, want MP3 320 kb/s", got)
 	}
 }
 

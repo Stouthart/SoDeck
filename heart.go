@@ -361,7 +361,7 @@ func serviceNames(list string) map[string]string {
 	}
 }
 
-// unfavorite removes the favorite id (FV:2/n), that one alone, as its row's ✕ asks. Then the room's pages hear of
+// unfavorite removes the favorite id (FV:2/n), that one alone, as its row's ⊖ asks. Then the room's pages hear of
 // it: the heart, and the favorites' page, which reads them again.
 func (w *web) unfavorite(rw http.ResponseWriter, r *http.Request) {
 	id := r.FormValue("id")

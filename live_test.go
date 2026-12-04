@@ -477,20 +477,26 @@ func TestToggleLabel(t *testing.T) {
 	}
 }
 
-// A room on its own's output line: the output, then in the warning color how many times it ran out of sound, with the
-// dots between the parts; the count alone when the output tells no rate; nothing when there is none.
+// A room on its own's output line, below the format's: the output's rate, green at the track's own and in the warning
+// color when it resamples, the name of what it plays to in the line's own color, then in the warning color how many
+// times it ran out of sound, with the dots between the parts; the count alone when the output tells no rate; no line
+// when there is none.
 func TestOutputLineHasTheUnderrunCount(t *testing.T) {
 	tpl := newWeb(newHousehold(), testStore(t), pollDefault).tpl
 	for _, c := range []struct {
 		n    nowPlaying
 		want string
 	}{
-		{nowPlaying{Source: "MinimServer", Format: "FLAC", Output: "Direct 96 kHz · Cayin RU7", OutputDry: "2 underruns"},
-			`<span>Direct 96 kHz · Cayin RU7</span><span> · </span><span class="warn">2 underruns</span></p>`},
+		{nowPlaying{Source: "MinimServer", Format: "FLAC", Output: "Direct 96 kHz", OutputName: "Cayin RU7", OutputDry: "2 underruns"},
+			`<span>FLAC</span></p>` + "\n" + `<p class="meta dev"><span class="good">Direct 96 kHz</span><span> · Cayin RU7</span>` +
+				`<span> · </span><span class="warn">2 underruns</span></p>`},
 		{nowPlaying{Source: "MinimServer", Format: "FLAC", OutputDry: "1 underrun"},
-			`<span></span><span> · </span><span class="warn">1 underrun</span></p>`},
+			`<span class="good"></span><span></span><span></span><span class="warn">1 underrun</span></p>`},
+		{nowPlaying{Source: "MinimServer", Format: "FLAC"}, `<p class="meta dev" hidden>`},
 		{nowPlaying{Source: "MinimServer", Format: "FLAC", Output: "Output 44.1 kHz"},
-			`<span>Output 44.1 kHz</span><span></span><span class="warn"></span></p>`},
+			`<span class="good">Output 44.1 kHz</span><span></span><span></span><span class="warn"></span></p>`},
+		{nowPlaying{Source: "MinimServer", Format: "FLAC", Output: "Output 48 kHz", OutputWarn: true, OutputName: "Cayin RU7"},
+			`<span class="warn">Output 48 kHz</span><span> · Cayin RU7</span><span></span><span class="warn"></span></p>`},
 	} {
 		var b strings.Builder
 		if err := tpl.ExecuteTemplate(&b, "now", view{Page: "now", HasRoom: true, RoomID: "LOCAL", Step: 2, Now: c.n}); err != nil || !strings.Contains(b.String(), c.want) {

@@ -31,10 +31,29 @@ const (
 	radioParallel = 4                // stations read at once; another waits for a later reading
 )
 
+// stationAudio is what a station's stream says it sends: its type by name ("" for none), its bit rate in kbit/s
+// and its sample rate, 0 where it says none. Kept apart so a bit rate the track's own details have stays (readNow).
+type stationAudio struct {
+	codec    string
+	kbps, hz int
+}
+
+func (a stationAudio) lossless() bool { return a.codec == "FLAC" }
+
+func (a stationAudio) format() string {
+	parts := []string{a.codec}
+	if a.kbps > 0 {
+		parts = append(parts, strconv.Itoa(a.kbps)+" kb/s")
+	}
+	if a.hz > 0 {
+		parts = append(parts, khz(a.hz))
+	}
+	return join(" ", parts...)
+}
+
 type radioRead struct {
-	format   string // "" for none
-	lossless bool
-	at       time.Time
+	audio stationAudio
+	at    time.Time
 }
 
 type radios struct {
@@ -133,29 +152,29 @@ func radioRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-// of is the format of the station uri plays, and whether it's lossless: none while it's read (the first time, in the
-// background), and none for a link that gave none, until radioAgain has passed.
-func (rs *radios) of(uri string) (string, bool) {
+// of is what the station uri plays sends: none while it's read (the first time, in the background), and none for a
+// link that gave none, until radioAgain has passed.
+func (rs *radios) of(uri string) stationAudio {
 	link := streamLink(uri)
 	if link == "" {
-		return "", false
+		return stationAudio{}
 	}
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	if r, ok := rs.read[link]; ok && (r.format != "" || time.Since(r.at) < radioAgain) {
-		return r.format, r.lossless
+	if r, ok := rs.read[link]; ok && (r.audio.codec != "" || time.Since(r.at) < radioAgain) {
+		return r.audio
 	}
 	if !rs.busy[link] && len(rs.busy) < radioParallel {
 		rs.busy[link] = true
 		go rs.fill(link)
 	}
-	return "", false
+	return stationAudio{}
 }
 
 func (rs *radios) fill(link string) {
 	ctx, cancel := context.WithTimeout(context.Background(), radioWait)
 	defer cancel()
-	format, lossless := readStation(ctx, rs.client, link)
+	audio := readStation(ctx, rs.client, link)
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	delete(rs.busy, link)
@@ -169,23 +188,23 @@ func (rs *radios) fill(link string) {
 		}
 		delete(rs.read, oldest)
 	}
-	rs.read[link] = radioRead{format, lossless, time.Now()}
+	rs.read[link] = radioRead{audio, time.Now()}
 }
 
 // readStation opens link with c and reads its headers alone: its format, as far as they say one.
-func readStation(ctx context.Context, c *http.Client, link string) (string, bool) {
+func readStation(ctx context.Context, c *http.Client, link string) stationAudio {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
 	if err != nil {
-		return "", false
+		return stationAudio{}
 	}
 	req.Header.Set("Icy-MetaData", "1") // some stations send their icy- headers only when asked for them
 	resp, err := c.Do(req)
 	if err != nil {
-		return "", false
+		return stationAudio{}
 	}
 	resp.Body.Close() // no audio read: the headers are all it takes
 	if resp.StatusCode != http.StatusOK {
-		return "", false
+		return stationAudio{}
 	}
 	return stationFormat(resp.Header)
 }
@@ -193,10 +212,10 @@ func readStation(ctx context.Context, c *http.Client, link string) (string, bool
 // stationFormat is a stream's format by its headers: its type by name, its bit rate and its sample rate, as far as
 // they say them ("MP3 192 kb/s 44.1 kHz", "AAC 64 kb/s"); lossless for FLAC. None for a type that isn't audio as a
 // station streams it (an HLS playlist, a web page). MP4 audio is M4A, as a track's (didl.go): AAC or ALAC.
-func stationFormat(h http.Header) (string, bool) {
+func stationFormat(h http.Header) stationAudio {
 	mt, _, err := mime.ParseMediaType(h.Get("Content-Type"))
 	if err != nil {
-		return "", false
+		return stationAudio{}
 	}
 	codec := map[string]string{
 		"audio/mpeg": "MP3", "audio/mp3": "MP3", "audio/mpeg3": "MP3",
@@ -205,22 +224,22 @@ func stationFormat(h http.Header) (string, bool) {
 		"audio/ogg": "Ogg", "application/ogg": "Ogg", "audio/opus": "Opus",
 	}[mt]
 	if codec == "" {
-		return "", false
+		return stationAudio{}
 	}
 	info := map[string]string{} // ice-audio-info: "samplerate=44100;bitrate=192;channels=2", or ice-samplerate=…
 	for kv := range strings.SplitSeq(h.Get("Ice-Audio-Info"), ";") {
 		k, v, _ := strings.Cut(kv, "=")
 		info[strings.TrimPrefix(strings.ToLower(strings.TrimSpace(k)), "ice-")] = strings.TrimSpace(v)
 	}
-	parts := []string{codec}
+	audio := stationAudio{codec: codec}
 	br, _, _ := strings.Cut(cmp.Or(h.Get("Icy-Br"), info["bitrate"]), ",") // some say it twice: "128,128"
 	if n, err := strconv.Atoi(strings.TrimSpace(br)); err == nil && n >= 8 && n <= 9999 {
-		parts = append(parts, strconv.Itoa(n)+" kb/s")
+		audio.kbps = n
 	}
 	if n, err := strconv.Atoi(cmp.Or(info["samplerate"], h.Get("Icy-Sr"))); err == nil && n >= 8000 && n <= 384000 {
-		parts = append(parts, khz(n))
+		audio.hz = n
 	}
-	return strings.Join(parts, " "), codec == "FLAC"
+	return audio
 }
 
 // streamLink is the http or https link a station's uri streams from: x-rincon-mp3radio://https://host/…, or

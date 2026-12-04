@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -473,6 +474,22 @@ func (h *household) known(host string) bool {
 	}
 	for _, s := range h.servers {
 		if ipOf(s.Host) == ip {
+			return true
+		}
+	}
+	return false
+}
+
+// ownCover: u is the cover of a file on the device of a room on its own, at that room's address: all the cover proxy
+// fetches from such a room, which is found by its answer to a search alone.
+func (h *household) ownCover(u *url.URL) bool {
+	if !deviceFile(u) {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, g := range h.lone {
+		if g.Own == u.Host {
 			return true
 		}
 	}

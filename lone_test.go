@@ -242,6 +242,48 @@ func TestLoneSettingsAndCoverScope(t *testing.T) {
 	}
 }
 
+// TestLoneOwnCover: from a room on its own /art fetches the cover of a file on its device, and nothing else; and
+// not that of a device that is no room.
+func TestLoneOwnCover(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	var calls atomic.Int32
+	device := http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		rw.Write([]byte("\xff\xd8\xff\xe0" + strings.Repeat("j", 1000)))
+	})
+	srv, other := httptest.NewServer(device), httptest.NewServer(device)
+	defer srv.Close()
+	defer other.Close()
+	host := srv.Listener.Addr().String()
+	h := newHousehold()
+	h.lone = []room{{ID: "RINCON_PHONE", Name: "Phone", Own: host, Host: host, Lone: true}}
+	close(h.ready)
+	w := newWeb(h, testStore(t), pollDefault)
+	w.covers.floor = 0 // whatever the test machine's drive has free
+	app := w.routes()
+	get := func(u string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, artPath(u), nil))
+		return rec
+	}
+	own := "/getaa?s=1&u=content%3A%2F%2Fmedia%2Fexternal%2Faudio%2Fmedia%2F12"
+	if rec := get(srv.URL + own); rec.Code != 200 || rec.Header().Get("Content-Type") != "image/jpeg" {
+		t.Errorf("a file on the device: %d %s", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("the room was asked %d times", n)
+	}
+	for _, u := range []string{srv.URL + "/cover.jpg", srv.URL + "/getaa?u=x-file-cifs%3A%2F%2Fnas%2Fa.mp3",
+		srv.URL + own + "&u=x", srv.URL + "/art?u=content%3A%2F%2Fmedia%2F12", other.URL + own} {
+		if rec := get(u); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: %d", u, rec.Code)
+		}
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("what isn't a file on the room's device made %d requests", n-1)
+	}
+}
+
 // About: a speaker tells its model, version, build, hardware and address; a room on its own its version and address.
 func TestAboutFacts(t *testing.T) {
 	speaker := room{Own: "192.168.1.10:1400"}
@@ -552,20 +594,41 @@ func TestReadModelsWithNewRoom(t *testing.T) {
 // tells one; nothing while it doesn't tell.
 func TestLoneOutput(t *testing.T) {
 	for _, c := range []struct {
-		source, out, direct, name, want string
-		warn                            bool
+		source, out, direct, name, want, to string
+		warn                                bool
 	}{
-		{"96000", "96000", "1", "", "Direct 96 kHz", false},
-		{"96000", "96000", "1", "Cayin RU7", "Direct 96 kHz · Cayin RU7", false},
-		{"44100", "44100", "0", "", "Output 44.1 kHz", false},
-		{"44100", "48000", "0", "Noble FoKus Prestige Encore", "Output 48 kHz · Noble FoKus Prestige Encore", true},
-		{"44100", "48000", "0", "  ", "Output 48 kHz", true}, // a name of spaces is none
-		{"44100", "0", "0", "Cayin RU7", "", false},          // no rate, no line: the name alone says nothing
-		{"0", "0", "0", "", "", false},
-		{"", "", "", "", "", false}, // a speaker, or a SoLite from before it told
+		{"96000", "96000", "1", "", "Direct 96 kHz", "", false},
+		{"96000", "96000", "1", "Cayin RU7", "Direct 96 kHz", "Cayin RU7", false},
+		{"44100", "44100", "0", "", "Output 44.1 kHz", "", false},
+		{"44100", "48000", "0", "Noble FoKus Prestige Encore", "Output 48 kHz", "Noble FoKus Prestige Encore", true},
+		{"44100", "48000", "0", "  ", "Output 48 kHz", "", true}, // a name of spaces is none
+		{"44100", "0", "0", "Cayin RU7", "", "", false},          // no rate, no line: the name alone says nothing
+		{"0", "0", "0", "", "", "", false},
+		{"", "", "", "", "", "", false}, // a speaker, or a SoLite from before it told
 	} {
-		if got, warn := loneOutput(c.source, c.out, c.direct, c.name); got != c.want || warn != c.warn {
-			t.Errorf("%+v: %q, %v", c, got, warn)
+		if got, to, warn := loneOutput(c.source, c.out, c.direct, c.name); got != c.want || to != c.to || warn != c.warn {
+			t.Errorf("%+v: %q, %q, %v", c, got, to, warn)
+		}
+	}
+}
+
+// A room on its own's format line takes the rate the device plays at where it has none, before a depth; a line
+// with a rate, or a device that tells none, stays as it is.
+func TestLoneFormat(t *testing.T) {
+	for _, c := range []struct{ format, source, want string }{
+		{"AAC", "44100", "AAC 44.1 kHz"},
+		{"MP3 128 kb/s", "48000", "MP3 128 kb/s 48 kHz"},
+		{"M4A 16-bit", "44100", "M4A 44.1 kHz 16-bit"},
+		{"16-bit", "44100", "44.1 kHz 16-bit"},
+		{"", "44100", "44.1 kHz"},
+		{"FLAC 96 kHz 24-bit", "44100", "FLAC 96 kHz 24-bit"}, // the track's own rate stands
+		{"DSD 2.8 MHz", "44100", "DSD 2.8 MHz"},
+		{"AAC", "0", "AAC"},
+		{"AAC", "", "AAC"}, // a speaker, or a SoLite from before it told
+		{"", "", ""},
+	} {
+		if got := loneFormat(c.format, c.source); got != c.want {
+			t.Errorf("loneFormat(%q, %q) = %q, want %q", c.format, c.source, got, c.want)
 		}
 	}
 }

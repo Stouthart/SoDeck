@@ -266,6 +266,102 @@ func TestGroupNamed(t *testing.T) {
 	}
 }
 
+// TestRoomsButtonLitWhilePanelOpen: a phone's rooms button stays lit, as a chosen icon is, while its panel is open. The style
+// names the button by the panel it opens, so the two ends (the button's popovertarget, the panel's id) must stay one name.
+func TestRoomsButtonLitWhilePanelOpen(t *testing.T) {
+	_, app, _ := newFakeHouse(t)
+	r := httptest.NewRequest(http.MethodGet, "http://192.168.8.147:8788/", nil)
+	r.AddCookie(&http.Cookie{Name: "room", Value: "RINCON_L"})
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, r)
+	page := rec.Body.String()
+	if !strings.Contains(page, `<button class="pill where phone" popovertarget="rooms"`) || !strings.Contains(page, `id="rooms" popover`) {
+		t.Fatal("the rooms button and its panel no longer share the name rooms")
+	}
+	css, _ := webFS.ReadFile("web/static/style.css")
+	if !strings.Contains(string(css), `body:has(#rooms:popover-open) .pill[popovertarget="rooms"],`) {
+		t.Error("no style lights the rooms button while its panel is open")
+	}
+}
+
+// TestClearButtonLitWhilePanelOpen: the Queue's Clear stays lit, as the rooms and the view buttons do, while its panel is open;
+// the style names the Clear of the header by the panel it opens, not the Cancel in the panel, which has the same target.
+func TestClearButtonLitWhilePanelOpen(t *testing.T) {
+	tpl := newWeb(newHousehold(), testStore(t), pollDefault).tpl
+	var bar, panel strings.Builder
+	v := view{Page: "queue", Entries: []entry{{}}}
+	if err := tpl.ExecuteTemplate(&bar, "bar", v); err != nil {
+		t.Fatal(err)
+	}
+	if err := tpl.ExecuteTemplate(&panel, "clear-panel", v); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(bar.String(), `<button class="pill" popovertarget="clear"`) || !strings.Contains(panel.String(), `id="clear" popover`) ||
+		!strings.Contains(panel.String(), `<button class="pill" popovertarget="clear" popovertargetaction="hide">Cancel</button>`) {
+		t.Fatal("the Clear button and its panel no longer share the name clear, or the Cancel is gone")
+	}
+	css, _ := webFS.ReadFile("web/static/style.css")
+	if !strings.Contains(string(css), `body:has(#clear:popover-open) .bar .pill[popovertarget="clear"] {`) {
+		t.Error("no style lights the header's Clear while its panel is open")
+	}
+}
+
+// TestRoomsButtonNotInSettings: the rooms button of a phone's header is on the pages that are about the rooms and what plays
+// (the list, the Queue, Now Playing, Room settings) and not on Settings, which is the device's own.
+func TestRoomsButtonNotInSettings(t *testing.T) {
+	_, app, _ := newFakeHouse(t)
+	pill := `<button class="pill where phone" popovertarget="rooms"`
+	for target, want := range map[string]bool{"/": true, "/queue": true, "/now": true, "/rooms?room=RINCON_K&back=%2Fsettings": true, "/settings": false} {
+		r := httptest.NewRequest(http.MethodGet, "http://192.168.8.147:8788"+target, nil)
+		r.AddCookie(&http.Cookie{Name: "room", Value: "RINCON_L"})
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, r)
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s: %d", target, rec.Code)
+			continue
+		}
+		if got := strings.Contains(rec.Body.String(), pill); got != want {
+			t.Errorf("%s: the rooms button is there: %v, want %v", target, got, want)
+		}
+	}
+}
+
+// TestMiniPlayerVolumeIsACapsule: Mute, −, the level and + are one capsule in the mini player, as the buttons that sit together
+// in Courrier's headers are, and no margin "by what's drawn" is left to set them apart from the buttons beside it.
+func TestMiniPlayerVolumeIsACapsule(t *testing.T) {
+	css, _ := webFS.ReadFile("web/static/style.css")
+	for _, want := range []string{".dock .vol { gap: 0; border-radius: 999px; background: var(--panel); }", ".dock .vol .mute { margin-right: 0; }"} {
+		if !strings.Contains(string(css), want) {
+			t.Errorf("the style sheet lacks %s", want)
+		}
+	}
+	for _, gone := range []string{".ctl .vol {", ".dock .step > .icon:last-child", ".dock .fave { margin-left", ".dock .vol + .fave"} {
+		if strings.Contains(string(css), gone) {
+			t.Errorf("the style sheet still has %s, a margin that set the volume apart", gone)
+		}
+	}
+}
+
+// TestMiniPlayerPreviousNextBreakpoints: with the capsule and no margins to set controls apart, Previous and Next fit in more
+// widths: without the sidebar from 680px (the title keeps 245px), with it from four tiles (1029px), not only from five.
+func TestMiniPlayerPreviousNextBreakpoints(t *testing.T) {
+	css, _ := webFS.ReadFile("web/static/style.css")
+	prevNext := `.dock .roomy:is([value="previous"], [value="next"]) { display: inline-grid; }`
+	for _, want := range []string{
+		"@container (min-width: 680px) and (max-width: 862.98px) {\n  " + prevNext,
+		"@container (min-width: 1029px) {\n  " + prevNext,
+	} {
+		if !strings.Contains(string(css), want) {
+			t.Errorf("the style sheet lacks %s", want)
+		}
+	}
+	for _, old := range []string{"(min-width: 763px) and (max-width: 862.98px) {\n  .dock .roomy", "(min-width: 1195px) {\n  .dock .roomy"} {
+		if strings.Contains(string(css), old) {
+			t.Errorf("the style sheet still starts Previous and Next at five tiles: %s", old)
+		}
+	}
+}
+
 // TestRoomPanel: the rooms panel has its name and a ✕ in its head, and each room its Room settings before its circle;
 // those open that room's, whatever room the device plays in, and from them its own goes back where they were opened.
 func TestRoomPanel(t *testing.T) {
@@ -390,6 +486,56 @@ func TestOrderPanel(t *testing.T) {
 	}
 	if strings.Contains(b.String(), "Scan for new content") {
 		t.Error("a level below the Music library's top offers the scan")
+	}
+}
+
+// TestHeaderCapsule: Play all, Sort and View (with the sidebar), or Play all and the ⋮ View (without it), are one capsule
+// in the header of a browse page, in that order, and the buttons around it stand alone: the library's scan before it, the
+// Clear of the Queue, the room's pill and the gear after it. The View of the sidebar's layout sends a form of its own,
+// out of the capsule.
+func TestHeaderCapsule(t *testing.T) {
+	tpl := newWeb(newHousehold(), testStore(t), pollDefault).tpl
+	bar := func(v view) string {
+		var b strings.Builder
+		if err := tpl.ExecuteTemplate(&b, "bar", v); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	page := bar(view{Page: "browse", Entries: []entry{{}}, Kind: "tracks", Sorts: true, Library: true, InLibrary: true, HasRoom: true,
+		Rooms: []roomRow{{ID: "A", Icon: "heart"}}, Group: room{ID: "A"}})
+	open := strings.Index(page, `<div class="capsule">`)
+	if open < 0 {
+		t.Fatal("no capsule in the header of a browse page")
+	}
+	capsule := page[open:]
+	capsule = capsule[:strings.Index(capsule, "</div>")]
+	at := func(s, sub string) int { return strings.Index(s, sub) }
+	if a, so, v, d := at(capsule, `aria-label="Play all"`), at(capsule, `aria-label="Sort"`), at(capsule, `aria-label="View and sort"`), at(capsule, `aria-label="Show as `); a < 0 || a > so || so > v || v > d {
+		t.Errorf("the capsule is not Play all, Sort, View, Show as (%d %d %d %d):\n%s", a, so, v, d, capsule)
+	}
+	if !strings.Contains(capsule, `<button class="icon desk" form="view" accesskey="v"`) || !strings.Contains(page, `<form id="view" method="post" action="/view" hidden>`) ||
+		strings.Contains(capsule, "<form") {
+		t.Error("the sidebar's View does not send the page's own form, or a form is left in the capsule")
+	}
+	if scan := at(page, "/library/scan"); scan < 0 || scan > open || strings.Contains(capsule, "Scan for new content") {
+		t.Error("the library's scan is not a button of its own before the capsule")
+	}
+	if pill := at(page, `popovertarget="rooms"`); pill < open+len(capsule) {
+		t.Error("the room's pill is inside the capsule or before it")
+	}
+	if strings.Contains(bar(view{Page: "browse", Entries: []entry{{}}, Kind: "items"}), `aria-label="Play all"`) ||
+		strings.Contains(bar(view{Page: "browse", Entries: []entry{{}}, Kind: "tracks", Fav: true}), `aria-label="Play all"`) ||
+		strings.Contains(bar(view{Page: "browse", Entries: []entry{{}}, Kind: "tracks"}), `aria-label="Sort"`) {
+		t.Error("Play all or Sort is in the capsule where there is none")
+	}
+	if q := bar(view{Page: "queue", Entries: []entry{{}}}); strings.Contains(q, "capsule") || !strings.Contains(q, `<button class="pill" popovertarget="clear"`) {
+		t.Error("the Queue's header has a capsule, or lost its Clear")
+	}
+	css, _ := webFS.ReadFile("web/static/style.css")
+	if !strings.Contains(string(css), ".capsule { display: flex; align-items: center; border-radius: 999px; background: var(--panel); }") ||
+		!strings.Contains(string(css), ".capsule .icon:not(.on) { background: none; }") {
+		t.Error("the style sheet lacks the capsule")
 	}
 }
 
