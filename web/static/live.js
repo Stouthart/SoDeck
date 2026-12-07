@@ -137,6 +137,10 @@
     text(".dock .t, .now-page h2", s.failed ? s.room + " isn't answering" : s.title);
     flag(".dock .t, .now-page h2", "warn", s.failed);
     each(".dock .ctl, .now-page .controls", e => { e.hidden = s.failed; });
+    each(".bar button[popovertarget='move']", e => {
+      e.hidden = s.failed || !(s.index > 0);
+      if (e.hidden) document.querySelector("#move:popover-open")?.hidePopover();
+    });
     each(".shuffle, .repeat", e => { e.hidden = !s.hasMode; });
     text(".where .rn", s.room);
     const by = [s.by, s.album].filter(Boolean).join(" · ");
@@ -338,9 +342,14 @@
       if (po && px) po.replaceWith(document.adoptNode(px));
       else if (po) po.remove();
       else if (px) document.querySelector("main").after(document.adoptNode(px));
-      for (const id of ["play", "fav", "unfav", "clear", "order", "act"]) {
+      for (const id of ["play", "fav", "unfav", "clear", "order", "act", "move"]) {
         const o = document.getElementById(id), x = d.getElementById(id);
-        if (o && o.matches(":popover-open")) { // as it is, but for the library's scan: its row, as it starts and ends
+        if (id === "move" && o?.matches(":popover-open") && x) {
+          const old = o.querySelector("form"), form = x.querySelector("form");
+          if (!old.isEqualNode(form)) old.replaceWith(document.adoptNode(form));
+          continue;
+        }
+        if (id !== "move" && o && o.matches(":popover-open")) { // as it is, but for the library's scan: its row, as it starts and ends
           const scan = "form[action='/library/scan']", so = o.querySelector(scan), sx = x?.querySelector(scan);
           if (so && sx && !so.isEqualNode(sx)) so.replaceWith(document.adoptNode(sx));
           continue;
@@ -636,6 +645,8 @@
         const b = document.querySelector(".side .room.on .pick") || document.querySelector(".side .room .pick");
         if (b) act = () => b.focus();
       } else if (k === "KeyR" && document.getElementById("rooms")) act = () => document.getElementById("rooms").togglePopover();
+      else if (k === "KeyM" && document.querySelector(".bar button[popovertarget='move']:not([hidden])"))
+        act = () => document.getElementById("move").togglePopover();
       else if (k === "KeyB") { // the heart, where it shows
         const h = [...all(".fave")].find(e => !e.hidden && e.offsetParent);
         if (h) act = () => h.click();

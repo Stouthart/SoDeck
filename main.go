@@ -18,7 +18,7 @@ import (
 )
 
 // version is Deck's version, shown in Settings.
-const version = "2.2"
+const version = "3.0"
 
 func main() {
 	addr := flag.String("addr", ":8788", "listen `address`")
@@ -27,6 +27,7 @@ func main() {
 	coverSize := flag.String("covers", coverLimit, "what the covers' copies may take in the data folder: a `size` such as 1GB or 500MB, or 0 for none")
 	cert := flag.String("cert", "", "TLS certificate `file` (PEM); plain HTTP without it")
 	key := flag.String("key", "", "TLS private key `file` (PEM)")
+	sealKey := flag.String("seal", "", "`file` with the key that seals the settings; made when it isn't there (default: seal.key in the data folder)")
 	flag.Parse()
 	if *poll < pollMin || *poll > pollMax {
 		log.Fatalf("-poll %v: from %v to %v", *poll, pollMin, pollMax)
@@ -34,12 +35,12 @@ func main() {
 	if (*cert == "") != (*key == "") {
 		log.Fatal("-cert and -key go together")
 	}
-	limit, err := parseSize(*coverSize)
-	if err != nil {
+	var err error
+	if coverBytes, err = parseSize(*coverSize); err != nil {
 		log.Fatal(err)
 	}
 
-	st, err := openStore(*data)
+	st, err := openStore(*data, *sealKey)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -52,10 +53,6 @@ func main() {
 	w := newWeb(h, st, *poll)
 	w.stopping = ctx.Done() // at shutdown, open streams end; other requests get up to 5 seconds to finish
 	w.files = readShares(shareSettings)
-	w.covers.mu.Lock()
-	w.covers.limit = limit
-	w.covers.trim()
-	w.covers.mu.Unlock()
 	go w.covers.run(ctx)
 
 	srv := &http.Server{

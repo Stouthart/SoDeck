@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // TestFill: the tapped item's batch goes in first and plays, then the next, then the earlier and the rest; the queue
@@ -68,10 +69,13 @@ type fakePlayer struct {
 	queue   []string
 	actions []string
 	mode    string
-	track   int    // the queue track playing, from 1
-	added   string // the last album's or playlist's own link queued
-	adds    int    // batches taken
-	refuse  int    // from this batch on, they're refused (500); 0: none
+	track   int           // the queue track playing, from 1
+	added   string        // the last album's or playlist's own link queued
+	adds    int           // batches taken
+	metas   []string      // the metadata of each batch taken
+	refuse  int           // from this batch on, they're refused (500); 0: none
+	delay   time.Duration // a batch is answered this late, after it is taken (a speaker looking its tracks up)
+	skipAdd bool          // a batch is answered but not queued
 }
 
 // settled waits till g's queue is filled: the rest of a list goes in after the answer, under the fill's lock, so
@@ -91,11 +95,27 @@ func (f *fakePlayer) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	for _, m := range tagRE.FindAllStringSubmatch(string(b), -1) {
 		args[m[1]] = m[2]
 	}
+	if action == "AddMultipleURIsToQueue" && f.delay > 0 {
+		time.Sleep(f.delay)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.actions = append(f.actions, action)
 	out := ""
 	switch action {
+	case "Browse":
+		start, _ := strconv.Atoi(args["StartingIndex"])
+		count, _ := strconv.Atoi(args["RequestedCount"])
+		var items strings.Builder
+		returned := 0
+		for i := start; i < len(f.queue) && returned < count; i++ {
+			items.WriteString("<item><res>" + esc(f.queue[i]) + "</res></item>")
+			returned++
+		}
+		rw.Write(reply("ContentDirectory", "Browse", "<Result>"+esc(didlHead+items.String()+"</DIDL-Lite>")+
+			"</Result><NumberReturned>"+strconv.Itoa(returned)+"</NumberReturned><TotalMatches>"+
+			strconv.Itoa(len(f.queue))+"</TotalMatches><UpdateID>1</UpdateID>"))
+		return
 	case "GetMediaInfo":
 		out = "<CurrentURI>x-rincon-queue:RINCON_K#0</CurrentURI>"
 	case "GetTransportSettings":
@@ -112,6 +132,11 @@ func (f *fakePlayer) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		if f.adds++; f.refuse > 0 && f.adds >= f.refuse {
 			http.Error(rw, "busy", http.StatusInternalServerError)
 			return
+		}
+		f.metas = append(f.metas, args["EnqueuedURIsMetaData"])
+		if f.skipAdd {
+			out = "<FirstTrackNumberEnqueued>1</FirstTrackNumberEnqueued>"
+			break
 		}
 		uris := strings.Fields(strings.ReplaceAll(args["EnqueuedURIs"], "&amp;", "&"))
 		pos, _ := strconv.Atoi(args["DesiredFirstTrackNumberEnqueued"])

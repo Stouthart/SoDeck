@@ -46,6 +46,9 @@ const (
 	coverCache     = "public, max-age=2592000" // a browser keeps a cover as long as Deck keeps its copy
 )
 
+// coverBytes is what the copies may take (-covers): main sets it before the folder is read, which trims it to the limit.
+var coverBytes = mustSize(coverLimit)
+
 // coverTypes are the kinds of cover kept, by the extension a copy's file gets. No SVG: it's a document, which can
 // hold scripts.
 var coverTypes = map[string]string{"avif": "image/avif", "gif": "image/gif", "jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
@@ -128,7 +131,7 @@ type coverSource struct {
 // stopped or an empty one a power cut left, goes, and of two copies of one cover (an old one of another kind that
 // couldn't be removed) the older.
 func openCovers(dir string, limit int64) (*covers, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	cv := &covers{dir: dir, limit: limit, floor: coverFloor, jobs: make(chan struct{}, coverJobs),

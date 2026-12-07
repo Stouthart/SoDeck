@@ -140,7 +140,7 @@ func TestNowWithoutRoomsIgnoresOldChoice(t *testing.T) {
 // testStore is a store in a folder of the test's own.
 func testStore(t *testing.T) *store {
 	t.Helper()
-	st, err := openStore(t.TempDir())
+	st, err := openStore(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +327,7 @@ func TestLogo(t *testing.T) {
 		t.Error("after Remove, the logo's image is still in memory")
 	}
 	// Read again from the folder, as at a start: the same.
-	if st2, err := openStore(st.dir); err != nil {
+	if st2, err := openStore(st.dir, ""); err != nil {
 		t.Fatal(err)
 	} else if s, _ := st2.logo(); s != (logoInfo{}) {
 		t.Errorf("reopened: %+v", s)
@@ -343,7 +343,7 @@ func TestLogoKept(t *testing.T) {
 		`<svg width="650" height="229" viewBox="0 0 650 229" xmlns="http://www.w3.org/2000/svg"><g id="Layer"><path d="M0 0h1v1z"/></g></svg>` + "\n")
 	os.WriteFile(filepath.Join(dir, "logo.svg"), svg, 0o600)
 	os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"logo": "logo.svg", "logoType": "image/png", "logoSize": 1, "logoV": "0", "hideLogo": true, "artKey": "k"}`), 0o600)
-	st, err := openStore(dir)
+	st, err := openStore(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +372,7 @@ func TestLogoFound(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "logo.txt"), []byte("mine"), 0o600)
 	hour := time.Now().Add(-time.Hour)
 	os.Chtimes(filepath.Join(dir, older), hour, hour)
-	st, err := openStore(dir)
+	st, err := openStore(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestLogoFound(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, broken), []byte("<html><svg/></html>"), 0o600)
 	os.WriteFile(filepath.Join(dir, cut), png[:33], 0o600)
 	os.Chtimes(filepath.Join(dir, older), hour, hour)
-	if st, err := openStore(dir); err != nil {
+	if st, err := openStore(dir, ""); err != nil {
 		t.Fatal(err)
 	} else if s, _ := st.logo(); s.File != older {
 		t.Errorf("beside a broken newer file: %+v; want %s", s, older)
@@ -405,7 +405,7 @@ func TestLogoFound(t *testing.T) {
 	// No image at all: no logo, and nothing goes.
 	dir = t.TempDir()
 	os.WriteFile(filepath.Join(dir, "logo.svg"), []byte("<html><svg/></html>"), 0o600)
-	if st, err := openStore(dir); err != nil {
+	if st, err := openStore(dir, ""); err != nil {
 		t.Fatal(err)
 	} else if s, _ := st.logo(); s != (logoInfo{}) {
 		t.Errorf("a logo.svg that isn't one: %+v; want no logo", s)
@@ -419,7 +419,7 @@ func TestLogoFound(t *testing.T) {
 // next start.
 func TestLogoRemoveAll(t *testing.T) {
 	dir := t.TempDir()
-	st, err := openStore(dir)
+	st, err := openStore(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +437,7 @@ func TestLogoRemoveAll(t *testing.T) {
 	if files, _ := logoFiles(dir); len(files) > 0 {
 		t.Errorf("after Remove: %v left", files)
 	}
-	if again, err := openStore(dir); err != nil {
+	if again, err := openStore(dir, ""); err != nil {
 		t.Fatal(err)
 	} else if s, _ := again.logo(); s != (logoInfo{}) {
 		t.Errorf("after Remove, at a start: %+v; want no logo", s)
@@ -448,7 +448,7 @@ func TestLogoRemoveAll(t *testing.T) {
 // file says so, the logo staying, as it would come back at the next start.
 func TestLogoFailsWhole(t *testing.T) {
 	dir := t.TempDir()
-	st, err := openStore(dir)
+	st, err := openStore(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -638,7 +638,7 @@ func TestSettingsSetAside(t *testing.T) {
 		}
 		var buf bytes.Buffer
 		log.SetOutput(&buf)
-		st, err := openStore(dir)
+		st, err := openStore(dir, "")
 		log.SetOutput(os.Stderr)
 		if err != nil {
 			t.Fatalf("%q: %v", bad, err)
@@ -653,7 +653,7 @@ func TestSettingsSetAside(t *testing.T) {
 		if err := st.update(func(s *settings) { s.ArtKey = "k" }); err != nil {
 			t.Fatal(err)
 		}
-		if again, err := openStore(dir); err != nil || again.get().ArtKey != "k" {
+		if again, err := openStore(dir, ""); err != nil || again.get().ArtKey != "k" {
 			t.Errorf("%q: the next settings: %v", bad, err)
 		}
 	}
@@ -698,17 +698,17 @@ func TestDropFile(t *testing.T) {
 // saved all the same: said in the log, not a failure, so what Deck goes by is what the drive, and the next start,
 // have.
 func TestSavedUnflushed(t *testing.T) {
+	st := testStore(t)
 	real := syncDir
 	syncDir = func(string) error { return errors.New("no flush for folders here") }
 	defer func() { syncDir = real }()
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
 	defer log.SetOutput(os.Stderr)
-	st := testStore(t)
 	if err := st.update(func(s *settings) { s.ArtKey = "new" }); err != nil {
 		t.Fatalf("settings saved, their folder not flushed: %v", err)
 	}
-	again, err := openStore(st.dir)
+	again, err := openStore(st.dir, "")
 	now, next := st.get().ArtKey, again.get().ArtKey
 	if err != nil || now != "new" || next != "new" || !strings.Contains(buf.String(), "is saved, but") {
 		t.Errorf("settings now %q, at the next start %q, %v; log %q", now, next, err, buf.String())
@@ -823,5 +823,26 @@ func TestTrackPlays(t *testing.T) {
 	}
 	if s := stateOf(nowPlaying{Index: 3, Key: "k1.k2"}); s.Key != "k1.k2" || s.Index != 3 {
 		t.Errorf("the page's state has key %q, index %d; want both keys, 3", s.Key, s.Index)
+	}
+}
+
+// TestFlashCookiesLastTheSession: a note and the rooms panel to open again are said once, so they last the browser's
+// session; a device's choice is kept for ten years.
+func TestFlashCookiesLastTheSession(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want int
+	}{{"note", 0}, {"pop", 0}, {"room", 10 * 365 * 24 * 60 * 60}, {"theme", 10 * 365 * 24 * 60 * 60}} {
+		rec := httptest.NewRecorder()
+		setChoice(rec, httptest.NewRequest(http.MethodGet, "http://deck/", nil), tc.name, "x")
+		cs := rec.Result().Cookies()
+		if len(cs) != 1 || cs[0].MaxAge != tc.want {
+			t.Errorf("%s: %+v, want max age %d", tc.name, cs, tc.want)
+		}
+		rec = httptest.NewRecorder()
+		setChoice(rec, httptest.NewRequest(http.MethodGet, "http://deck/", nil), tc.name, "")
+		if cs := rec.Result().Cookies(); len(cs) != 1 || cs[0].MaxAge >= 0 {
+			t.Errorf("%s: not forgotten: %+v", tc.name, cs)
+		}
 	}
 }

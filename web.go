@@ -64,6 +64,7 @@ type view struct {
 	Here      string // this page's address, for the forms on it to come back to
 	Searching bool   // the first search isn't done yet
 	Rooms     []roomRow
+	Move      []roomRow // Now Playing: rooms outside the group to move playback to
 	Sources   []sourceRow
 	HasRoom   bool
 	Now       nowPlaying
@@ -308,7 +309,7 @@ func newWeb(h *household, st *store, poll time.Duration) *web {
 	}
 	sp := &spotify{st: st}
 	h.sp = sp
-	cv, err := openCovers(filepath.Join(st.dir, "covers"), mustSize(coverLimit))
+	cv, err := openCovers(filepath.Join(st.dir, "covers"), coverBytes)
 	if err != nil { // covers are still sent, but not kept
 		log.Printf("cover copies: %v", err)
 		cv = &covers{jobs: make(chan struct{}, coverJobs), have: map[string]coverFile{}, busy: map[string]*coverFetch{},
@@ -325,6 +326,7 @@ func (w *web) routes() http.Handler {
 	mux.HandleFunc("GET /{slug}", w.browse)
 	mux.HandleFunc("GET /now", w.now)
 	mux.HandleFunc("POST /room", w.chooseRoom)
+	mux.HandleFunc("POST /move", w.move)
 	mux.HandleFunc("POST /group", w.group)
 	mux.HandleFunc("POST /favorite", w.favorite)
 	mux.HandleFunc("POST /favorite/remove", w.unfavorite)
@@ -758,6 +760,13 @@ func (w *web) setView(rw http.ResponseWriter, r *http.Request) {
 // now shows what plays, with a way back to the page it was opened from (?back=).
 func (w *web) now(rw http.ResponseWriter, r *http.Request) {
 	v, _ := w.start(r, "now", nil)
+	if v.HasRoom {
+		for _, rr := range v.Rooms {
+			if !rr.In {
+				v.Move = append(v.Move, rr)
+			}
+		}
+	}
 	v.Title, v.Up, v.UpLabel = "Now Playing", back(r), "Back"
 	if strings.HasPrefix(v.Up, "/now") { // never back to itself
 		v.Up = "/"
@@ -901,6 +910,9 @@ func (w *web) render(rw http.ResponseWriter, r *http.Request, name string, v vie
 		}
 		setChoice(rw, r, "note", "")
 	}
+	if r.Method == http.MethodGet && v.HasRoom && v.Err == "" { // a queue that stopped filling: said once, on the room's next page
+		v.Err = takeLateNote(v.Group) // not while another message shows: it waits for the next page
+	}
 	v.Ask = askOf(rw, r, v)
 	if _, err := r.Cookie("pop"); err == nil {
 		v.Pop = v.Ask == nil // the question first; its answer opens the panel again
@@ -924,10 +936,14 @@ func (w *web) render(rw http.ResponseWriter, r *http.Request, name string, v vie
 	rw.Write(buf.Bytes())
 }
 
-// setChoice keeps a device's setting in a cookie for ten years; an empty value forgets it.
+// setChoice keeps a device's setting in a cookie for ten years; an empty value forgets it. A note and the rooms panel
+// to open again (flash) are said once, on the next page: they last the browser's session, not ten years.
 func setChoice(rw http.ResponseWriter, r *http.Request, name, value string) {
 	c := &http.Cookie{Name: name, Value: value, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: r.TLS != nil, MaxAge: 10 * 365 * 24 * 60 * 60}
+	if name == "note" || name == "pop" {
+		c.MaxAge = 0
+	}
 	if value == "" {
 		c.MaxAge = -1
 	}

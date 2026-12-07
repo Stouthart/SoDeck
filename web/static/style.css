@@ -319,11 +319,12 @@ main { scroll-margin-top: var(--head); }
   color: var(--text);
 }
 
-/* A switch that's on, and a button whose panel is open, shown as one: Sort, a phone's view button, its rooms button and
-   the Queue's Clear (the panel is the browser's popover, so :has finds it open, without a script). The Clear of the
-   header alone: the Cancel in its panel has the same target. */
+/* A switch that's on, and a button whose panel is open, shown as one: Sort, a phone's view button, its rooms button,
+   Now Playing's Move to… and the Queue's Clear (the panel is the browser's popover, so :has finds it open, without a
+   script). The Clear and the Move to… of the header alone: the Cancel and the ✕ in their panels have the same target. */
 .icon.on, body:has(#order:popover-open) .icon[popovertarget="order"],
 body:has(#rooms:popover-open) .pill[popovertarget="rooms"],
+body:has(#move:popover-open) .bar .icon[popovertarget="move"],
 body:has(#clear:popover-open) .bar .pill[popovertarget="clear"] {
   background: var(--chosen);
   box-shadow: inset 0 0 0 1.5px var(--accent);
@@ -1232,6 +1233,9 @@ p.label { margin: 0 0 8px; }
     color: var(--accent-text);
     filter: brightness(1.15);
   }
+  /* In the player's capsule the panel's gray is the ground already, so Mute's hover is a step off it, as it is off the
+     page's ground on Now Playing: the divider's gray, darker in light and lighter in dark. */
+  .dock .vol .icon.flat.mute:not(.on, :disabled):hover { background: var(--divider); }
 }
 
 /* The question before a room joins the group: a panel as the rooms', open as the page comes, over the page dimmed by

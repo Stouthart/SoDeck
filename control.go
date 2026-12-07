@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -75,9 +76,9 @@ func avt(ctx context.Context, host, action, args string, names ...string) ([]str
 		"<InstanceID>0</InstanceID>"+args, names...)
 }
 
-// avtSlow is avt for a call the speaker answers only once its work is done (lanSlow).
+// avtSlow is avt for a call the speaker answers only once it has looked things up at a service (lanLookup).
 func avtSlow(ctx context.Context, host, action, args string, names ...string) ([]string, error) {
-	return soapWith(ctx, lanSlow, "http://"+host+"/MediaRenderer/AVTransport/Control", "AVTransport", action,
+	return soapWith(ctx, lanLookup, "http://"+host+"/MediaRenderer/AVTransport/Control", "AVTransport", action,
 		"<InstanceID>0</InstanceID>"+args, names...)
 }
 
@@ -408,15 +409,22 @@ func queued(ctx context.Context, g room) (bool, error) {
 	return out[0] == queueURI(g), nil
 }
 
-// jump plays queue position n (from 1), switching the room to its queue first when it plays something else.
-func jump(ctx context.Context, g room, n int, isQueued bool) error {
+// cue puts queue position n (from 1) on, switching the room to its queue first when it plays something else, without
+// playing it.
+func cue(ctx context.Context, g room, n int, isQueued bool) error {
 	if !isQueued {
 		if _, err := avt(ctx, g.Host, "SetAVTransportURI", "<CurrentURI>"+esc(queueURI(g))+
 			"</CurrentURI><CurrentURIMetaData></CurrentURIMetaData>"); err != nil {
 			return err
 		}
 	}
-	if _, err := avt(ctx, g.Host, "Seek", "<Unit>TRACK_NR</Unit><Target>"+strconv.Itoa(n)+"</Target>"); err != nil {
+	_, err := avt(ctx, g.Host, "Seek", "<Unit>TRACK_NR</Unit><Target>"+strconv.Itoa(n)+"</Target>")
+	return err
+}
+
+// jump plays queue position n (from 1), switching the room to its queue first when it plays something else.
+func jump(ctx context.Context, g room, n int, isQueued bool) error {
+	if err := cue(ctx, g, n, isQueued); err != nil {
 		return err
 	}
 	_, err := avt(ctx, g.Host, "Play", "<Speed>1</Speed>")
@@ -488,6 +496,15 @@ func inTurn(g room, wanted func() bool, fill func(ready func()) error) error {
 // is the first, or with shuffle on a random one, as the Sonos app starts. Shuffle is off while the queue fills, and
 // back on once all are in (shuffleAside).
 func replace(ctx context.Context, g room, tracks []entry, k int, wanted func() bool, ready func()) error {
+	return replaceWith(ctx, g, tracks, k, wanted, ready, func(n int, isQueued bool) error {
+		return jump(ctx, g, n, isQueued)
+	})
+}
+
+// replaceWith is replace with its own start: begin is what puts the track at queue position n on, where a play jumps
+// to it (isQueued: the room plays its queue already). A move starts it from where another room left it.
+func replaceWith(ctx context.Context, g room, tracks []entry, k int, wanted func() bool, ready func(),
+	begin func(n int, isQueued bool) error) error {
 	if err := tracksPlayHere(g, tracks); err != nil {
 		return err
 	}
@@ -515,7 +532,7 @@ func replace(ctx context.Context, g room, tracks []entry, k int, wanted func() b
 		batches = append(batches, tracks[i:min(i+batchSize, len(tracks))])
 	}
 	return fill(batches, k, wanted, func(n int) error {
-		if err := jump(ctx, g, n, isQueued); err != nil {
+		if err := begin(n, isQueued); err != nil {
 			return err
 		}
 		started = true
@@ -595,8 +612,12 @@ func enqueue(ctx context.Context, g room, batch []entry, pos int, next bool) (in
 		metas[i] = trackDIDL(e)
 	}
 	call := avt
+	before := -1 // the queue's length before a batch of Spotify's goes in, to tell afterwards whether it did
 	if slices.ContainsFunc(batch, func(e entry) bool { return e.Res.ProtocolInfo == spotifyProtocol }) {
 		call = avtSlow // the speaker looks Spotify's tracks up before it answers
+		if n, err := queueTotal(ctx, g); err == nil {
+			before = n
+		}
 	}
 	out, err := call(ctx, g.Host, "AddMultipleURIsToQueue", "<UpdateID>0</UpdateID><NumberOfURIs>"+
 		strconv.Itoa(len(batch))+"</NumberOfURIs><EnqueuedURIs>"+esc(strings.Join(uris, " "))+
@@ -605,6 +626,9 @@ func enqueue(ctx context.Context, g room, batch []entry, pos int, next bool) (in
 		"</DesiredFirstTrackNumberEnqueued><EnqueueAsNext>"+map[bool]string{true: "1", false: "0"}[next]+"</EnqueueAsNext>",
 		"FirstTrackNumberEnqueued")
 	if err != nil {
+		if n, ok := landed(ctx, g, err, before, uris, pos); ok {
+			return n, nil
+		}
 		return 0, err
 	}
 	n, err := strconv.Atoi(out[0])
@@ -612,6 +636,64 @@ func enqueue(ctx context.Context, g room, batch []entry, pos int, next bool) (in
 		return 0, errors.New("no queue position")
 	}
 	return n, nil
+}
+
+// queueTotal is how many tracks g's queue holds.
+func queueTotal(ctx context.Context, g room) (int, error) {
+	p, err := browse(ctx, "http://"+g.Host+"/MediaServer/ContentDirectory/Control", "Q:0", browseFilter, 0, 1,
+		func(string) []entry { return nil })
+	return p.Total, err
+}
+
+var (
+	landTries = 5           // after a batch's answer didn't come in time, reads of the queue's length,
+	landEvery = time.Second // this far apart, to see whether it was queued all the same
+)
+
+// landed verifies the timed-out batch at its intended place. Length alone can't distinguish it from someone else's
+// queue edit. A batch that can't be confirmed is not sent again: it may only be slow.
+func landed(ctx context.Context, g room, err error, before int, uris []string, pos int) (first int, ok bool) {
+	if ne, isNet := errors.AsType[net.Error](err); before < 0 || !isNet || !ne.Timeout() {
+		return 0, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(landTries)*landEvery+lanWait)
+	defer cancel()
+	first = cmp.Or(pos, before+1)
+	control := "http://" + g.Host + "/MediaServer/ContentDirectory/Control"
+	for range landTries {
+		select {
+		case <-ctx.Done():
+			return 0, false
+		case <-time.After(landEvery):
+		}
+		p, err := browse(ctx, control, "Q:0", "res", first-1, len(uris), func(doc string) []entry {
+			return parseDIDL(doc, func(uri string) string { return uri })
+		})
+		if err != nil || p.Total == before {
+			continue
+		}
+		if p.Total != before+len(uris) || len(p.Entries) != len(uris) {
+			return 0, false
+		}
+		for i, e := range p.Entries {
+			if e.Res == nil || !sameQueuedTrack(uris[i], e.Res.URL) {
+				return 0, false
+			}
+		}
+		return first, true
+	}
+	return 0, false
+}
+
+func sameQueuedTrack(want, got string) bool {
+	a, aOK := strings.CutPrefix(want, spotifyScheme)
+	b, bOK := strings.CutPrefix(got, spotifyScheme)
+	if aOK && bOK {
+		aID, aErr := queueSpotifyID(a)
+		bID, bErr := queueSpotifyID(b)
+		return aErr == nil && bErr == nil && aID != "" && aID == bID
+	}
+	return sameLink(want, got)
 }
 
 // trackDIDL is a track's metadata as the speaker shows it, and hands its rate, bit depth and bit rate back for Now

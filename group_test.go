@@ -514,6 +514,9 @@ func TestHeaderCapsule(t *testing.T) {
 	if a, so, v, d := at(capsule, `aria-label="Play all"`), at(capsule, `aria-label="Sort"`), at(capsule, `aria-label="View and sort"`), at(capsule, `aria-label="Show as `); a < 0 || a > so || so > v || v > d {
 		t.Errorf("the capsule is not Play all, Sort, View, Show as (%d %d %d %d):\n%s", a, so, v, d, capsule)
 	}
+	if !strings.Contains(capsule, `<button class="icon" form="play" accesskey="p" title="Play all · ⌃⌥P"`) {
+		t.Error("Play all has no access key, or its tooltip doesn't name it")
+	}
 	if !strings.Contains(capsule, `<button class="icon desk" form="view" accesskey="v"`) || !strings.Contains(page, `<form id="view" method="post" action="/view" hidden>`) ||
 		strings.Contains(capsule, "<form") {
 		t.Error("the sidebar's View does not send the page's own form, or a form is left in the capsule")

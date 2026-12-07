@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,6 +48,38 @@ func TestShareFile(t *testing.T) {
 	}
 	if _, ok := (*shares)(nil).file("x-file-cifs://192.168.1.2/podcasts/a.mp3"); ok {
 		t.Error("no shares: a file all the same")
+	}
+}
+
+// shareLink turns an address Deck made for a shared file back into the share link, and nothing else: not an address
+// with another signature, a link that isn't a share's, or another path.
+func TestShareLink(t *testing.T) {
+	f := &fileLinks{base: "https://deck.home.example.com:8788",
+		sh: &shares{folders: map[string]string{"podcasts": "/mnt/usb/podcasts"}, own: func(string) bool { return true }}}
+	for _, link := range []string{"x-file-cifs://192.168.1.2/podcasts/Show/Episode%201.mp3", "x-file-cifs://192.168.1.2/podcasts/Heldeep_Radio_%23648.mp3"} {
+		own, ok := f.of(link)
+		if !ok {
+			t.Fatalf("%s: no address", link)
+		}
+		if got, ok := shareLink(own); !ok || got != link {
+			t.Errorf("%s: back as %q, %v", own, got, ok)
+		}
+		if got, ok := shareLink(strings.Replace(own, "https:", "http:", 1)); !ok || got != link {
+			t.Errorf("by http: %q, %v", got, ok)
+		}
+	}
+	own, _ := f.of("x-file-cifs://192.168.1.2/podcasts/a.mp3")
+	forged := "https://deck.home.example.com:8788/file?u=" + url.QueryEscape("x-file-cifs://192.168.1.2/podcasts/b.mp3") +
+		"&s=" + fileSign("x-file-cifs://192.168.1.2/podcasts/a.mp3")
+	notCifs := "https://x.example/file?u=" + url.QueryEscape("http://x.example/a.mp3") + "&s=" + fileSign("http://x.example/a.mp3")
+	for name, raw := range map[string]string{
+		"another file's signature": forged, "no signature": strings.Split(own, "&s=")[0], "not a share link": notCifs,
+		"another path": strings.Replace(own, "/file?", "/art?", 1), "another scheme": strings.Replace(own, "https:", "ftp:", 1),
+		"a speaker's link": "x-file-cifs://192.168.1.2/podcasts/a.mp3", "empty": "", "a station": "x-rincon-mp3radio://radio.example/live",
+	} {
+		if got, ok := shareLink(raw); ok {
+			t.Errorf("%s: handed back as %q", name, got)
+		}
 	}
 }
 

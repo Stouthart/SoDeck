@@ -29,6 +29,7 @@ const (
 	lanWait     = 3 * time.Second  // to connect, and for a reply's headers
 	lanDeadline = 15 * time.Second // for a whole request: a device dripping a byte at a time can't hold one
 	slowWait    = 10 * time.Second // for the headers of a reply that comes once the work is done (lanSlow)
+	lookupWait  = 15 * time.Second // for the headers of a queue call whose tracks the speaker looks up first (lanLookup)
 	maxReply    = 8 << 20          // no sane reply is this big: a search of a whole library is 2.4 MB
 )
 
@@ -46,9 +47,17 @@ func onLAN(a netip.Addr) bool {
 
 var lanCheck atomic.Pointer[func(netip.Addr) bool]
 
-func homeAddr(a netip.Addr) bool {
+func homeAddr(a netip.Addr) bool { return within(a, lanSubnets()) }
+
+func homeIP(a netip.Addr) bool { return a.IsPrivate() || a.IsLinkLocalUnicast() }
+
+// within: a is a home address in one of nets, even when an interface mask is broader than its private network.
+func within(a netip.Addr, nets []netip.Prefix) bool {
 	a = a.Unmap()
-	for _, p := range lanSubnets() {
+	if !homeIP(a) {
+		return false
+	}
+	for _, p := range nets {
 		if p.Contains(a) {
 			return true
 		}
@@ -70,8 +79,15 @@ func lanSubnets() []netip.Prefix {
 	if time.Since(subnets.at) < 30*time.Second {
 		return subnets.list
 	}
-	subnets.at, subnets.list = time.Now(), nil
 	addrs, _ := net.InterfaceAddrs()
+	subnets.at, subnets.list = time.Now(), homeNets(addrs)
+	return subnets.list
+}
+
+// homeNets are the private and link-local networks among a machine's interface addresses: never loopback, never a
+// public address, whatever its mask.
+func homeNets(addrs []net.Addr) []netip.Prefix {
+	var nets []netip.Prefix
 	for _, a := range addrs {
 		n, ok := a.(*net.IPNet)
 		if !ok {
@@ -82,15 +98,15 @@ func lanSubnets() []netip.Prefix {
 			continue
 		}
 		ip = ip.Unmap()
-		ones, _ := n.Mask.Size()
-		if ip.IsLoopback() || !(ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
+		ones, bits := n.Mask.Size()
+		if bits != ip.BitLen() || !homeIP(ip) {
 			continue
 		}
 		if p, err := ip.Prefix(ones); err == nil {
-			subnets.list = append(subnets.list, p)
+			nets = append(nets, p)
 		}
 	}
-	return subnets.list
+	return nets
 }
 
 var lanDialer = &net.Dialer{Timeout: lanWait}
@@ -115,13 +131,21 @@ var lan = &http.Client{
 	Timeout:       lanDeadline,
 }
 
-// lanSlow is lan for what a speaker answers only once its work is done: a hand-over (4 s with Spotify playing), a
-// service's tracks it looks up before it queues them, a cover it reads from a library file. Its headers may take up
-// to slowWait.
+// lanSlow is lan for what a speaker answers only once its work is done: a cover it reads from a library file. Its
+// headers may take up to slowWait.
 var lanSlow = func() *http.Client {
 	t := lan.Transport.(*http.Transport).Clone()
 	t.ResponseHeaderTimeout = slowWait
 	return &http.Client{Transport: t, CheckRedirect: lan.CheckRedirect, Timeout: lanDeadline}
+}()
+
+// lanLookup is lan for what a speaker answers only after it has looked things up at a service: a hand-over (4 s with
+// Spotify playing) and a batch of a service's tracks, which can take longer than a speaker's other calls, the more
+// when it is busy or on a weak link. Its headers may take up to lookupWait, and the whole call a little more.
+var lanLookup = func() *http.Client {
+	t := lan.Transport.(*http.Transport).Clone()
+	t.ResponseHeaderTimeout = lookupWait
+	return &http.Client{Transport: t, CheckRedirect: lan.CheckRedirect, Timeout: lookupWait + lanWait}
 }()
 
 // lanURL is raw when it's a plain http URL to an IP address on the home network.

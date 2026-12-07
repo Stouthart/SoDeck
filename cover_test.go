@@ -569,3 +569,36 @@ func TestCoverLeftFirst(t *testing.T) {
 		t.Errorf("a page gone: %v, fetched %d times", err, d.count("/c1.jpg"))
 	}
 }
+
+// TestCoversKeepToTheLimitGiven: the folder is read with the limit -covers gave, not the default: copies past the
+// default's 1 GB stay while the limit is higher, and go when it is lower.
+func TestCoversKeepToTheLimitGiven(t *testing.T) {
+	old := coverBytes
+	defer func() { coverBytes = old }()
+	for _, tc := range []struct {
+		limit int64
+		kept  int
+	}{{3e9, 2}, {7e8, 1}} {
+		coverBytes = tc.limit
+		st := testStore(t)
+		dir := filepath.Join(st.dir, "covers")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for i, name := range []string{strings.Repeat("ab", 16), strings.Repeat("cd", 16)} {
+			p := filepath.Join(dir, name+".jpg")
+			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Truncate(p, 6e8); err != nil { // a sparse file: 600 MB without the disk
+				t.Skip("no sparse files here:", err)
+			}
+			at := time.Now().Add(time.Duration(i-5) * time.Minute)
+			os.Chtimes(p, at, at)
+		}
+		w := newWeb(newHousehold(), st, pollDefault)
+		if n := len(w.covers.have); n != tc.kept {
+			t.Errorf("limit %d: %d copies kept, want %d", tc.limit, n, tc.kept)
+		}
+	}
+}

@@ -80,9 +80,10 @@
 <div class="lead"><a class="home phone" href="/" title="Favorites · ⌥⇧H" aria-label="Favorites">{{template "mark" "bar"}}</a>{{with .Up}}<a class="icon desk" href="{{.}}" title="{{or $.UpLabel "Up"}} · Esc" aria-label="{{or $.UpLabel "Up a level"}}" aria-keyshortcuts="Escape">{{icon "back"}}</a>{{end}}<h1>{{if not .Parent}}<a class="brand phone wide" href="/" title="Favorites · ⌥⇧H">UPnP Deck</a><span class="sep phone wide">&nbsp;›</span>{{end}}{{with .Parent}}<a class="parent wide" href="{{$.Up}}">{{.}}</a><span class="sep wide">&nbsp;›</span>{{end}}<span class="title">{{.Title}}</span>{{with .Count}}<span class="count">{{num .}}</span>{{end}}{{with .Of}}<span class="count">{{.}}</span>{{end}}</h1></div>
 <div class="actions">
 {{if or .Library .Scanning}}<form class="desk" method="post" action="/library/scan"><input type="hidden" name="back" value="{{.Here}}"><button class="icon{{if .Scanning}} spin{{end}}" title="{{if .Scanning}}Scanning for new content…{{else}}Scan for new content{{end}}" aria-label="Scan for new content"{{if .Scanning}} disabled{{end}}>{{icon "refresh"}}</button></form>
-{{end}}{{if and .Entries (eq .Page "browse")}}<div class="capsule">{{if and (eq .Kind "tracks") (not .Fav)}}<button class="icon" form="play" title="Play all" aria-label="Play all">{{icon "playlist-play"}}</button>{{end}}{{if .Sorts}}<button class="icon desk" popovertarget="order" aria-haspopup="dialog" title="Sort" aria-label="Sort">{{icon "sort"}}</button>{{end}}<button class="icon phone" popovertarget="order" aria-haspopup="dialog" title="View{{if .Sorts}} and sort{{end}}" aria-label="View{{if .Sorts}} and sort{{end}}">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button><button class="icon desk" form="view" accesskey="v" title="{{if .Tiles}}List{{else}}Tiles{{end}} · ⌃⌥V" aria-label="Show as {{if .Tiles}}a list{{else}}tiles{{end}}">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button></div>
+{{end}}{{if and .Entries (eq .Page "browse")}}<div class="capsule">{{if and (eq .Kind "tracks") (not .Fav)}}<button class="icon" form="play" accesskey="p" title="Play all · ⌃⌥P" aria-label="Play all">{{icon "playlist-play"}}</button>{{end}}{{if .Sorts}}<button class="icon desk" popovertarget="order" aria-haspopup="dialog" title="Sort" aria-label="Sort">{{icon "sort"}}</button>{{end}}<button class="icon phone" popovertarget="order" aria-haspopup="dialog" title="View{{if .Sorts}} and sort{{end}}" aria-label="View{{if .Sorts}} and sort{{end}}">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button><button class="icon desk" form="view" accesskey="v" title="{{if .Tiles}}List{{else}}Tiles{{end}} · ⌃⌥V" aria-label="Show as {{if .Tiles}}a list{{else}}tiles{{end}}">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button></div>
 <form id="view" method="post" action="/view" hidden><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="kind" value="{{.Kind}}"></form>
 {{end}}{{if and (eq .Page "queue") .Entries}}<button class="pill" popovertarget="clear" aria-haspopup="dialog">Clear</button>
+{{end}}{{if .Move}}<button class="icon" popovertarget="move" aria-haspopup="dialog" title="Move to… · ⌥⇧M" aria-label="Move to…" aria-keyshortcuts="Alt+Shift+M"{{if or .Now.Failed (le .Now.Index 0)}} hidden{{end}}>{{icon "swap"}}</button>
 {{end}}{{if and .HasRoom .Rooms (ne .Page "settings")}}<button class="pill where phone" popovertarget="rooms" aria-haspopup="dialog" title="Rooms · ⌥⇧R" aria-keyshortcuts="Alt+Shift+R">{{range .Rooms}}{{if eq .ID $.Group.ID}}{{icon .Icon}}{{end}}{{end}}<span class="rn">{{.Now.Room}}</span></button>
 {{end}}{{if eq .Page "browse"}}<a class="icon phone" href="{{.SettingsLink}}" accesskey="," title="Settings · ⌃⌥," aria-label="Settings">{{icon "settings"}}</a>{{else if eq .Page "settings"}}<a class="icon phone" href="{{or .Up "/"}}" accesskey="," title="Close Settings · ⌃⌥," aria-label="Close Settings">{{icon "close"}}</a>{{else}}<a class="icon phone" href="{{or .Up "/"}}" title="Close · Esc" aria-label="Close">{{icon "close"}}</a><a class="phone shortcut" href="{{.SettingsLink}}" accesskey="," tabindex="-1">Settings</a>{{end}}
 </div>
@@ -135,6 +136,17 @@
 <div class="pop-head"><h2 id="rooms-title">Rooms</h2>{{template "close" "rooms"}}</div>
 <form class="list" method="post" action="/room"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="pop" value="1"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="with" value="{{.Group.ID}}">
 {{range .Rooms}}{{template "room-row" .}}
+{{end}}</form>
+</div>
+{{end}}{{end}}
+
+{{/* Move to…, a panel over Now Playing as the rooms' is: from the icon left of the room's pill in the header, while a track
+   of a queue plays and there are rooms outside the group. A room tapped takes the music and plays on from where it was;
+   the device then controls that room. Without a script too, as a form. */}}
+{{define "move-panel"}}{{if .Move}}<div class="pop" id="move" popover role="dialog" aria-labelledby="move-title">
+<div class="pop-head"><h2 id="move-title">Move to…</h2>{{template "close" "move"}}</div>
+<form class="list" method="post" action="/move"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}">
+{{range .Move}}<div class="row room split"><button class="pick" name="to" value="{{.ID}}"><span class="art">{{icon .Icon}}</span><span class="txt"><span class="t">{{.Name}}</span>{{with .Model}}<span class="meta">{{.}}</span>{{end}}</span></button></div>
 {{end}}</form>
 </div>
 {{end}}{{end}}
@@ -201,6 +213,7 @@
 {{template "clear-panel" .}}
 {{if .HasRoom}}<form id="save" method="post" action="/favorite" hidden><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}"></form>
 {{end}}{{template "rooms-panel" .}}
+{{template "move-panel" .}}
 {{template "ask" .}}
 </body>
 </html>

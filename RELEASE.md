@@ -1,8 +1,16 @@
-<!-- 2.2 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 3.0 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 3.0 - December 2026
+
+- **Move to…:** the swap arrows left of the room's button in Now Playing's header (⌥⇧M) open a panel of the other rooms, and a tap moves the music there, Sonos or SoPlay, both ways (files of the shared folders, which SoPlay holds by Deck's own address, go back to a speaker as the share's links): the new room gets the queue and plays the same track from the same second, with the same shuffle and repeat. The first room is stopped right before the new one starts, and keeps its queue. Nothing changes in SoPlay or the speakers. What a room can't play (Spotify in a SoPlay room, a track above 48 kHz in a speaker, another music service's tracks, which only the Sonos app can queue) keeps the music where it is, with the reason. From a group, the room you are in takes the music and leaves the group. A speaker has 15 seconds (it was 10) for each batch of Spotify's tracks, a batch that was queued after Deck stopped waiting is counted, and a queue that still stops short is said on the room's next page, as "Kitchen has 48 of 130 tracks in its queue", with the play mode carried over.
+- **Sealed settings:** the Spotify sign-in, with the rest of `settings.json`, is encrypted (AES-256-GCM) with a key kept in a file of its own, `seal.key` in the data folder or where the new `-seal` option says. A copy of the settings alone, in a backup, on a lost drive or pasted into a bug report, can't be read. Put the key outside the data folder, and a copy of the folder doesn't give the sign-in away either.
+- **Sturdier:** the note of a queue that stopped short waits for the next page when another message shows on this one, instead of being lost; `-covers` above 1 GB is no longer cut back to 1 GB at every start; a `settings.json.bad` is never replaced by a later one (the next is `.bad.2`); the data folder and the covers folder are made for Deck's user alone; a note and the rooms panel that opens again last the browser's session, not ten years. A move that a newer request overtook, or whose first room can't say what it plays, is said and leaves the music where it was, instead of switching your device to the new room; a new key is on the drive before the settings are sealed with it; a Spotify batch that timed out is counted as queued only when its own tracks are in the queue at the place they were sent to; the guard on Deck's requests also needs the address itself to be a private or link-local one, whatever mask an interface has; the Move to… button comes and goes with the queue on an open page, and closes its panel when it goes; a HEAD request no longer takes the note of a short queue.
+- **Upgrading from 2.x:** nothing to do. The key is made at the first start and the settings are sealed at once; Spotify stays linked. Going back to 2.x means linking Spotify again, as it can't read a sealed file.
+- **Without its key:** a sealed `settings.json` whose key is gone, or isn't its key, is set aside as `settings.json.bad` and Deck starts with the defaults (link Spotify again, or put the key back and rename the file). A key file that others can read, or that isn't a key, keeps Deck from starting, with the reason in the log.
 
 ## 2.2 - December 2026
 

@@ -156,7 +156,7 @@ func newBench(b *testing.B) (http.Handler, func()) {
 		Control: "http://" + ms + "/ctl"}}
 	h.scanned = time.Now()
 	h.mu.Unlock()
-	st, err := openStore(b.TempDir())
+	st, err := openStore(b.TempDir(), "")
 	if err != nil {
 		b.Fatal(err)
 	}

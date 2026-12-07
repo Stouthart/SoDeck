@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -13,12 +14,14 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -41,8 +44,8 @@ var logoTypes = map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "im
 // for itself (a cookie, as its other choices). A file that can't be removed is said in the log.
 var logoName = regexp.MustCompile(`^logo(-[0-9a-f]{16})?\.(png|jpg|webp|svg)$`)
 
-// settings are kept in settings.json in the data folder. (Its logo's name and Show or Hide, from before, are left
-// out when it's read, and gone when it's written next.)
+// settings are kept in settings.json in the data folder, sealed (seal.go). (Its logo's name and Show or Hide, from
+// before, are left out when it's read, and gone when it's written next.)
 type settings struct {
 	Spotify *spotifyLogin `json:"spotify,omitempty"` // Deck's Spotify sign-in, the household's (see spotify.go)
 	ArtKey  string        `json:"artKey,omitempty"`  // signs the cover addresses in Deck's pages (artPath)
@@ -59,6 +62,8 @@ type logoInfo struct {
 // store is the data folder and the settings in it, with the logo and its image in memory.
 type store struct {
 	dir     string
+	keyFile string // the key that seals the settings: seal.key in dir, or where -seal says
+	key     []byte // read from keyFile, once there is one (under mu, after the start)
 	mu      sync.RWMutex
 	s       settings
 	lg      logoInfo   // the logo, set with its image (under mu)
@@ -67,32 +72,107 @@ type store struct {
 }
 
 // openStore makes the folder when it isn't there, reads the settings (a missing settings file is the defaults) and
-// finds the logo. A settings file that isn't one, as an empty one a power cut left, doesn't keep Deck from starting:
-// it's set aside as settings.json.bad, said in the log, and the defaults serve (Spotify is to be linked again).
-func openStore(dir string) (*store, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+// finds the logo. The settings are sealed with the key in keyFile ("" for seal.key in the folder), a key made when
+// there is none and the settings aren't sealed already; settings from before the sealing are read as they are and
+// sealed at once. A settings file that isn't one, as an empty one a power cut left, or a sealed one whose key is gone
+// or isn't its key, doesn't keep Deck from starting: it's set aside as settings.json.bad, said in the log, and the
+// defaults serve (Spotify is to be linked again, or the key put back and the file renamed). A key that can't be used
+// as it is, as one others can read, does keep it: that's for its owner to put right.
+func openStore(dir, keyFile string) (*store, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	st := &store{dir: dir}
+	st := &store{dir: dir, keyFile: cmp.Or(keyFile, filepath.Join(dir, "seal.key"))}
 	name := filepath.Join(dir, "settings.json")
 	b, err := os.ReadFile(name)
 	switch {
-	case errors.Is(err, os.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist):
+		err = st.ensureKey()
 	case err != nil:
 		return nil, err
+	case isSealed(b):
+		err = st.openSealed(name, b)
 	default:
-		if err := json.Unmarshal(b, &st.s); err != nil {
-			st.s = settings{} // whatever of it was read
-			log.Printf("%s: %v; set aside as settings.json.bad, starting with the defaults", name, err)
-			if err := os.Rename(name, name+".bad"); err != nil {
-				return nil, err // it would be read again, and fail again, at every start
-			}
-		}
+		err = st.openPlain(name, b)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if err := st.loadLogo(); err != nil {
 		return nil, err
 	}
 	return st, nil
+}
+
+// setAside keeps a settings file that can't be used as settings.json.bad, and Deck starts with the defaults. A .bad
+// there already is never replaced, as it may be the one to put back with its key: the next is .bad.2, then .bad.3.
+func (st *store) setAside(name string, why any) error {
+	st.s = settings{} // whatever of it was read
+	to := name + ".bad"
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(to); err != nil {
+			break
+		}
+		to = name + ".bad." + strconv.Itoa(n)
+	}
+	log.Printf("%s: %v; set aside as %s, starting with the defaults", name, why, filepath.Base(to))
+	return os.Rename(name, to) // else it would be read again, and fail again, at every start
+}
+
+// openSealed reads settings that are sealed. Its key is never made here: a new one wouldn't open it.
+func (st *store) openSealed(name string, b []byte) error {
+	key, err := readKey(st.keyFile)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return st.setAside(name, fmt.Errorf("it is sealed, and its key file %s isn't there", st.keyFile))
+	case err != nil:
+		return err
+	}
+	st.key = key
+	plain, err := unseal(key, sealPurposeSettings, b)
+	if err != nil {
+		return st.setAside(name, err)
+	}
+	if err := json.Unmarshal(plain, &st.s); err != nil {
+		return st.setAside(name, err)
+	}
+	return nil
+}
+
+// openPlain reads settings that aren't sealed, as 2.x kept them, and seals them. Where that can't be done they stay
+// as they are, said in the log, and the next change tries again.
+func (st *store) openPlain(name string, b []byte) error {
+	if err := st.ensureKey(); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, &st.s); err != nil {
+		return st.setAside(name, err)
+	}
+	if err := st.write(st.s); err != nil {
+		log.Printf("%s: couldn't be sealed: %v; it stays as it is", name, err)
+		return nil
+	}
+	log.Printf("%s is sealed now", name)
+	return nil
+}
+
+// ensureKey reads the key, and makes the key file first when there is none.
+func (st *store) ensureKey() error {
+	if st.key != nil {
+		return nil
+	}
+	if _, err := os.Stat(st.keyFile); errors.Is(err, fs.ErrNotExist) {
+		if err := makeKeyFile(st.keyFile); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		log.Printf("made %s, the key that seals the settings", st.keyFile)
+	}
+	key, err := readKey(st.keyFile)
+	if err != nil {
+		return err
+	}
+	st.key = key
+	return nil
 }
 
 // loadLogo finds the logo in the data folder: of the logo files there, newest first, the first that's an image of
@@ -197,15 +277,27 @@ func (st *store) update(f func(*settings)) error {
 	defer st.mu.Unlock()
 	s := st.s
 	f(&s)
-	b, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := writeFile(filepath.Join(st.dir, "settings.json"), b, true); err != nil {
+	if err := st.write(s); err != nil {
 		return err
 	}
 	st.s = s
 	return nil
+}
+
+// write seals s and puts it on the drive, whole or not at all. The caller has mu, or is the start.
+func (st *store) write(s settings) error {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := st.ensureKey(); err != nil {
+		return err
+	}
+	sealed, err := seal(st.key, sealPurposeSettings, b)
+	if err != nil {
+		return err
+	}
+	return writeFile(filepath.Join(st.dir, "settings.json"), sealed, true)
 }
 
 // setLogo makes b, of type t, the logo: its file first, whole, then the old one goes.

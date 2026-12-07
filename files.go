@@ -154,6 +154,21 @@ func (w *web) forRoom(ctx context.Context, r *http.Request, g room) context.Cont
 	return context.WithValue(ctx, fileKey{}, &fileLinks{base: scheme + "://" + r.Host, sh: w.files})
 }
 
+// shareLink is the share link behind one of Deck's own file addresses (fileLinks.of), as a speaker opens it: only for
+// an address Deck made, which its signature says.
+func shareLink(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Path != "/file" || u.Scheme != "http" && u.Scheme != "https" {
+		return "", false
+	}
+	q := u.Query()
+	link := q.Get("u")
+	if !strings.HasPrefix(link, cifs) || !hmac.Equal([]byte(q.Get("s")), []byte(fileSign(link))) {
+		return "", false
+	}
+	return link, true
+}
+
 // ownFile is Deck's address for link, a file here, when ctx is for a room on its own that gets those.
 func ownFile(ctx context.Context, link string) (string, bool) {
 	f, _ := ctx.Value(fileKey{}).(*fileLinks)
