@@ -201,7 +201,7 @@ func (w *web) group(rw http.ResponseWriter, r *http.Request) {
 		if r.FormValue("sure") != "1" {
 			state, err := transportState(ctx, x) // its group's, at its coordinator
 			if err != nil {
-				fail(rw, r, x.Name+" isn't answering.")
+				fail(rw, r, x.Name+" didn't answer.")
 				return
 			}
 			if state == "PLAYING" || state == "TRANSITIONING" {

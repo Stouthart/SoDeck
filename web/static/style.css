@@ -25,7 +25,7 @@
   --r: max(16px, env(safe-area-inset-right));
   --top: max(10px, env(safe-area-inset-top));    /* above the header's row of 40px icons, 10px below it */
   --foot: max(16px, env(safe-area-inset-bottom)); /* below the player's 48px cover, a gap above it */
-  --head: calc(var(--top) + 51px);               /* the header's height; a phone's has the chips too (below) */
+  --head: calc(var(--top) + 51px);               /* the header's height; a phone's has the tabs too (below) */
   --tile: 150px;                                 /* one tile: everything wide is built from it */
 }
 
@@ -162,7 +162,7 @@ form { margin: 0; }
 /* The player and Settings at the sidebar's foot: a gap above and below the 48px picture, so the pictures line up. */
 .side-foot, .dock, .now-foot { padding: var(--gap) var(--r) var(--foot) var(--pl); }
 
-.side-foot { flex: none; padding-left: var(--l); padding-right: var(--gap); }
+.side-foot { flex: none; position: relative; padding-left: var(--l); padding-right: var(--gap); }
 
 .side-foot .row { padding: 0; }
 
@@ -170,17 +170,19 @@ form { margin: 0; }
    and the player's (.icon), shown as a room's settings icon is: under the pointer or the keyboard, on a touch
    screen always, and while it searches, turning (.spin, from live.js). It lies over the row's end, in line with
    the rooms' circles; the rest stays Settings. */
-.side-foot { position: relative; }
-
 .again { position: absolute; top: var(--gap); right: calc(var(--gap) + 3px); height: 48px; display: flex; align-items: center; }
+
+/* Under the pointer and turning, it's green: blue is for what's chosen or on, and a search is neither. */
+.again .spin .i { color: var(--green); }
 
 @media (hover: hover) {
   .again .icon { transition-property: color, background-color, opacity, visibility; }
   .again .icon:not(.spin) { visibility: hidden; opacity: 0; }
   .side-foot:is(:hover, :focus-within) .again .icon { visibility: visible; opacity: 1; }
+  .again .icon:not(:disabled):hover { color: var(--green); } /* over the shared hover's blue, which has less weight */
 }
 
-/* The header stays on screen: a way up, the trail, the icons, and on a phone the source chips below them. */
+/* The header stays on screen: a way up, the trail, the icons, and on a phone the source tabs below them. */
 .bar { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom-color: var(--head-line); }
 
 /* Safari's title bar (macOS 26 on, in the Dock too) shows the page scrolling under it, blurred, unless a fixed element
@@ -231,19 +233,23 @@ h1 {
    room beside it. When they don't fit, the shorter stays whole and the longer ends in …; two long ones share the
    trail four to five, so a long title still doesn't shrink the level above to "Pl…". Each grows from nothing into
    its share, its own width at most. */
-h1 .parent, h1 .title { flex: 4 1 0; max-width: max-content; overflow: hidden; text-overflow: ellipsis; }
+h1 .parent, h1 .title {
+  flex: 4 1 0;
+  max-width: max-content;
+  margin-left: .25em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 h1 .title { flex-grow: 5; }
 
 h1 .brand { flex: none; } /* a tablet's trail, where no level is above (from 597 to 862px, below) */
 
-h1 .parent, h1 .title { margin-left: .25em; }
-
 h1 > :first-child { margin-left: 0; }
 
 /* The app's icon, leading a phone's or tablet's header as the way home: 28px, centered in a 40px square to tap, as
-   the gear's at the other end, right above the heart chip below it: on the content's edge, and 8px from the trail,
-   as the heart from the next chip. */
+   the gear's at the other end, right above the heart's tab below it: on the content's edge, and 8px from the
+   trail. */
 .home {
   flex: none;
   display: grid;
@@ -335,8 +341,8 @@ body:has(#clear:popover-open) .bar .pill[popovertarget="clear"] {
 
 .icon.flat.on { box-shadow: none; }
 
-/* Buttons that sit together in a header are one capsule, as in Courrier: the panel's gray round them all with nothing
-   between them, each button keeping its own hover. Play all, Sort and View (a phone's ⋮ with the sort in it) are one;
+/* Buttons that sit together in a header are one capsule: the panel's gray round them all with nothing between them,
+   each button keeping its own hover. Play all, Sort and View (a phone's ⋮ with the sort in it) are one;
    a button on its own stays a circle: Scan, Clear, the room's pill, the gear. A button whose panel is open keeps its
    lit look inside it (the rule above, by its panel, is the more specific). */
 .capsule { display: flex; align-items: center; border-radius: 999px; background: var(--panel); }
@@ -353,7 +359,7 @@ body:has(#clear:popover-open) .bar .pill[popovertarget="clear"] {
 
 /* What changes color under the pointer, or when it's switched, changes in a moment, all alike: the names that turn to
    the accent with the pictures that dim beside them. */
-.icon, .pill, .chip, .seg, .brand, .t, .art, .check, .x, .more, .close, .opts, .tune, h1 .parent,
+.icon, .pill, .chip, .chip::after, .seg, .brand, .t, .art, .check, .x, .more, .close, .opts, .tune, h1 .parent,
 input[type="file"]::file-selector-button {
   transition-property: color, background-color, border-color, box-shadow, filter, opacity; /* box-shadow: a chosen
      icon's ring; opacity: a control that dims, sent (busy) or resting (disabled) */
@@ -366,14 +372,15 @@ input[type="file"]::file-selector-button {
 /* Hover only where there is a pointer: on a touch screen a tap would leave it stuck on. Nor on what can't be
    pressed: an icon, a segment, a row (the scan's, while it runs). */
 @media (hover: hover) {
-  .icon:not(:disabled):hover, .pill:hover, .chip:hover, .seg:enabled:hover, .row:not(.split, :disabled):hover .t,
-  :is(a, button).pick:hover .t, .tile:hover .t, :is(.check, .x):enabled:hover, .close:hover, .opts:hover {
+  .icon:not(:disabled):hover, .pill:hover, .chip:not(.on):hover, .seg:enabled:hover, .close:hover, .opts:hover,
+  .row:not(.split, :disabled):hover .t, :is(a, button).pick:hover .t, .tile:hover .t, :is(.check, .x):enabled:hover,
+  .more:hover, .tune:hover, h1 .parent:hover {
     color: var(--accent-text);
   }
   /* A blue pill darkens: a lighter blue loses contrast with its white text. */
   .pill.primary:hover, .icon.play:not(:disabled):hover { color: var(--on-accent); filter: brightness(.88); }
   .brand:hover { filter: brightness(1.15); } /* large text: 3:1 is enough, and brightened it keeps 4:1 */
-  h1 .parent:hover { color: var(--accent-text); } /* blue, as the icons */
+  .chip:not(.on):hover::after { background: color-mix(in srgb, var(--text2) 40%, transparent); }
   .tile:hover .art, .row:not(.split, :disabled):hover .art, :is(a, button).pick:hover .art {
     filter: brightness(.85);
   }
@@ -403,97 +410,65 @@ input[type="file"]::file-selector-button {
 
 .where .rn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* The sources without the sidebar: chips on one track, as a row of choices (below), each as wide as its name. The
-   row scrolls sideways, track and all, so it clips what's outside it: 4px of room all round for a chip's focus ring,
-   taken back by the margins, so the track stays where it is (2px under the header's row). */
-.chips {
-  flex-basis: calc(100% + 8px);
-  display: flex;
-  overflow-x: auto;
-  scrollbar-width: none;
-  margin: -2px -4px -4px;
-  padding: 4px;
-}
+/* The sources without the sidebar: a row of tabs, each as wide as its name, the chosen one marked by a line under it:
+   not by a heavier name, which would move its neighbors. The row scrolls sideways, so it clips what's outside it: a
+   tab's focus ring is drawn inside it. No room above the row: the tabs have their own. */
+.chips { flex-basis: 100%; display: flex; overflow-x: auto; scrollbar-width: none; margin-top: -8px; }
 
-.track {
-  --x: 0px; /* the sliding pill's place and width (below) */
-  --w: 40px;
-  position: relative;
-  isolation: isolate;
-  flex: none;
-  display: flex;
-  border-radius: 20px;
-  background: var(--panel);
-}
-
-/* A chip is as tall as every round control (40px: the icons, pills and segments), so the heart sits right under
-   the Up arrow. */
 .chip {
   position: relative;
-  z-index: 1; /* its name over the sliding pill */
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 40px;
-  padding: 0 16px;
-  border-radius: 20px;
+  height: 44px;
+  padding: 0 10px 4px;
+  border-radius: 10px;
   font-size: 14px;
   white-space: nowrap;
 }
 
-/* A chip that's chosen is the pill on the track: the wash and edge of a chosen segment (Settings, a room's settings).
-   Each source is a new page, whose row starts at the left: the chosen one scrolls itself into view, to the middle of
-   the row as far as the row's ends allow (scroll-snap-align, sideways alone; the row doesn't snap), where the browser
-   knows scroll-initial-target (Chromium); where it doesn't, the row stays as it was. */
-.chip.on {
-  background: var(--chosen);
-  box-shadow: inset 0 0 0 1.5px var(--accent);
-  color: var(--accent-text);
-  scroll-initial-target: nearest;
-  scroll-snap-align: none center;
+.chip:focus-visible { outline-offset: -2px; }
+
+.chip::after { content: ""; position: absolute; inset: auto 10px 0; height: 3px; border-radius: 3px; }
+
+.chip.on::after { background: var(--accent); }
+
+/* Each source is a new page, whose row starts at the left: the chosen tab scrolls itself into view, to the middle of
+   the row as far as the row's ends allow (scroll-snap-align, sideways alone; the row doesn't snap). */
+.chip.on { scroll-initial-target: nearest; scroll-snap-align: none center; }
+
+/* Where the browser doesn't know scroll-initial-target (Safari), the row snaps to the chosen tab as the page comes,
+   and the tab lets go right after: the row then scrolls freely. */
+@supports not (scroll-initial-target: nearest) {
+  .chips { scroll-snap-type: x mandatory; }
+  .chip.on { animation: unsnap 1ms .3s forwards; }
+  @keyframes unsnap { to { scroll-snap-align: none; } }
 }
 
-/* A tap on another source slides the pill there before its page comes (live.js): the track's own pill (::after)
-   stands where the chosen chip did (--x, --w) and moves to the tapped one, in the time any change takes, while the
-   chips themselves have no ground. Without the script the page comes at once. */
-.track::after {
-  content: "";
-  position: absolute;
-  pointer-events: none;
-  inset: 0 auto 0 0;
-  display: none;
-  width: var(--w);
-  border-radius: 20px;
-  background: var(--chosen);
-  box-shadow: inset 0 0 0 1.5px var(--accent);
-  translate: var(--x);
-  transition: translate var(--quick), width var(--quick), background-color var(--quick), box-shadow var(--quick);
-}
+/* Favorites, the heart before the servers: a tab with an icon in place of a name, an outline also while chosen, when
+   it's green (below). As wide as an icon's button, so the heart sits right under the app's icon. */
+.chip.heart { width: 40px; padding-inline: 0; justify-content: center; }
 
-.track.slide::after { display: block; }
+.chip.heart::after { inset-inline: 9px; }
 
-.track.slide .chip.on { background: none; box-shadow: none; }
-
-/* Favorites, the heart before the servers: a round chip with an icon in place of a name, an outline also while
-   chosen, when it's green (below). */
-.chip.heart { width: 40px; padding: 0; justify-content: center; }
-
-/* Favorites in green, as the hearts are, where another's are in the accent: chosen (its name, its heart, the wash and
-   the ring) and under the pointer (its name in the sidebar, its chip's heart); otherwise as any. */
+/* Favorites in green, as the hearts are, where another's are in the accent: chosen (its name and its square in the
+   sidebar, its tab's heart and line) and under the pointer (its name in the sidebar, its tab's heart); otherwise as
+   any. */
 .side .row.favorites.on .t { color: var(--green); }
 
 .side .row.favorites.on .art { background: var(--chosen-green); color: var(--green); }
 
-.chip.heart.on { background: var(--chosen-green); box-shadow: inset 0 0 0 1.5px var(--green); color: var(--green); }
+.chip.heart.on { color: var(--green); }
 
-.track.slide:has(.heart.on)::after { background: var(--chosen-green); box-shadow: inset 0 0 0 1.5px var(--green); }
+.chip.heart.on::after { background: var(--green); }
 
 @media (hover: hover) {
   .side .row.favorites:hover .t, .chip.heart:hover { color: var(--green); }
 }
 
 .meta { margin: 0; color: var(--text2); font-size: 13px; }
+
+.good { color: var(--green); } /* after .meta, whose gray it replaces */
 
 .empty { grid-column: 1 / -1; margin: 0; padding: 48px 0; color: var(--text2); text-align: center; }
 
@@ -559,7 +534,7 @@ main:has(+ .pager) { padding-bottom: var(--gap); }
 
 /* A list in one card, its rows under hairlines (in the pane, 1px of the page's ground: below), each picture 8px from
    the row's edges all round. The chosen one has its name in the accent, as in the apps, and its glyph on the accent's
-   wash, as a chosen chip; the track that plays has them in green (below). */
+   wash; the track that plays has them in green (below). */
 .list {
   overflow: hidden;
   background: var(--card);
@@ -609,6 +584,9 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
 
 .side .row, .pop .row { grid-template-columns: 48px minmax(0, 1fr); }
 
+/* The sidebar's rooms and sources in a regular weight; Settings, at its foot, keeps the names' own. */
+.side-body .row .t { font-weight: 400; }
+
 /* A row with a control at its end (split): a room, whose circle groups it, ✓ in the text's color, ○ in the quieter
    gray; a favorite, whose ⊖ removes it. The rest of the row (pick) chooses or plays. The control takes the row's
    height, its glyph a gap (16px) in from the card's edge by what it draws (a room's circle and the ⊖ 2 of their 24
@@ -631,7 +609,6 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
   color: var(--text2);
 }
 
-
 /* An album's, a playlist's or a track's ⋮, before its › or number: its queue choices. Its dots are
    drawn 10 of 24 units in from either side: 8px from the › or number by what they draw, the button as wide as any
    (8px either side of its 22px glyph), the rest on the text's side. As the row's last item (a track without a
@@ -645,10 +622,6 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
   align-self: stretch;
   place-items: center;
   margin-right: calc(var(--gap) - 22px * 8 / 24);
-}
-
-@media (hover: hover) {
-  .more:hover { color: var(--accent-text); }
 }
 
 /* A tile's ⋮: at its foot's end, on the last line of its text, which leaves room for it; its dots on the tile's edge
@@ -720,8 +693,6 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
   border-radius: 8px;
 }
 
-.dock .art { flex: none; }
-
 /* The cover and the title are one link to Now Playing (.now): with a pointer over the cover it darkens as a tile's
    and shows the full-screen arrows on it, and with the keyboard on the link the arrows; the title has no look of its
    own. */
@@ -771,7 +742,7 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
 
 .level { min-width: 2em; text-align: center; font-variant-numeric: tabular-nums; color: var(--text2); }
 
-/* In the mini player, Mute, −, the level and + are one capsule, as the buttons that sit together in a header are in Courrier:
+/* In the mini player, Mute, −, the level and + are one capsule, as the buttons that sit together in a header are:
    the panel's gray round them all with nothing between them, each button keeping its own hover. It is a shape of its own, so
    the row's 8px is the gap to what's beside it, not the 40px "by what's drawn" the bare glyphs were set apart by. */
 .dock .vol { gap: 0; border-radius: 999px; background: var(--panel); }
@@ -821,22 +792,22 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 
 .now-page > * { flex-shrink: 0; } /* the cover alone gives way (below) */
 
-/* A note lies over the page and leaves it as it is: nothing moves for it. The script puts it on the cover, 16px
-   inside its edges, as wide as the cover (the cover-fit's largest square), and lets it go after a few seconds
-   (going: it fades); a page without the script has it over its top, at its margins. */
-.now-page > .note, .cover-fit > .note { position: absolute; z-index: 3; transition: opacity var(--quick); }
+/* Notes lie over the page and leave it as it is: nothing moves for them. The script puts them on the cover, 16px
+   inside its edges, as wide as the cover (the cover-fit's largest square); a page without the script has them over its
+   top, at its margins. */
+.now-notes { position: absolute; z-index: 3; display: grid; gap: 8px; }
 
-.now-page > .note { inset: var(--gap) var(--r) auto var(--pl); }
+.now-notes:empty { display: none; }
 
-.cover-fit > .note {
+.now-page > .now-notes { inset: var(--gap) var(--r) auto var(--pl); }
+
+.cover-fit > .now-notes {
   top: var(--gap);
   left: calc((100cqw - min(100cqw, 100cqh)) / 2 + var(--gap));
   right: calc((100cqw - min(100cqw, 100cqh)) / 2 + var(--gap));
 }
 
-:is(.now-page, .cover-fit) > .note.going { opacity: 0; }
-
-.now-page > :nth-child(1 of :not(.note)) { margin-top: auto; } /* a note aside, which lies over the page */
+.now-page > :nth-child(1 of :not(.now-notes)) { margin-top: auto; }
 
 .now-page > :last-child { margin-bottom: auto; }
 
@@ -861,8 +832,6 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 .now-page .sleep a { display: inline-block; margin: -6px -12px; padding: 6px 12px; }
 
 .now-page h2 { margin: 0; font-size: 22px; font-weight: 500; line-height: 1.3; overflow-wrap: anywhere; }
-
-.now-page .good { color: var(--green); }
 
 .now-page progress { margin-top: 21px; }
 
@@ -1000,9 +969,12 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
   border-radius: 12px;
   background: var(--card);
   color: var(--green);
+  transition: opacity var(--quick);
 }
 
 .note.err { color: var(--warning); }
+
+.note.going { opacity: 0; }
 
 .rows > .note, .tiles > .note { margin-bottom: var(--gap); grid-column: 1 / -1; }
 
@@ -1167,10 +1139,6 @@ input[type="file"]::file-selector-button {
 
 .tune.on { color: var(--accent-text); }
 
-@media (hover: hover) {
-  .tune:hover { color: var(--accent-text); }
-}
-
 /* Room settings: each setting a form, a gap below the one before: a row of choices under its name, as Settings', a
    setting that's on or off a row of two; a level's name with its value at the line's end, its slider across the card
    8px below, edge to edge, so centered. Not to change now (Trueplay untuned, the Sub's phase while Trueplay sets
@@ -1186,8 +1154,6 @@ p.label { margin: 0 0 8px; }
 .lvl-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--gap); margin: 0 0 8px; }
 
 .lvl output { color: var(--text2); font-variant-numeric: tabular-nums; }
-
-.meta.good { color: var(--green); }
 
 /* What can't be pressed now dims, all alike; in the player, what the speaker doesn't take: Quick skip without a
    length, Pause and Next on the TV input. */
@@ -1211,12 +1177,14 @@ p.label { margin: 0 0 8px; }
 /* The heart: filled in green while what plays is a favorite, as in the apps. At the end of the player and of Now
    Playing's foot, in the same spot: its glyph's right side on the content's edge, as the tiles above end (its
    button's room, 9px, and its inset, 2 of its 24 units, out past it). In the player the row's 8px from the control before
-   it, Play's circle or the volume's capsule, like every control of the row. Its place kept while it's hidden, as for the TV, so nothing moves. */
+   it, Play's circle or the volume's capsule, like every control of the row. While it's hidden, as for the TV, the
+   player gives its place up, and the circle or capsule ends on the content's edge; Now Playing keeps it, so nothing
+   moves there. */
 .icon.flat.fave.on { color: var(--green); }
 
 .dock .fave, .now-foot .end > .fave { margin-right: calc((22px - 40px) / 2 - 22px * 2 / 24); }
 
-.dock .fave[hidden], .now-foot .fave[hidden] { display: inline-grid !important; visibility: hidden; }
+.now-foot .fave[hidden] { display: inline-grid !important; visibility: hidden; }
 
 /* The switches (Shuffle, Repeat, Mute): their color says on, so a pointer over one doesn't turn it blue, or it would
    still look on right after it was switched off: an off one gets the round buttons' ground, an on one brightens. The
@@ -1346,7 +1314,6 @@ p.label { margin: 0 0 8px; }
   font-variant-numeric: tabular-nums;
 }
 
-
 @container (max-width: 398.98px) {
   .transport:has(.quick) { --tg: 24px; }
 }
@@ -1356,7 +1323,7 @@ p.label { margin: 0 0 8px; }
   .phone, #rooms { display: none; } /* the sidebar has the rooms: no panel for them (⌥⇧R goes to the sidebar's) */
 }
 
-/* On a phone and a tablet upright: no sidebar; the sources are chips under the header, the rooms a panel behind the
+/* On a phone and a tablet upright: no sidebar; the sources are tabs under the header, the rooms a panel behind the
    room's pill in the header, no Up arrow (the back swipe), the header's Sort and Tiles/List one ⋮ (.desk: only with
    the sidebar), the player has Play/Pause alone (more below), and the tiles fill the width (--m across). Below 863px,
    where the sidebar and three tiles no longer fit. */
@@ -1366,19 +1333,23 @@ p.label { margin: 0 0 8px; }
     --pl: var(--l);
     --cw: 100cqw;
     --rw: 100cqw; /* the list, the cards and the players fill the width too */
-    --head: calc(var(--top) + 101px); /* + 8px and the chips' 42 */
+    --head: calc(var(--top) + 85px); /* + the tabs' 44, less the 10px under the row */
   }
-  .app:not(:has(.chips)) { --head: calc(var(--top) + 51px); } /* Now Playing and the Queue: no chips, one row */
+  .app:not(:has(.chips)) { --head: calc(var(--top) + 51px); } /* Now Playing and the Queue: no tabs, one row */
+  .bar:has(.chips) { padding-bottom: 0; } /* the tabs' line stands on the header's */
   .side, .roomy, .desk { display: none; }
   .tiles { grid-template-columns: repeat(var(--m), minmax(0, 1fr)); }
   .now-page { max-width: 560px; }
   .edge { background-color: var(--bg); } /* the header's, without the sidebar */
 }
 
-/* Without the sidebar, below three tiles across (431px), the player has Play alone; from three, the heart after it;
-   from four (597px, a tablet upright, as the Astra), the volume between them. */
+/* Below three tiles across (431px, a phone), the player has Play alone, and the trail is the page's own name alone
+   (.wide: the level above too). Without the sidebar the heart comes after Play from three tiles, and from four (597px,
+   a tablet upright, as the Astra) the volume between them. */
 @container (max-width: 430.98px) {
-  .dock .fave, .dock .fave[hidden] { display: none !important; }
+  .dock .fave { display: none !important; }
+  .wide { display: none; }
+  h1 .title { margin-left: 0; }
 }
 
 @container (min-width: 597px) and (max-width: 862.98px) {
@@ -1389,7 +1360,7 @@ p.label { margin: 0 0 8px; }
    the sidebar from 680px: only there does the title keep 245px or more beside them (the volume's capsule and the row's
    8px gaps leave it that; at 597px, four tiles, it would have 162, and 116 at three tiles with the sidebar). */
 @container (min-width: 863px) and (max-width: 1028.98px) {
-  .dock .fave, .dock .fave[hidden] { display: none !important; }
+  .dock .fave { display: none !important; }
 }
 
 .dock .roomy:is([value="previous"], [value="next"]) { display: none; }
@@ -1411,14 +1382,4 @@ p.label { margin: 0 0 8px; }
   h1 .sep.phone + .title { margin-left: 0; }
   .where { width: 40px; padding: 0; justify-content: center; }
   .where .rn { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
-}
-
-/* Below three tiles across (431px, a phone): the trail is the page's own name alone (.wide: the level above too). */
-@container (max-width: 430.98px) {
-  .wide { display: none; }
-  h1 .title { margin-left: 0; }
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  .bar, .dock { background: var(--bg); backdrop-filter: none; }
 }

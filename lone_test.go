@@ -99,7 +99,7 @@ func TestReason(t *testing.T) {
 		t.Errorf("a speaker: %q", got)
 	}
 	phone := room{Name: "Phone", Lone: true}
-	if got := refused(phone, "play", "Radio 1", playsHere(phone, "x-sonosapi-stream:s1?sid=254")); got != "Phone cannot play Radio 1: "+loneService+"." {
+	if got := refused(phone, "play", "Radio 1", playsHere(phone, "x-sonosapi-stream:s1?sid=254")); got != "Phone can't play Radio 1: "+loneService+"." {
 		t.Errorf("a held back station: %q", got)
 	}
 	if got := refused(phone, "take", "it", &statusError{status: 500, code: noTrack}); got != "Phone didn't take it: HTTP 500, UPnP error 711." {

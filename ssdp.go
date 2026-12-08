@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -81,10 +82,8 @@ func ssdpParse(text string, addr netip.Addr, targets []string) (ssdpAnswer, bool
 	if err != nil || host.Unmap() != addr.Unmap() {
 		return a, false
 	}
-	for _, t := range targets {
-		if a.st == t {
-			return a, true
-		}
+	if slices.Contains(targets, a.st) {
+		return a, true
 	}
 	return a, false
 }

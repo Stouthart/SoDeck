@@ -162,12 +162,39 @@ func TestControlRefused(t *testing.T) {
 	page := httptest.NewRecorder()
 	app.ServeHTTP(page, req)
 	if !strings.Contains(page.Body.String(), `<main class="now-page" id="main" tabindex="-1">
-<p class="note err" role="alert">Not supported on this source.</p>`) {
+<div class="now-notes"><p class="note err" role="alert">Not supported on this source.</p>`) {
 		t.Errorf("Now Playing without its note:\n%.600s", page.Body.String()[strings.Index(page.Body.String(), "<main"):])
 	}
 	srv.Close()
 	if n := note(); !strings.Contains(n, "Living Room didn't answer") {
 		t.Errorf("not answering: %q", n)
+	}
+}
+
+// TestQueueReadFailureStays: a queue that couldn't be read says so in a standing note, which the script lets stay: a
+// note that fades would leave the page empty, and the empty queue's own line isn't there to take its place.
+func TestQueueReadFailureStays(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })() // the test server is on loopback: let it be asked
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		rw.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	k := room{ID: "RINCON_K", Name: "Living Room", Host: srv.Listener.Addr().String(), Own: srv.Listener.Addr().String()}
+	h := newHousehold()
+	close(h.ready)
+	h.topo, h.topoAt = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}}, time.Now()
+	app := newWeb(h, testStore(t), pollDefault).routes()
+	req := httptest.NewRequest(http.MethodGet, "/queue", nil)
+	req.AddCookie(&http.Cookie{Name: "room", Value: k.ID})
+	page := httptest.NewRecorder()
+	app.ServeHTTP(page, req)
+	body := page.Body.String()
+	if !strings.Contains(body, `<p class="note err standing" role="alert">Living Room didn`) || !strings.Contains(body, "HTTP 503") {
+		t.Errorf("no standing note that says HTTP 503:\n%.800s", body[strings.Index(body, "<main"):])
+	}
+	if strings.Contains(body, "The queue is empty.") {
+		t.Error("the empty queue's line beside a queue that couldn't be read")
 	}
 }
 

@@ -1,8 +1,22 @@
-<!-- 3.0 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 3.1 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 3.1 - December 2026
+
+- **Sources as tabs:** without the sidebar, the sources under the header are tabs, with a line under the chosen one, and a tap opens the source at once, with no slide first; the header is 16 px lower. Favorites keeps its heart and its green.
+- **The chosen tab in the middle, in Safari too:** the tab of the source you opened scrolls itself to the middle of its row, where only some browsers did.
+- **Lighter names in the sidebar:** rooms and sources are in a regular weight.
+- **No gap in the player without a heart:** for what can't be a favorite, as the TV, the controls of the player at the foot move to the end instead of leaving the heart's place empty.
+- **Recently added:** a Spotify playlist's songs can be put the other way round, as Spotify's own Recently added: Spotify puts a song you add at the end of a playlist and Sonos sends no dates, so a playlist you haven't rearranged is turned from its newest song to its oldest; one of more than 2,000 songs lists its newest 2,000. Play all and a song's ⋮ follow the order shown. A playlist keeps its own choice per device (Custom, Recently added, Title or Artist), apart from Liked Songs and the Favorites, which keep theirs.
+- **Move to… and a song only on a SoPlay device:** no other room can fetch it, so a move that would start with it says "Not moved: that song is only available on Living Room." and leaves the music where it is, where a speaker used to answer with an error. Such songs elsewhere in the queue stay behind, as the new room's next page says ("Kitchen has 2 of 3 tracks in its queue: the others can't be moved."), and the song playing is still found by its place in the queue, also when the same song comes twice.
+- **One voice in the notes:** a room or source that gives no reply "didn't answer", a room that has left "isn't there any more", a song is a song and never a file, and the notes and the log use contractions throughout (can't, isn't).
+- **Music library shares after a reboot:** Samba writes its settings a few seconds after Deck starts, so a song of the library was refused for a SoPlay room until Deck was restarted. Deck now looks again when a SoPlay room needs the shares, at most every five seconds, and so also takes up a share that is added or removed, with no restart. A library page that was already open shows its songs playable once it is read again.
+- **Notes go by themselves:** a note about what went wrong with an action leaves the page after ten seconds, on every page; on Now Playing it went after four seconds, elsewhere it stayed until you left the page. Two at once lie one under the other on Now Playing, and a live refresh of the page no longer takes one away early. An error that is the page's own content, a room or source that didn't answer, stays.
+- **A logo that is too large:** the refusal comes on Settings, where the logo was sent from, as it does for any other logo it refuses, not on Favorites.
+- **Upgrading from 3.0:** nothing to do. A playlist's Title or Artist choice, made with the other lists of songs, starts again at Custom.
 
 ## 3.0 - December 2026
 

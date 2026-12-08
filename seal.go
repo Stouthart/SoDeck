@@ -63,7 +63,7 @@ func readKey(path string) ([]byte, error) {
 		return nil, fmt.Errorf("the key file: %w", err)
 	}
 	if !fi.Mode().IsRegular() || fi.Size() > 1024 {
-		return nil, fmt.Errorf("%s is not a regular key file with 64 hex digits", path)
+		return nil, fmt.Errorf("%s isn't a regular key file with 64 hex digits", path)
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("the key file %s can be read by others: chmod 600 it", path)
@@ -74,7 +74,7 @@ func readKey(path string) ([]byte, error) {
 	}
 	key, err := hex.DecodeString(strings.TrimSpace(string(b)))
 	if err != nil || len(key) != 32 {
-		return nil, fmt.Errorf("%s is not a key file made by Deck: 64 hex digits", path)
+		return nil, fmt.Errorf("%s isn't a key file made by Deck: 64 hex digits", path)
 	}
 	return key, nil
 }

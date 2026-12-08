@@ -322,15 +322,20 @@
       }
       if (queueRemoving) restRemovals(n, true);
       cancelSeek();
-      const note = document.getElementById("live-note");
+      const seen = m.querySelectorAll(transientNote);
       const focused = document.activeElement === m; // by Skip to content: the new main takes it, where it is
       m.replaceWith(document.adoptNode(n));
+      const host = fitNotes(n);
+      for (const x of n.querySelectorAll(transientNote)) fade(x);
+      for (const x of [...seen].reverse()) { // keep the old notes' place and time, including a one-shot Spotify error
+        const head = x.closest("#spotify") && n.querySelector("#spotify .head");
+        if (head) head.after(x);
+        else host.prepend(x);
+      }
       if (focused) n.focus({ preventScroll: true });
-      if (note) (n.querySelector(".cover-fit") || n).prepend(note); // where it was: Now Playing's on the cover
       document.querySelector(".bar h1").replaceWith(document.adoptNode(h));
       for (const sel of [".side-body", ".bar .chips", ".bar .actions"]) {
         const o = document.querySelector(sel), x = d.querySelector(sel);
-        if (sel === ".bar .chips" && o?.querySelector(".track.slide")) continue; // the new source's page is on its way
         if (o && x && !o.isEqualNode(x)) o.replaceWith(document.adoptNode(x)); // as it is: a turning icon turns on
       }
       // The rooms panel's rows, in place: it stays open, if it is, and its head (a focused ✕) as it is.
@@ -421,6 +426,24 @@
   if (!document.hidden) open();
   setInterval(() => { if (!document.hidden && st?.playing && seeking < 0) tick(); }, 250); // the dot moves, not once a second
 
+  const transientNote = ".note:not(.standing)";
+  // noteTime is how long a one-shot note stays, as Courant's.
+  const noteTime = 10000;
+  function fitNotes(main) {
+    const box = main.querySelector(".now-notes"), cover = main.querySelector(".cover-fit");
+    if (box && cover) cover.prepend(box);
+    return box || main;
+  }
+  // fade lets a note go after noteTime: faded first (going), then gone once it has, the fade's length style.css's.
+  function fade(n) {
+    clearTimeout(n.timer); // either stage of an earlier text's
+    n.classList.remove("going");
+    n.timer = setTimeout(() => {
+      n.classList.add("going");
+      n.timer = setTimeout(() => n.remove(), parseFloat(getComputedStyle(n).transitionDuration) * 1000);
+    }, noteTime);
+  }
+
   // note shows what went wrong at the top of the page, as a note after a form does.
   let noteRev = 0;
   function note(msg) {
@@ -432,18 +455,10 @@
       n.className = "note err";
       n.setAttribute("role", "alert");
       // On Now Playing, on the cover (see style.css); elsewhere at the page's top.
-      (document.querySelector(".now-page .cover-fit") || document.querySelector("main") || document.body).prepend(n);
+      (document.querySelector(".now-notes") || document.querySelector("main") || document.body).prepend(n);
     }
     n.textContent = msg.trim();
-    n.classList.remove("going");
-    // On Now Playing it goes after a few seconds.
-    if (n.closest(".now-page")) {
-      clearTimeout(note.timer); // the fade's either stage, an earlier note's: this one stays its four seconds
-      note.timer = setTimeout(() => {
-        n.classList.add("going"); // then gone once it has faded: its fade's length is style.css's
-        note.timer = setTimeout(() => n.remove(), parseFloat(getComputedStyle(n).transitionDuration) * 1000);
-      }, 4000);
-    }
+    fade(n);
   }
 
   // send posts a form's fields in place: the room's answer comes by the stream, or what went wrong as a note. It
@@ -458,7 +473,10 @@
       const r = await fetch(url, { method: "POST", body, headers: { "X-Deck": "1" } });
       if (!r.ok) { note(await r.text()); return null; }
       const text = await r.text();
-      if (noteRev === oldNote) document.getElementById("live-note")?.remove();
+      if (noteRev === oldNote) {
+        const n = document.getElementById("live-note");
+        if (n) { clearTimeout(n.timer); n.remove(); }
+      }
       return text;
     } catch {
       note("Deck didn't answer.");
@@ -782,44 +800,6 @@
     p.showPopover();
   });
 
-  // The sources' row, without the sidebar: the pill slides to the tapped source before its page comes, as a row of
-  // choices' does (the track's own pill, in style.css); then the page, as the link's would. Leaving restores the
-  // page's own source and cancels any slide that hasn't navigated yet.
-  let slid = null, slideTimer = 0;
-  document.addEventListener("click", e => {
-    const plain = !e.defaultPrevented && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
-    const a = e.target.closest(".track .chip"), t = a?.parentElement, on = t?.querySelector(".chip.on");
-    // Another link tapped while the pill slides: that link's page, not the source's. Not for one that stays on this page
-    const to = !a && plain ? e.target.closest("a[href]") : null;
-    if (to && !to.target && !to.getAttribute("href").startsWith("#")) clearTimeout(slideTimer);
-    if (!on || a === on || !plain) return;
-    e.preventDefault();
-    const at = c => {
-      t.style.setProperty("--x", c.offsetLeft + "px");
-      t.style.setProperty("--w", c.offsetWidth + "px");
-    };
-    if (!slid) {
-      at(on);
-      t.classList.add("slide");
-      t.offsetWidth; // the pill stands where the chosen chip did, before it moves
-      slid = { t, on };
-    }
-    on.classList.remove("on");
-    a.classList.add("on");
-    slid.a = a;
-    at(a);
-    clearTimeout(slideTimer); // a second tap on the way: the last one's page
-    slideTimer = setTimeout(() => { location.href = a.href; }, quick);
-  });
-  addEventListener("pagehide", () => {
-    if (!slid) return;
-    clearTimeout(slideTimer);
-    slid.a.classList.remove("on");
-    slid.on.classList.add("on");
-    slid.t.classList.remove("slide");
-    slid = null;
-  });
-
   // Now Playing's volume slider: the level shows as it moves and goes out as it changes, one request at a time, the
   // latest value next, as Room settings' levels; the room's volume shows again 1.5s after the last value went out
   // (volTimer), whether or not the stream says anything, or at once when it was refused.
@@ -923,4 +903,8 @@
       tick();
     }, seekHold);
   });
+
+  const main = document.querySelector("main");
+  if (main) fitNotes(main);
+  each(transientNote, fade); // what a form said, as the page came
 })();

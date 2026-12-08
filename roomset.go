@@ -359,11 +359,11 @@ func (w *web) roomSettings(rw http.ResponseWriter, r *http.Request) {
 	v.roomSetLinks(open.ID, v.Up) // the rooms panel's way to each room's settings: back where these were opened from
 	switch {
 	case open.ID == "" && asked:
-		v.Err = "That room is no longer available."
+		v.Problem = "That room isn't there any more."
 	case open.ID == "":
 	case err != nil, open.Lone && aboutErr != nil:
 		log.Printf("room settings of %s: %v", open.Name, cmp.Or(err, aboutErr))
-		v.Err = open.Name + " isn't answering."
+		v.Problem = open.Name + " didn't answer."
 	case open.Lone:
 		v.Cards = []rsCard{about}
 	default:
@@ -420,7 +420,7 @@ func (w *web) setRoom(rw http.ResponseWriter, r *http.Request) {
 			who = snap.Topo.Rooms[j].Name // the timer's keeper: the group's coordinator
 		}
 		log.Printf("%s on %s: %v", key, who, err)
-		msg := who + " isn't answering."
+		msg := who + " didn't answer."
 		if upnpCode(err) > 0 {
 			msg = who + " didn't take that setting."
 		}

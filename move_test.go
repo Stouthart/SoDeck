@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -170,6 +172,8 @@ func (p *tracedPlayer) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 const (
 	fileProto    = "x-file-cifs:*:audio/flac:*"
 	nasA, nasC   = "x-file-cifs://nas/music/a.flac", "x-file-cifs://nas/music/c.flac"
+	phoneFile    = "content://media/external/audio/media/1951" // a track of a phone's own library, as SoPlay queues it
+	phoneProto   = "http-get:*:audio/mpeg:*"
 	spotifyTrack = "x-sonos-spotify:spotify%3atrack%3aABC?sid=12&flags=8232&sn=3"
 )
 
@@ -317,6 +321,23 @@ func TestMoveFails(t *testing.T) {
 	}
 }
 
+// TestMoveThatFailedSaysNothingOfLeftBehindFiles: the note on how many tracks came is for a move that happened.
+func TestMoveThatFailedSaysNothingOfLeftBehindFiles(t *testing.T) {
+	m := newMoveHouse(t, false)
+	m.s.queue[0] = qItem{phoneFile, phoneProto, 0}
+	m.k.failPlay = true
+	if note, _ := m.move("RINCON_K"); !strings.Contains(note, "Kitchen didn't take it") {
+		t.Fatalf("note %q", note)
+	}
+	r := httptest.NewRequest(http.MethodGet, "http://192.168.8.147:8788/settings", nil)
+	r.AddCookie(&http.Cookie{Name: "room", Value: "RINCON_K"})
+	rec := httptest.NewRecorder()
+	m.app.ServeHTTP(rec, r)
+	if strings.Contains(rec.Body.String(), "tracks in its queue") {
+		t.Error("the Kitchen says how many tracks came, after a move that failed")
+	}
+}
+
 func TestMoveDoesNotFollowAnUnstartedHandover(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -396,8 +417,12 @@ func TestMoveRefused(t *testing.T) {
 		{"above 48 kHz", func(m *moveHouse) { m.s.queue[1].hz = 96000 }, "RINCON_K", false, "Kitchen plays up to 48 kHz"},
 		{"Spotify to a room on its own", func(m *moveHouse) {
 			m.s.queue[0], m.s.queue[2] = m.s.queue[1], m.s.queue[1]
-		}, "RINCON_K", true, "Kitchen cannot take it: Spotify plays on Sonos rooms only"},
-		{"a share's file to a room on its own", func(*moveHouse) {}, "RINCON_K", true, "Kitchen cannot take it: its file is on a share"},
+		}, "RINCON_K", true, "Kitchen can't take it: Spotify plays on Sonos rooms only"},
+		{"a share's song to a room on its own", func(*moveHouse) {}, "RINCON_K", true, "Kitchen can't take it: its song is on a share"},
+		{"a song on the device itself", func(m *moveHouse) { m.s.queue[1] = qItem{phoneFile, phoneProto, 0} }, "RINCON_K", false,
+			"Not moved: that song is only available on Living Room."},
+		{"a song on the device itself, to a room on its own", func(m *moveHouse) { m.s.queue[1] = qItem{phoneFile, phoneProto, 0} },
+			"RINCON_K", true, "Not moved: that song is only available on Living Room."},
 	} {
 		m := newMoveHouse(t, c.lone)
 		c.do(m)
@@ -493,13 +518,30 @@ func TestMoveGrouped(t *testing.T) {
 // its place when no link is.
 func TestPlayingAt(t *testing.T) {
 	links := []string{"a", "b", "a", "c"}
+	from := func(first int) (slots []slot) {
+		for i, l := range links {
+			slots = append(slots, slot{l, first + i})
+		}
+		return slots
+	}
 	for _, c := range []struct {
 		first, n int
 		uri      string
 		want     int
 	}{{0, 3, "a", 2}, {0, 1, "a", 0}, {0, 2, "c", 3}, {0, 2, "gone", 1}, {0, 9, "gone", -1}, {10, 12, "b", 1}, {0, 4, "", 3}} {
-		if got := playingAt(links, c.first, c.n, c.uri); got != c.want {
+		if got := playingAt(from(c.first), c.n, c.uri); got != c.want {
 			t.Errorf("first %d, place %d, %q: %d, want %d", c.first, c.n, c.uri, got, c.want)
+		}
+	}
+	// A queue with tracks left out keeps the places of the first room's: the second "a" there is place 4, number 2 here.
+	left := []slot{{"a", 2}, {"c", 3}, {"a", 4}}
+	for _, c := range []struct {
+		n    int
+		uri  string
+		want int
+	}{{3, "a", 0}, {5, "a", 2}, {4, "c", 1}, {4, "gone", 1}, {1, "gone", -1}, {2, "", -1}} {
+		if got := playingAt(left, c.n, c.uri); got != c.want {
+			t.Errorf("left out, place %d, %q: %d, want %d", c.n, c.uri, got, c.want)
 		}
 	}
 }
@@ -512,20 +554,134 @@ func TestRequeue(t *testing.T) {
 		{ID: "Q:0/2", Title: "B"},
 		{ID: "Q:0/3", Title: "C", Res: &res{URL: nasC}},
 	}
-	out, links, at, err := requeue(t.Context(), es, 2)
+	out, slots, at, err := requeue(t.Context(), es, 10, 2)
 	if err != nil || len(out) != 2 || at != 1 || out[0].ID != "spotify:track:ABC" || out[0].Res.ProtocolInfo != spotifyProtocol ||
-		links[1] != nasC {
-		t.Errorf("%+v %v %d %v", out, links, at, err)
+		slots[1] != (slot{nasC, 12}) || slots[0].place != 10 {
+		t.Errorf("%+v %v %d %v", out, slots, at, err)
 	}
 	if es[0].Res.ProtocolInfo != "x" {
 		t.Error("the queue as read was changed")
 	}
-	if _, _, _, err := requeue(t.Context(), es, 1); err == nil {
+	if _, _, _, err := requeue(t.Context(), es, 0, 1); err == nil {
 		t.Error("the track playing has no link, and it moves")
 	}
 	es[2].Res.URL = "x-sonosapi-hls-static:album%3a1?sid=2"
-	if _, _, _, err := requeue(t.Context(), es, 0); err != errNoService {
+	if _, _, _, err := requeue(t.Context(), es, 0, 0); err != errNoService {
 		t.Errorf("a track of another service: %v", err)
+	}
+	// A file of the device itself stays behind, and the track playing may not be one.
+	es[2].Res.URL = phoneFile
+	if out, _, at, err := requeue(t.Context(), es, 0, 0); err != nil || len(out) != 1 || at != 0 {
+		t.Errorf("a song on the device itself, not playing: %+v %d %v", out, at, err)
+	}
+	if _, _, _, err := requeue(t.Context(), es, 0, 2); !errors.Is(err, errDeviceFile) {
+		t.Errorf("a song on the device itself, playing: %v", err)
+	}
+	es[2].Res.URL = "file:///sdcard/Music/c.mp3"
+	if _, _, _, err := requeue(t.Context(), es, 0, 2); !errors.Is(err, errDeviceFile) {
+		t.Errorf("a file by its path: %v", err)
+	}
+}
+
+// TestDeviceOnly: links no other room can open, and the ones it can.
+func TestDeviceOnly(t *testing.T) {
+	for link, want := range map[string]bool{
+		phoneFile:                        true,
+		"file:///sdcard/Music/c.mp3":     true,
+		"CONTENT://media/external/x/1":   true,
+		nasA:                             false,
+		spotifyTrack:                     false,
+		"http://192.168.8.2:8200/a.flac": false,
+		"https://deck.home.example.com:8788/file?u=x&s=y": false,
+		"x-rincon-mp3radio://radio.example/live":          false,
+		"":                                                false,
+	} {
+		if got := deviceOnly(link); got != want {
+			t.Errorf("deviceOnly(%q) = %v, want %v", link, got, want)
+		}
+	}
+}
+
+// TestMoveLeavesOutFilesOfTheDevice: a queue of a phone's own files and a server's moves with the files left behind
+// when the one playing can move, and the target's next page says how many came, once.
+func TestMoveLeavesOutFilesOfTheDevice(t *testing.T) {
+	m := newMoveHouse(t, false)
+	m.s.queue[0] = qItem{phoneFile, phoneProto, 0} // not the one playing (the second)
+	note, rec := m.move("RINCON_K")
+	if note != "" || rec.Code != http.StatusSeeOther {
+		t.Fatalf("the move: %d, note %q", rec.Code, note)
+	}
+	settled(m.tgt)
+	m.k.f.mu.Lock()
+	queue := slices.Clone(m.k.f.queue)
+	m.k.f.mu.Unlock()
+	if want := []string{spotifyTrack, nasC}; !slices.Equal(queue, want) {
+		t.Errorf("queue %v, want %v", queue, want)
+	}
+	if !m.tr.has("K:Play") {
+		t.Errorf("the Kitchen doesn't play: %v", m.tr.in)
+	}
+	page := func() string {
+		r := httptest.NewRequest(http.MethodGet, "http://192.168.8.147:8788/settings", nil)
+		r.AddCookie(&http.Cookie{Name: "room", Value: "RINCON_K"})
+		rec := httptest.NewRecorder()
+		m.app.ServeHTTP(rec, r)
+		return rec.Body.String()
+	}
+	if p := page(); !strings.Contains(html.UnescapeString(p), "Kitchen has 2 of 3 tracks in its queue: the others can't be moved.") {
+		t.Error("the Kitchen's next page doesn't say that a track stayed behind")
+	}
+	if p := page(); strings.Contains(p, "tracks in its queue") {
+		t.Error("the note is said more than once")
+	}
+}
+
+// TestMoveKeepsThePlaceOfTheTrackAmongTheOnesLeftOut: with songs of the device left out ahead of it, the track playing
+// is still found by the place it had in the first room's queue, among a link that comes twice: the first A plays, and
+// the first A is what the new room plays on, not the last.
+func TestMoveKeepsThePlaceOfTheTrackAmongTheOnesLeftOut(t *testing.T) {
+	m := newMoveHouse(t, false)
+	m.s.queue = []qItem{
+		{phoneFile, phoneProto, 0},
+		{phoneFile, phoneProto, 0},
+		{nasA, fileProto, 0},
+		{nasC, fileProto, 0},
+		{nasA, fileProto, 0},
+	}
+	m.s.track = 3 // the first A: number 1 of the three that stay
+	if note, _ := m.move("RINCON_K"); note != "" {
+		t.Fatal(note)
+	}
+	settled(m.tgt)
+	m.k.f.mu.Lock()
+	defer m.k.f.mu.Unlock()
+	actions := strings.Join(m.k.f.actions, ", ")
+	if strings.Contains(actions, "Seek 3") {
+		t.Fatalf("the first A moved on as the last A: %s", actions)
+	}
+	if !strings.Contains(actions, "Seek 1, Seek 0:01:23, Play") {
+		t.Fatalf("the first A isn't the one that plays on: %s", actions)
+	}
+}
+
+// TestMoveFromTheWindowOfALongQueue: a queue of 620 tracks is read as a window from track 121; the track playing
+// (550, one link all through) is number 430 of it, the 14th of the batch of 16 that goes in first (number 417 to 432),
+// found by its place in the whole queue and not by its place in the window.
+func TestMoveFromTheWindowOfALongQueue(t *testing.T) {
+	m := newMoveHouse(t, false)
+	m.s.queue = nil
+	for range 620 {
+		m.s.queue = append(m.s.queue, qItem{nasA, fileProto, 0})
+	}
+	m.s.track = 550
+	if note, _ := m.move("RINCON_K"); note != "" {
+		t.Fatal(note)
+	}
+	settled(m.tgt)
+	m.k.f.mu.Lock()
+	defer m.k.f.mu.Unlock()
+	if got := strings.Join(m.k.f.actions, ", "); !strings.Contains(got, "Seek 14, Seek 0:01:23, Play") || len(m.k.f.queue) != maxQueue {
+		t.Errorf("Kitchen: %d tracks, %s", len(m.k.f.queue), got)
 	}
 }
 

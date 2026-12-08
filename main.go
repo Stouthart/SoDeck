@@ -18,7 +18,7 @@ import (
 )
 
 // version is Deck's version, shown in Settings.
-const version = "3.0"
+const version = "3.1"
 
 func main() {
 	addr := flag.String("addr", ":8788", "listen `address`")
@@ -52,7 +52,8 @@ func main() {
 	go h.run(ctx)
 	w := newWeb(h, st, *poll)
 	w.stopping = ctx.Done() // at shutdown, open streams end; other requests get up to 5 seconds to finish
-	w.files = readShares(shareSettings)
+	w.shareFrom = shareSettings
+	w.sharing()
 	go w.covers.run(ctx)
 
 	srv := &http.Server{

@@ -51,6 +51,11 @@ type web struct {
 	static    http.Handler
 	assetHash string
 	stopping  <-chan struct{}
+
+	// sharing rereads the settings (shareFrom) on demand. shareMu guards shareRead and files.
+	shareFrom []string
+	shareMu   sync.Mutex
+	shareRead time.Time
 }
 
 // view is what every template gets.
@@ -91,6 +96,7 @@ type view struct {
 	Older     string
 	Note      string
 	Err       string
+	Problem   string // why a page's contents couldn't be read; stays while that page is shown
 	Found     string // Settings: what the last search found
 	UpLabel   string // what Up does, for a screen reader: "Up a level" unless it says otherwise
 	Logo      string // the logo's address, while it shows in the sidebar; "" for none
@@ -115,6 +121,7 @@ type view struct {
 	Chain     bool   // a Spotify level: its links carry its path (Trail, see Link)
 	Sorts     bool   // the level can be put in order: its order (Custom order, Title or Artist), and whether Artist can
 	Order     int
+	OrderKind string // the memory the order is kept in (orderKind), which the Sort form names
 	Artists   bool
 	Trail     string
 	// Settings' Spotify card: linked (as whom), the page of a sign-in under way (the page then reloads itself every
@@ -578,13 +585,17 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 				find(len(chain) - 2)
 			}
 		}
-		whole = sorts(s, id) && (orderOf(r, "tracks") != orderCustom || orderOf(r, "items") != orderCustom)
+		if playlistLevel(s, id) { // a Spotify playlist's songs keep their order apart from the other lists
+			whole = orderOf(r, "playlist") != orderCustom
+		} else {
+			whole = sorts(s, id) && (orderOf(r, "tracks") != orderCustom || orderOf(r, "items") != orderCustom)
+		}
 		switch {
 		case whole && s.Kind == kindFavorites:
 			p, err = favoritesAll(ctx, s, w.h.known)
 		case whole:
 			var es []entry
-			es, err = w.sp.allKept(r.Context(), snap.Player, id)
+			es, err = w.sp.allKept(r.Context(), snap.Player, id, playlistLevel(s, id) && orderOf(r, "playlist") == orderRecent)
 			p = page{Entries: es, Returned: len(es), Total: len(es)}
 		case s.Kind == kindLibrary && id == root:
 			p = page{Entries: libraryLevels, Returned: len(libraryLevels), Total: len(libraryLevels)}
@@ -642,7 +653,7 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		log.Printf("browse %s: %v", s.Name, err)
-		v.Err = fmt.Sprintf("%s didn't answer: %v.", s.Name, err)
+		v.Problem = fmt.Sprintf("%s didn't answer: %v.", s.Name, err)
 	}
 	v.album = albumLevel(p.Entries)
 	v.HasTracks = slices.ContainsFunc(p.Entries, func(e entry) bool { return !e.Container })
@@ -662,7 +673,8 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if v.Sorts = sorts(s, level) && err == nil; v.Sorts {
-		v.Order, v.Artists = orderOf(r, v.Kind), artists(p.Entries)
+		v.OrderKind = orderKind(s, level, v.Kind)
+		v.Order, v.Artists = orderOf(r, v.OrderKind), artists(p.Entries)
 		if v.Order == orderArtist && !v.Artists { // Artist where no row has one sorts as Title, and says so
 			v.Order = orderTitle
 		}
@@ -910,7 +922,7 @@ func (w *web) render(rw http.ResponseWriter, r *http.Request, name string, v vie
 		}
 		setChoice(rw, r, "note", "")
 	}
-	if r.Method == http.MethodGet && v.HasRoom && v.Err == "" { // a queue that stopped filling: said once, on the room's next page
+	if r.Method == http.MethodGet && v.HasRoom && v.Err == "" && v.Problem == "" { // a queue that stopped filling: said once, on the room's next page
 		v.Err = takeLateNote(v.Group) // not while another message shows: it waits for the next page
 	}
 	v.Ask = askOf(rw, r, v)

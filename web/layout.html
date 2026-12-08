@@ -67,13 +67,12 @@
 {{define "room-row"}}<div class="row room split{{if .Chosen}} on{{end}}"><button class="pick" name="id" value="{{.ID}}"{{if .Chosen}} aria-current="true"{{end}}><span class="art">{{icon .Icon}}</span><span class="txt"><span class="t">{{.Name}}{{with .Plus}}<span class="plus"> + {{.}}</span>{{end}}</span>{{with .Model}}<span class="meta">{{.}}</span>{{end}}</span></button><a class="opts{{if .SetOn}} on{{end}}" href="{{.Set}}" title="{{if .SetOn}}Close Room settings{{else}}Room settings{{end}}" aria-label="{{if .SetOn}}Close Room settings{{else}}Room settings of {{.Name}}{{end}}">{{icon "tune"}}</a>{{if .Circle}}<button class="check{{if .In}} in{{end}}" name="id" value="{{.ID}}" formaction="/group?do={{if .In}}leave{{else}}join{{end}}" title="Group {{.Name}}" aria-label="Group {{.Name}}" aria-pressed="{{.In}}"{{if and .In .Only}} disabled{{end}}>{{if .In}}{{icon "check"}}{{else}}{{icon "circle"}}{{end}}</button>{{end}}</div>{{end}}
 
 {{/* The pane's header: a way up from a level below, the trail (the level above where there's room, the page's own
-   name), the icons, and on a phone or tablet the sources as chips and Settings. There (without the sidebar) the app's
+   name), the icons, and on a phone or tablet the sources as tabs and Settings. There (without the sidebar) the app's
    icon leads, as the way home; no Up arrow, as the device's own back swipe does it; the room that plays stands just
    before Settings' gear or the ✕ on every page but Settings, which is the device's and not a room's, its glyph and name in a pill (where) that opens the rooms; a level
-   that sorts has one ⋮ button for both its view and its sort; the browse pages have the sources as chips (on one
-   track, which scrolls sideways with them) and end on
-   Settings' gear; the others (Now Playing, the Queue, Settings, Room settings) end on a ✕ back to where they were
-   opened from (round, as the gear) and have no chips; Settings' ✕ has its key (⌃⌥,), the others keep it on a link
+   that sorts has one ⋮ button for both its view and its sort; the browse pages have the sources as tabs (a row
+   that scrolls sideways) and end on Settings' gear; the others (Now Playing, the Queue, Settings, Room settings) end on a ✕ back to where they were
+   opened from (round, as the gear) and have no tabs; Settings' ✕ has its key (⌃⌥,), the others keep it on a link
    seen only when focused. On a tablet the trail starts with UPnP Deck where no level is above, so it has two parts at
    most. */}}
 {{define "bar"}}<header class="bar"><div class="in">
@@ -87,15 +86,16 @@
 {{end}}{{if and .HasRoom .Rooms (ne .Page "settings")}}<button class="pill where phone" popovertarget="rooms" aria-haspopup="dialog" title="Rooms · ⌥⇧R" aria-keyshortcuts="Alt+Shift+R">{{range .Rooms}}{{if eq .ID $.Group.ID}}{{icon .Icon}}{{end}}{{end}}<span class="rn">{{.Now.Room}}</span></button>
 {{end}}{{if eq .Page "browse"}}<a class="icon phone" href="{{.SettingsLink}}" accesskey="," title="Settings · ⌃⌥," aria-label="Settings">{{icon "settings"}}</a>{{else if eq .Page "settings"}}<a class="icon phone" href="{{or .Up "/"}}" accesskey="," title="Close Settings · ⌃⌥," aria-label="Close Settings">{{icon "close"}}</a>{{else}}<a class="icon phone" href="{{or .Up "/"}}" title="Close · Esc" aria-label="Close">{{icon "close"}}</a><a class="phone shortcut" href="{{.SettingsLink}}" accesskey="," tabindex="-1">Settings</a>{{end}}
 </div>
-{{if and .Sources (eq .Page "browse")}}<nav class="chips phone" aria-label="Sources"><div class="track">
+{{if and .Sources (eq .Page "browse")}}<nav class="chips phone" aria-label="Sources">
 {{range .Sources}}{{if eq .Path "/"}}<a class="chip heart{{if .On}} on{{end}}" href="/" title="Favorites" aria-label="Favorites"{{if .On}} aria-current="{{if $.Parent}}true{{else}}page{{end}}"{{end}}>{{icon "heart"}}</a>
 {{else}}<a class="chip{{if .On}} on{{end}}" href="{{.Path}}"{{if .On}} aria-current="{{if $.Parent}}true{{else}}page{{end}}"{{end}}>{{.Name}}</a>
-{{end}}{{end}}</div></nav>{{end}}
+{{end}}{{end}}</nav>{{end}}
 </div></header>
 {{end}}
 
 {{define "notes"}}{{with .Note}}<p class="note" role="status">{{.}}</p>
 {{end}}{{with .Err}}<p class="note err" role="alert">{{.}}</p>
+{{end}}{{with .Problem}}<p class="note err standing" role="alert">{{.}}</p>
 {{end}}{{end}}
 
 {{/* The player, docked at the pane's foot: what plays in the chosen room. One link opens Now Playing, from the cover or
@@ -163,7 +163,8 @@
 {{/* A level's view and sort, as the Queue's panel: a card of rows, each with its glyph, the chosen one in the accent
    as the chosen room's; the head the first section's name and the ✕, the next sections' names above their cards, as
    the sidebar's lists. Sort, from the sort button in the header: Custom (as the service sends it), Title, and Artist
-   where rows have one; per device, once for lists of tracks and once for the rest. On a phone or tablet, every
+   where rows have one, and for a Spotify playlist's songs Recently added; per device, once for lists of tracks, once
+   for a playlist's songs and once for the rest (OrderKind). On a phone or tablet, every
    level's view button (the view it would switch to, as the desktop's Tiles/List) opens it, with View (Tiles, then
    List) first, and on the Music library's top level its scan. */}}
 {{define "order-panel"}}{{if and .Entries (eq .Page "browse")}}<div class="pop" id="order" popover role="dialog" aria-labelledby="order-head">
@@ -175,9 +176,10 @@
 {{if .Library}}<h2 class="phone">Music library</h2>
 <form class="list phone" method="post" action="/library/scan"><input type="hidden" name="back" value="{{.Here}}"><button class="row{{if .Scanning}} spin{{end}}"{{if .Scanning}} disabled{{end}}><span class="art">{{icon "refresh"}}</span><span class="txt"><span class="t">{{if .Scanning}}Scanning for new content…{{else}}Scan for new content{{end}}</span></span></button></form>
 {{end}}{{if .Sorts}}<h2 class="phone">Sort</h2>
-<form class="list" method="post" action="/order" aria-label="Sort"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="kind" value="{{.Kind}}">
+<form class="list" method="post" action="/order" aria-label="Sort"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="kind" value="{{.OrderKind}}">
 <button class="row{{if eq .Order 0}} on{{end}}" name="order" value="custom" aria-pressed="{{eq .Order 0}}"><span class="art">{{icon "sort"}}</span><span class="txt"><span class="t">Custom</span></span></button>
-<button class="row{{if eq .Order 1}} on{{end}}" name="order" value="title" aria-pressed="{{eq .Order 1}}"><span class="art">{{icon "title"}}</span><span class="txt"><span class="t">Title</span></span></button>
+{{if eq .OrderKind "playlist"}}<button class="row{{if eq .Order 3}} on{{end}}" name="order" value="recent" aria-pressed="{{eq .Order 3}}"><span class="art">{{icon "recent"}}</span><span class="txt"><span class="t">Recently added</span></span></button>
+{{end}}<button class="row{{if eq .Order 1}} on{{end}}" name="order" value="title" aria-pressed="{{eq .Order 1}}"><span class="art">{{icon "title"}}</span><span class="txt"><span class="t">Title</span></span></button>
 {{if .Artists}}<button class="row{{if eq .Order 2}} on{{end}}" name="order" value="artist" aria-pressed="{{eq .Order 2}}"><span class="art">{{icon "person"}}</span><span class="txt"><span class="t">Artist</span></span></button>
 {{end}}</form>
 {{end}}</div>

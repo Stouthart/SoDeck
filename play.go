@@ -77,10 +77,10 @@ func (w *web) played(rw http.ResponseWriter, r *http.Request, anchor string) {
 const (
 	loneSpotify = "Spotify plays on Sonos rooms only"
 	loneService = "it comes from a music service, which only a Sonos room can open"
-	loneShare   = "its file is on a share Deck can't hand out, so only a Sonos room can open it"
+	loneShare   = "its song is on a share Deck can't hand out, so only a Sonos room can open it"
 	loneAlbum   = "a favorite album or playlist of the Music library plays on Sonos rooms only"
-	loneDSD     = "Android has no reader for DSD files"
-	loneOther   = "only what it can fetch itself plays there: a music server's tracks, Music library files and stations with a web address"
+	loneDSD     = "Android has no reader for DSD"
+	loneOther   = "only what it can fetch itself plays there: a music server's tracks, Music library songs and stations with a web address"
 )
 
 // loneWhy is why a room on its own can't play link: Spotify's, another service's (its stations too, which a
@@ -102,12 +102,12 @@ func loneWhy(link string) string {
 	return loneOther
 }
 
-// refused is the message for what g wouldn't do (verb: play or take; what: it, or a name): "cannot" with the
+// refused is the message for what g wouldn't do (verb: play or take; what: it, or a name): "can't" with the
 // reason in plain words for what a room on its own never plays, "didn't" with the error for what went wrong.
 func refused(g room, verb, what string, err error) string {
 	did := " didn't "
 	if _, held := errors.AsType[*heldBack](err); held || g.Lone && upnpCode(err) == notHere {
-		did = " cannot "
+		did = " can't "
 	}
 	return g.Name + did + verb + " " + what + ": " + reason(g, err) + "."
 }
@@ -175,8 +175,8 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Spotify's, or the Music library's where Deck can't hand its files out: said before it takes the room's turn.
-	if g.Lone && (s.Kind == kindSpotify || s.Kind == kindLibrary && w.files == nil) {
-		fail(rw, r, g.Name+" cannot play it: "+cmp.Or(map[bool]string{true: loneSpotify}[s.Kind == kindSpotify], loneShare)+".")
+	if g.Lone && (s.Kind == kindSpotify || s.Kind == kindLibrary && w.sharing() == nil) {
+		fail(rw, r, g.Name+" can't play it: "+cmp.Or(map[bool]string{true: loneSpotify}[s.Kind == kindSpotify], loneShare)+".")
 		return
 	}
 	at, track, _ := strings.Cut(r.FormValue("t"), " ")
@@ -184,7 +184,7 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 	// The turn as it's asked for: a newer play or clear, while its tracks load, wins.
 	wanted := takeTurn(g)
 	ctx := w.forRoom(context.WithoutCancel(r.Context()), r, g) // the queue fills on after the answer
-	order := orderOf(r, "tracks")
+	order := orderOf(r, orderKind(s, id, "tracks"))
 	if s.Kind == kindSpotify && track == "" && (order == orderCustom || !sorts(s, id)) {
 		// Play all of a Spotify album or playlist, in its own order: by its own link, one request however long.
 		if uri, meta, ok := w.sp.container(id, r.FormValue("title")); ok {
@@ -209,7 +209,7 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 	if sorts(s, id) && order != orderCustom {
 		// In the order shown: the level whole, put in order, then a window from the tapped track when it's long.
 		var es []entry
-		if es, err = w.sp.allKept(ctx, snap.Player, id); err == nil { // as its page showed it, kept a minute
+		if es, err = w.sp.allKept(ctx, snap.Player, id, order == orderRecent); err == nil { // as its page showed it, kept a minute
 			if order == orderArtist && !artists(es) {
 				order = orderTitle
 			}
@@ -461,7 +461,7 @@ func (w *web) queue(rw http.ResponseWriter, r *http.Request) {
 	}
 	v.Entries, v.Start, v.Count, v.Total, v.Rev = p.Entries, start, p.Total, p.Total, p.Update
 	if err != nil {
-		v.Err = v.Group.Name + " didn't answer: " + err.Error() + "."
+		v.Problem = v.Group.Name + " didn't answer: " + err.Error() + "."
 	}
 	if v.Plays = isQueued; !isQueued {
 		v.Now.Index = 0 // it plays something else: no track of the queue is the one playing
@@ -501,8 +501,8 @@ func (w *web) queueAdd(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
 		return
 	}
-	if g.Lone && (s.Kind == kindSpotify || s.Kind == kindLibrary && w.files == nil) { // as a play: before its turn
-		fail(rw, r, g.Name+" cannot take it: "+cmp.Or(map[bool]string{true: loneSpotify}[s.Kind == kindSpotify], loneShare)+".")
+	if g.Lone && (s.Kind == kindSpotify || s.Kind == kindLibrary && w.sharing() == nil) { // as a play: before its turn
+		fail(rw, r, g.Name+" can't take it: "+cmp.Or(map[bool]string{true: loneSpotify}[s.Kind == kindSpotify], loneShare)+".")
 		return
 	}
 	wanted := always // Play next, Add to end of queue: in turn, but nothing stops them
@@ -534,8 +534,8 @@ func (w *web) queueAdd(rw http.ResponseWriter, r *http.Request) {
 	var err error
 	if r.FormValue("track") == "1" { // one track: as its level lists it, with its link and metadata
 		n, _ := strconv.Atoi(r.FormValue("n"))
-		sorted := sorts(s, level) && orderOf(r, "tracks") != orderCustom
-		tracks, err = w.oneTrack(ctx, s, snap.Player, level, id, n, sorted)
+		order := orderOf(r, orderKind(s, level, "tracks"))
+		tracks, err = w.oneTrack(ctx, s, snap.Player, level, id, n, sorts(s, level) && order != orderCustom, order == orderRecent)
 		if err == nil && len(tracks) == 0 { // not where its row was (the level changed): among its first maxQueue
 			var es []entry
 			if es, err = read(level); err == nil {
@@ -694,14 +694,14 @@ func queueRev(ctx context.Context, g room) (uint64, error) {
 }
 
 // oneTrack is track id of level where its row showed it, at place n of the level: read there, one entry, or, for a
-// level in another order than the service's (a sorted Spotify level, sorted), found in the whole level. None when
-// it isn't there now, or can't play.
-func (w *web) oneTrack(ctx context.Context, s *server, host, level, id string, n int, sorted bool) ([]entry, error) {
+// level in another order than the service's (a sorted Spotify level, sorted), found in the whole level, in its last
+// part where it is Recently added (recent). None when it isn't there now, or can't play.
+func (w *web) oneTrack(ctx context.Context, s *server, host, level, id string, n int, sorted, recent bool) ([]entry, error) {
 	var es []entry
 	var err error
 	switch {
 	case s.Kind == kindSpotify && sorted:
-		es, err = w.sp.allKept(ctx, host, level)
+		es, err = w.sp.allKept(ctx, host, level, recent)
 	case s.Kind == kindSpotify:
 		var p page
 		p, err = w.sp.browse(ctx, host, level, max(n, 0), 1)

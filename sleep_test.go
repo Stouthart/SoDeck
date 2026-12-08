@@ -207,7 +207,7 @@ func TestSleepTimer(t *testing.T) {
 	srv.Close()
 	rec := post(app, "/rooms/set", k.ID, url.Values{"room": {k.ID}, "key": {sleepKey}, "v": {"30"}, "back": {"/rooms"}})
 	note, _ := cookie(rec, "note")
-	if msg, _ := url.QueryUnescape(note); msg != "Living Room isn't answering." {
+	if msg, _ := url.QueryUnescape(note); msg != "Living Room didn't answer." {
 		t.Errorf("the coordinator down: the note says %q", msg)
 	}
 }

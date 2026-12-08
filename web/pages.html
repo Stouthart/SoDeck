@@ -6,7 +6,7 @@
 {{define "now"}}{{template "top" .}}
 {{template "bar" .}}
 <main class="now-page" id="main" tabindex="-1">
-{{template "notes" .}}{{if not .HasRoom}}<p class="empty">{{if .Searching}}Searching…{{else}}No rooms found.{{end}}</p>
+<div class="now-notes">{{template "notes" .}}</div>{{if not .HasRoom}}<p class="empty">{{if .Searching}}Searching…{{else}}No rooms found.{{end}}</p>
 {{else}}{{with .Now}}<div class="cover-fit">{{template "cover" .Cover}}</div>
 <h2{{if .Failed}} class="warn"{{end}}>{{if .Failed}}{{.Room}} isn't answering{{else}}{{.Title}}{{end}}</h2>
 <p class="meta by"{{if not (join2 .By .Album)}} hidden{{end}}>{{join2 .By .Album}}</p>
@@ -64,7 +64,7 @@
 <div class="head"><h2>Network</h2><span class="meta">{{.Found}}</span></div>
 <p class="meta">Deck looks for rooms and music servers at start, every five minutes and when you tap Search again. It fetches each cover once and keeps it up to 30 days, for every device.</p>
 <p class="meta{{with .CoversAre}} {{.}}{{end}}">{{.Covers}}</p>
-<form method="post" action="/refresh"><input type="hidden" name="back" value="{{.Here}}"><button class="pill primary">Search again</button></form>
+<form method="post" action="/refresh"><input type="hidden" name="back" value="{{.Here}}"><button class="pill">Search again</button></form>
 </section>
 <section class="section" id="spotify"{{if .SpotifyPage}} data-wait{{end}}>
 <div class="head"><h2>Spotify</h2>{{if .SpotifyOn}}<span class="meta good">Linked{{with .SpotifyName}} as {{.}}{{end}}</span>{{end}}</div>
@@ -104,9 +104,10 @@
 {{with .LogoV}}<img class="logo-preview" src="{{.}}" alt="The logo">
 {{end}}<p class="meta">Shown above Settings in the sidebar, 316px wide: 632px or more is sharp on every screen. PNG, JPEG, WebP or SVG, 2 MB at most. Show or Hide, on this device.</p>
 {{/* One row: the file and Upload on the left, Remove pushed to the right while there's a
-   logo; Show and Hide a block below. */}}
+   logo; Show and Hide a block below. Upload's way back is in its address, so it holds also when the file is too
+   large for the form to be read to its end. */}}
 <div class="inline">
-<form class="inline" method="post" action="/settings/logo" enctype="multipart/form-data"><input type="hidden" name="back" value="{{.Here}}"><input type="file" name="logo" accept="image/png,image/jpeg,image/webp,image/svg+xml" required aria-label="Logo file"><button class="pill">Upload</button></form>
+<form class="inline" method="post" action="/settings/logo?back={{.Here}}" enctype="multipart/form-data"><input type="file" name="logo" accept="image/png,image/jpeg,image/webp,image/svg+xml" required aria-label="Logo file"><button class="pill">Upload</button></form>
 {{if .LogoV}}<form class="push" method="post" action="/settings/logo/remove"><input type="hidden" name="back" value="{{.Here}}"><button class="pill danger">Remove</button></form>
 {{end}}</div>
 {{if .LogoV}}<form class="segs below" method="post" action="/settings/logo/show" aria-label="Logo"><input type="hidden" name="back" value="{{.Here}}">

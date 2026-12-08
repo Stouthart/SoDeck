@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"errors"
+	"html"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -16,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -331,6 +333,39 @@ func TestLogo(t *testing.T) {
 		t.Fatal(err)
 	} else if s, _ := st2.logo(); s != (logoInfo{}) {
 		t.Errorf("reopened: %+v", s)
+	}
+}
+
+// TestLogoTooBigKeepsItsWay: a logo far over the limit cuts the form off before its end, and what came with the form
+// after it is lost: the way back to Settings is in the form's address, so the page it was sent from still shows the
+// refusal, not the favorites.
+func TestLogoTooBigKeepsItsWay(t *testing.T) {
+	h := newHousehold()
+	close(h.ready)
+	app := newWeb(h, testStore(t), pollDefault).routes()
+	send := func(method, target string, body io.Reader, ct string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://deck"+target, body)
+		r.Header.Set("Origin", "http://deck")
+		if ct != "" {
+			r.Header.Set("Content-Type", ct)
+		}
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, r)
+		return rec
+	}
+	page := send(http.MethodGet, "/settings", nil, "").Body.String()
+	m := regexp.MustCompile(`action="(/settings/logo\?back=[^"]+)"`).FindStringSubmatch(page)
+	if m == nil {
+		t.Fatal("Settings' upload form doesn't carry its way back in its address")
+	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("logo", "logo")
+	fw.Write(make([]byte, maxLogo*2))
+	mw.Close()
+	rec := send(http.MethodPost, html.UnescapeString(m[1]), &buf, mw.FormDataContentType())
+	if loc := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther || loc != "/settings" {
+		t.Errorf("a logo far too large: %d to %q, want Settings", rec.Code, loc)
 	}
 }
 

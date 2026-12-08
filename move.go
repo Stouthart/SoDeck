@@ -77,18 +77,29 @@ func sameLink(a, b string) bool {
 	return a != "" && strings.ReplaceAll(a, " ", "%20") == strings.ReplaceAll(b, " ", "%20")
 }
 
-// playingAt is the place in links of the track at uri, nearest to queue place n (from 1; first is the place of the
-// list's first) where more than one is that link; else the place n names; -1 for neither.
-func playingAt(links []string, first, n int, uri string) int {
-	want := n - 1 - first
+// slot is a track of the first room's queue: its link, and its place there (from 0). A queue made for another room can
+// hold fewer tracks than the first room's (requeue leaves some out), so a track's number in that list isn't its place.
+type slot struct {
+	link  string
+	place int
+}
+
+// playingAt is the number in slots (from 0) of the track at uri, the one whose place is nearest to queue place n (from
+// 1) where more than one is that link; else the one at the place n names; -1 for neither.
+func playingAt(slots []slot, n int, uri string) int {
+	want := n - 1
 	best := -1
-	for i, l := range links {
-		if sameLink(l, uri) && (best < 0 || abs(i-want) < abs(best-want)) {
+	for i, s := range slots {
+		if sameLink(s.link, uri) && (best < 0 || abs(s.place-want) < abs(slots[best].place-want)) {
 			best = i
 		}
 	}
-	if best < 0 && want >= 0 && want < len(links) {
-		return want
+	if best < 0 {
+		for i, s := range slots {
+			if s.place == want {
+				return i
+			}
+		}
 	}
 	return best
 }
@@ -121,16 +132,32 @@ func unshared(r *res) *res {
 // errNoService says why a queue stays: it holds a track of a music service Deck can't queue again.
 var errNoService = errors.New("the queue has tracks of a music service other than Spotify, which only the Sonos app can queue")
 
+// errDeviceFile says why a queue stays: the track playing is a file of the device that plays it.
+var errDeviceFile = errors.New("the track playing is a song on the device itself")
+
+// deviceOnly is a link only the device that holds the file can open: the address Android gives a file in its library
+// (content:), or a path on it (file:). Another room has nothing to fetch there, and a room on its own would open
+// another file of its own with that number.
+func deviceOnly(link string) bool {
+	u, err := url.Parse(link)
+	return err == nil && (u.Scheme == "content" || u.Scheme == "file")
+}
+
 // requeue makes the tracks of a queue read in one room the tracks to queue in tgt, whose context ctx is: a room on its
 // own gets each in the form it fetches (anyRate) and a file of Deck's shared folders by Deck's address (ownFiles); a
 // Spotify track is written as the Sonos app queues one. A track with no link Deck vouches for (a server it doesn't
-// know) is left out, but the one playing (k) may not be. links are the kept tracks' links as the first room has them,
-// and the new place of k.
-func requeue(ctx context.Context, es []entry, k int) (out []entry, links []string, at int, err error) {
+// know), or that is a file of the device itself (deviceOnly), is left out, but the one playing (k) may not be. slots
+// are the kept tracks' links as the first room has them, each with its place there (first is the place of es[0]), and
+// at is the new number of k.
+func requeue(ctx context.Context, es []entry, first, k int) (out []entry, slots []slot, at int, err error) {
 	at = -1
 	for i, e := range es {
-		if e.Container || e.Res == nil || e.Res.URL == "" {
+		own := e.Res != nil && deviceOnly(e.Res.URL)
+		if e.Container || e.Res == nil || e.Res.URL == "" || own {
 			if i == k {
+				if own {
+					return nil, nil, -1, errDeviceFile
+				}
 				return nil, nil, -1, errors.New("the track playing has no link Deck can hand on")
 			}
 			continue
@@ -152,21 +179,21 @@ func requeue(ctx context.Context, es []entry, k int) (out []entry, links []strin
 		if i == k {
 			at = len(out)
 		}
-		links = append(links, held)
+		slots = append(slots, slot{held, first + i})
 		out = append(out, e)
 	}
 	anyRate(ctx, out)
 	ownFiles(ctx, out)
-	return out, links, at, nil
+	return out, slots, at, nil
 }
 
 // moveMusic puts es, the first room's queue made for tgt (requeue), in tgt's queue and plays track k of it there from
 // where src has it: src stops (pause, or stop where it can't pause) once the queue is in, right before tgt plays, so
-// the music is in one room at a time. links are the tracks' links as src has them, first the queue place of the
-// first. m is src's play mode, which tgt takes over once all the queue is in; nil for none. It returns once the track
+// the music is in one room at a time. slots are the tracks' links as src has them, with their places there. m is src's
+// play mode, which tgt takes over once all the queue is in; nil for none. It returns once the track
 // plays, or with the error that kept it from playing, src then playing again if it was stopped. Only while wanted
 // (takeTurn) holds. The rest of the queue goes in after, as for a play (inTurn).
-func moveMusic(ctx context.Context, src, tgt room, es []entry, links []string, first, k int, m *mode,
+func moveMusic(ctx context.Context, src, tgt room, es []entry, slots []slot, k int, m *mode,
 	wanted func() bool) error {
 	superseded := errors.New("a newer request took the destination's turn")
 	stopped := false // src was playing, and was stopped here
@@ -207,7 +234,7 @@ func moveMusic(ctx context.Context, src, tgt room, es []entry, links []string, f
 		}
 		rel := seconds(pos[1])
 		num, _ := strconv.Atoi(pos[0])
-		switch i := playingAt(links, first, num, pos[2]); {
+		switch i := playingAt(slots, num, pos[2]); {
 		case i < 0:
 			rel = 0 // it plays something else now: no place to take over
 		case i != k && i/batchSize == k/batchSize:
@@ -325,19 +352,24 @@ func (w *web) move(rw http.ResponseWriter, r *http.Request) {
 		fail(rw, r, src.Name+" didn't answer: "+err.Error()+".")
 		return
 	}
-	links := make([]string, len(es))
+	slots := make([]slot, len(es))
 	for i, e := range es {
+		slots[i].place = first + i
 		if e.Res != nil {
-			links[i] = e.Res.URL
+			slots[i].link = e.Res.URL
 		}
 	}
-	k := playingAt(links, first, num, pos[1])
+	k := playingAt(slots, num, pos[1])
 	if k < 0 {
 		fail(rw, r, src.Name+" has no track playing from its queue, so there is nothing to move.")
 		return
 	}
 	ctx := w.forRoom(context.WithoutCancel(r.Context()), r, tgt) // the queue fills on after the answer
-	moved, links, k, err := requeue(ctx, es, k)
+	moved, slots, k, err := requeue(ctx, es, first, k)
+	if errors.Is(err, errDeviceFile) {
+		fail(rw, r, "Not moved: that song is only available on "+src.Name+".")
+		return
+	}
 	if err != nil {
 		fail(rw, r, "Not moved: "+err.Error()+".")
 		return
@@ -354,10 +386,14 @@ func (w *web) move(rw http.ResponseWriter, r *http.Request) {
 	if md, err := readMode(ctxS, src); err == nil {
 		m = &md
 	}
-	if err := moveMusic(ctx, src, tgt, moved, links, first, k, m, wanted); err != nil {
+	if err := moveMusic(ctx, src, tgt, moved, slots, k, m, wanted); err != nil {
 		log.Printf("move from %s to %s: %v", src.Name, tgt.Name, err)
 		fail(rw, r, refused(tgt, "take", "it", err))
 		return
+	}
+	if left := len(es) - len(moved); left > 0 { // tracks that had no link another room can reach stayed behind
+		lateNote(tgt, tgt.Name+" has "+strconv.Itoa(len(moved))+" of "+strconv.Itoa(len(es))+
+			" tracks in its queue: the others can't be moved.")
 	}
 	// The room that gave the music up leaves a group it was in, and the device follows the music.
 	chosen := formRoom(r)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -29,24 +30,31 @@ var shareSettings = []string{"/var/etc/ksmbd/ksmbd.conf", "/etc/ksmbd/ksmbd.conf
 type shares struct {
 	folders map[string]string
 	own     func(host string) bool
+	from    string
 }
 
-// readShares reads the shared folders from the first of paths there is; nil when none names a folder.
-func readShares(paths []string) *shares {
+// readShares reads the first config that names any shared folders, logging only changes.
+func readShares(paths []string, prev *shares) *shares {
 	for _, p := range paths {
 		b, err := os.ReadFile(p)
 		if err != nil {
 			continue
 		}
 		if f := parseShares(string(b)); len(f) > 0 {
+			if prev != nil && p == prev.from && maps.Equal(f, prev.folders) {
+				return prev
+			}
 			names := make([]string, 0, len(f))
 			for n := range f {
 				names = append(names, n)
 			}
 			slices.Sort(names)
 			log.Printf("files for rooms on their own from %s: %s", p, strings.Join(names, ", "))
-			return &shares{folders: f, own: ownAddress}
+			return &shares{folders: f, own: ownAddress, from: p}
 		}
+	}
+	if prev != nil {
+		log.Print("files for rooms on their own: no shared folders found")
 	}
 	return nil
 }
@@ -140,18 +148,37 @@ func (f *fileLinks) of(link string) (string, bool) {
 	return f.base + "/file?u=" + url.QueryEscape(link) + "&s=" + fileSign(link), true
 }
 
+// sharesPause is how long sharing waits before it reads the settings again.
+const sharesPause = 5 * time.Second
+
+// sharing is this machine's shared folders, nil while it has none. Read on demand so late or changed settings take
+// effect without a restart, but don't check the files more often than sharesPause.
+func (w *web) sharing() *shares {
+	w.shareMu.Lock()
+	defer w.shareMu.Unlock()
+	if len(w.shareFrom) != 0 && time.Since(w.shareRead) >= sharesPause {
+		w.files = readShares(w.shareFrom, w.files)
+		w.shareRead = time.Now()
+	}
+	return w.files
+}
+
 // forRoom is ctx for a request of r's about g: a room on its own plays any rate (roomContext), and gets this
 // machine's files by Deck's own address, where it shares any.
 func (w *web) forRoom(ctx context.Context, r *http.Request, g room) context.Context {
 	ctx = roomContext(ctx, g)
-	if !g.Lone || w.files == nil {
+	if !g.Lone {
+		return ctx
+	}
+	sh := w.sharing()
+	if sh == nil {
 		return ctx
 	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	return context.WithValue(ctx, fileKey{}, &fileLinks{base: scheme + "://" + r.Host, sh: w.files})
+	return context.WithValue(ctx, fileKey{}, &fileLinks{base: scheme + "://" + r.Host, sh: sh})
 }
 
 // shareLink is the share link behind one of Deck's own file addresses (fileLinks.of), as a speaker opens it: only for
@@ -206,7 +233,7 @@ func (w *web) file(rw http.ResponseWriter, r *http.Request) {
 		http.NotFound(rw, r)
 		return
 	}
-	root, rel, ok := w.files.root(link)
+	root, rel, ok := w.sharing().root(link)
 	if !ok {
 		http.NotFound(rw, r)
 		return

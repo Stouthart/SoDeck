@@ -12,7 +12,55 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+// The settings can appear after Deck starts, and shares can be added or removed without a restart.
+func TestSharingRefresh(t *testing.T) {
+	conf := filepath.Join(t.TempDir(), "smb.conf")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(conf, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := &web{shareFrom: []string{conf}}
+	r := httptest.NewRequest("GET", "http://deck.home.example.com/now", nil)
+	lone := room{Lone: true}
+	if w.sharing() != nil || w.forRoom(context.Background(), r, lone).Value(fileKey{}) != nil {
+		t.Fatal("shares with no settings")
+	}
+	write("[global]\n[podcasts]\n\tpath = /mnt/usb/podcasts\n")
+	if w.sharing() != nil {
+		t.Fatal("read again within the pause")
+	}
+	w.shareRead = time.Now().Add(-sharesPause)
+	got := w.sharing()
+	if got == nil || got.folders["podcasts"] != "/mnt/usb/podcasts" {
+		t.Fatalf("shares once the settings are there: %+v", got)
+	}
+	if w.forRoom(context.Background(), r, lone).Value(fileKey{}) == nil {
+		t.Error("a room on its own gets no files, with shares")
+	}
+	if w.forRoom(context.Background(), r, room{ID: "B"}).Value(fileKey{}) != nil {
+		t.Error("a speaker's room gets Deck's files")
+	}
+	write("[global]\n[music]\n\tpath = /mnt/usb/music\n")
+	if w.sharing() != got {
+		t.Fatal("read changed settings within the pause")
+	}
+	w.shareRead = time.Now().Add(-sharesPause)
+	if updated := w.sharing(); updated == nil || updated.folders["music"] != "/mnt/usb/music" || updated.folders["podcasts"] != "" {
+		t.Fatalf("changed shares: %+v", updated)
+	}
+	if err := os.Remove(conf); err != nil {
+		t.Fatal(err)
+	}
+	w.shareRead = time.Time{}
+	if w.forRoom(context.Background(), r, lone).Value(fileKey{}) != nil {
+		t.Error("removed shares still available")
+	}
+}
 
 // The shared folders as a router's file sharing and Samba write them: each share's folder, none of the settings'
 // own sections.

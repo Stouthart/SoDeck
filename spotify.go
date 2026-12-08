@@ -189,17 +189,26 @@ const (
 	levelKept = 8           // levels kept at most: the ones being paged through
 )
 
+// levelKey is the key a whole level is kept by: the one read from its end (tail) apart from the one read from its start.
+func levelKey(id string, tail bool) string {
+	if tail {
+		return id + "\x00end"
+	}
+	return id
+}
+
 // allKept is all, read once a minute at most per level: a sorted level's next page, or a ⋮ on it, needn't read up
 // to 2,000 entries again. A copy each time, as its page puts it in order.
-func (sp *spotify) allKept(ctx context.Context, host, id string) ([]entry, error) {
+func (sp *spotify) allKept(ctx context.Context, host, id string, tail bool) ([]entry, error) {
+	key := levelKey(id, tail)
 	sp.mu.Lock()
-	if l, ok := sp.levels[id]; ok && time.Since(l.at) < levelAge {
+	if l, ok := sp.levels[key]; ok && time.Since(l.at) < levelAge {
 		sp.mu.Unlock()
 		return slices.Clone(l.es), nil
 	}
 	gen := sp.gen
 	sp.mu.Unlock()
-	es, err := sp.all(ctx, host, id)
+	es, err := sp.all(ctx, host, id, tail)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +234,7 @@ func (sp *spotify) allKept(ctx context.Context, host, id string) ([]entry, error
 		}
 		delete(sp.levels, oldest)
 	}
-	sp.levels[id] = spotifyLevel{es, time.Now()}
+	sp.levels[key] = spotifyLevel{es, time.Now()}
 	sp.mu.Unlock()
 	return slices.Clone(es), nil
 }

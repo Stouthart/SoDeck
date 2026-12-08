@@ -187,7 +187,7 @@ func TestSpotifySignIns(t *testing.T) {
 	relink("a")
 
 	during = func() { during = nil; relink("b") }
-	if _, err := sp.allKept(t.Context(), "", "spotify:playlist:1"); err != nil {
+	if _, err := sp.allKept(t.Context(), "", "spotify:playlist:1", false); err != nil {
 		t.Fatal(err)
 	}
 	sp.mu.Lock()
