@@ -1,8 +1,12 @@
-<!-- 3.1 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 3.2 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 3.2 - December 2026
+
+- **A quiet log, if you like:** with `-quiet`, Deck logs nothing once it's running: only the start and why it stopped. The searches for rooms and sources no longer fill a small system log, such as a router's.
 
 ## 3.1 - December 2026
 

@@ -1,15 +1,12 @@
-<!-- 3.1 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 3.2 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # UPnP Deck, a web player for Sonos rooms
 
 A player in one binary: it finds your **Sonos** rooms and your **UPnP music servers** on the home network, and serves them as a web app you can install on a phone, tablet or Mac. Browse a server such as MinimServer, the Sonos music library, your Sonos favorites and **Spotify**, and play on any room or group, with what plays shown live on every device. It's built to run on a small always-on box such as a home router, on the home network and over a VPN. No account, no cloud service in between: every request to a speaker or server goes from Deck, and the browser only talks to Deck.
 
-<p align="center">
-<img src="docs/screenshot-sidebar-light.png" width="400" alt="UPnP Deck installed in the Dock on a Mac, in light mode, with the sidebar: Rooms, the Kitchen, an Era 300, the Living Room, a Beam Ultra, chosen, a Legion Tab running SoPlay, and an S25 Edge running SoPlay, the first part of both names blurred; Sources, with Favorites, MinimServer, chosen, the Music library and Spotify with its account name blurred; Settings, UPnP Deck 3.1, at the sidebar's foot; then MinimServer's Artist level, with a back arrow, its title and its count, 104, and the view button at the header's end, above covers three across, each with its artist's name below; and at the foot the player, with a small cover and the track that plays, Pause, and a capsule of Mute, minus, the volume at 20 and plus">
-<img src="docs/screenshot-tabs-dark.png" width="400" alt="The same in a narrower window, in dark mode, without the sidebar: the header with the app's icon, UPnP Deck › MinimServer and its count, 12, then the view button, the Living Room's button and Settings' gear; below it the sources as tabs, Favorites' heart, MinimServer, chosen, with a blue line under it, Music library and Spotify; MinimServer's top level as covers five across, from 170 albums to folder view; and at the foot the player with the track, its artists and album, Previous, Pause, Next, the volume capsule at 20, and the heart, filled in green">
-</p>
+<p align="center"><img src="docs/screenshot-mac.png" width="800" alt="UPnP Deck installed in the Dock on a Mac, in dark mode: the sidebar with Rooms, the Kitchen, an Era 300, and the Living Room, a Beam Ultra, chosen; Sources, with Favorites, MinimServer, chosen, the Music library and Spotify with its account name blurred; Settings, UPnP Deck 3.2, at the sidebar's foot; then MinimServer's Artist level, with a back arrow, its title and its count, 104, and the view button at the header's end, above covers six across, each with its artist's name below; and at the foot the player, with a small cover and the track that plays, its artists and album, Previous, Pause, Next, a capsule of Mute, minus, the volume at 20 and plus, and the heart, filled in green"></p>
 
-This is **version 3.1**. The [release notes](RELEASE.md) list each version's highlights.
+This is **version 3.2**. The [release notes](RELEASE.md) list each version's highlights.
 
 ## What it does
 
@@ -73,8 +70,9 @@ The second build is a static binary of about 11 MB for an arm64 Linux box such a
 | `-seal`   | `seal.key` in the data folder | The file with the key that [seals](#sealed-settings) the settings; made when it isn't there |
 | `-poll`   | `5s`          | How often a room open in a page is asked what plays, `1s` to `10s`                          |
 | `-covers` | `1GB`         | Most the [cover copies](#cover-cache) may take, such as `500MB`; `0` for none              |
+| `-quiet`  | off           | Log nothing once it's running; the start and why it stopped still show                     |
 
-It stops cleanly on Ctrl+C or `SIGTERM`, finishing requests for up to 5 seconds. It logs to standard error: when it starts, what it found, and what a speaker or server refused.
+It stops cleanly on Ctrl+C or `SIGTERM`, finishing requests for up to 5 seconds. It logs to standard error: when it starts, what it found, and what a speaker or server refused; with `-quiet`, only when it starts and why it stopped.
 
 ## Certificate
 

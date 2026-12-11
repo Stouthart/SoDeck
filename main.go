@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"flag"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -18,7 +19,7 @@ import (
 )
 
 // version is Deck's version, shown in Settings.
-const version = "3.1"
+const version = "3.2"
 
 func main() {
 	addr := flag.String("addr", ":8788", "listen `address`")
@@ -28,6 +29,7 @@ func main() {
 	cert := flag.String("cert", "", "TLS certificate `file` (PEM); plain HTTP without it")
 	key := flag.String("key", "", "TLS private key `file` (PEM)")
 	sealKey := flag.String("seal", "", "`file` with the key that seals the settings; made when it isn't there (default: seal.key in the data folder)")
+	quiet := flag.Bool("quiet", false, "log nothing once it's running: only the start, and why it stopped")
 	flag.Parse()
 	if *poll < pollMin || *poll > pollMax {
 		log.Fatalf("-poll %v: from %v to %v", *poll, pollMin, pollMax)
@@ -72,6 +74,9 @@ func main() {
 		shutdown <- srv.Shutdown(sctx)
 	}()
 	log.Printf("upnp-deck listening on %s", *addr)
+	if *quiet {
+		log.SetOutput(io.Discard) // the start above, and a reason to stop below, still show
+	}
 	if *cert != "" { // read again once it's renewed (cert.go)
 		var cs *certs
 		if cs, err = loadCerts(*cert, *key); err == nil {
@@ -81,6 +86,7 @@ func main() {
 	} else {
 		err = srv.ListenAndServe()
 	}
+	log.SetOutput(os.Stderr) // why it couldn't start or stopped, -quiet or not
 	if !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
