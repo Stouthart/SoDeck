@@ -1,4 +1,4 @@
-<!-- UPnP Deck's icon: the 108-unit canvas of an Android adaptive icon, of which a launcher shows the middle 72. The
+<!-- SoDeck's icon: the 108-unit canvas of an Android adaptive icon, of which a launcher shows the middle 72. The
      ground: a diagonal gradient in dark grays. On it, Material Icons "queue_music" (Apache 2.0) at 1.95x, so it spans
      39 units, inside the launcher's masks: the lines in white, the note in the dark theme's accent blue, clear of them.
      Icon/render.swift draws icon-maskable from it; the icons shown whole come from tile.svg. -->

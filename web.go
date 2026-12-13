@@ -624,7 +624,7 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 	})
 	if s == nil {
 		if slug != "" { // a source Deck doesn't have (now): one switched off, one that missed a search, or never one
-			setChoice(rw, r, "note", url.QueryEscape("Deck can't find that page now."))
+			setChoice(rw, r, "note", url.QueryEscape("SoDeck can't find that page now."))
 			home(rw, r)
 			return
 		}

@@ -62,37 +62,37 @@
 <main class="cards" id="main" tabindex="-1">
 {{template "notes" .}}<section class="section" id="network">
 <div class="head"><h2>Network</h2><span class="meta">{{.Found}}</span></div>
-<p class="meta">Deck looks for rooms and music servers at start, every five minutes and when you tap Search again. It fetches each cover once and keeps it up to 30 days, for every device.</p>
+<p class="meta">SoDeck looks for rooms and music servers at start, every five minutes and when you tap Search again. It fetches each cover once and keeps it up to 30 days, for every device.</p>
 <p class="meta{{with .CoversAre}} {{.}}{{end}}">{{.Covers}}</p>
 <form method="post" action="/refresh"><input type="hidden" name="back" value="{{.Here}}"><button class="pill">Search again</button></form>
 </section>
 <section class="section" id="spotify"{{if .SpotifyPage}} data-wait{{end}}>
 <div class="head"><h2>Spotify</h2>{{if .SpotifyOn}}<span class="meta good">Linked{{with .SpotifyName}} as {{.}}{{end}}</span>{{end}}</div>
 {{with .SpotifyErr}}<p class="note err" role="alert">{{.}}</p>
-{{end}}{{if .SpotifyOn}}<p class="meta">Your Spotify library, through the household's own Spotify on Sonos. Unlinking forgets Deck's sign-in; the Sonos app keeps its own.</p>
+{{end}}{{if .SpotifyOn}}<p class="meta">Your Spotify library, through the household's own Spotify on Sonos. Unlinking forgets SoDeck's sign-in; the Sonos app keeps its own.</p>
 <form method="post" action="/spotify/unlink"><input type="hidden" name="back" value="{{.Here}}"><button class="pill danger">Unlink</button></form>
-{{else if .SpotifyPage}}<p class="meta">Sign in on Spotify's page, then come back here: Deck keeps the sign-in as soon as it's done.</p>
+{{else if .SpotifyPage}}<p class="meta">Sign in on Spotify's page, then come back here: SoDeck keeps the sign-in as soon as it's done.</p>
 <div class="inline"><a class="pill primary" href="{{.SpotifyPage}}" target="_blank" rel="noopener noreferrer">Open Spotify's page</a><form class="push" method="post" action="/spotify/cancel"><input type="hidden" name="back" value="{{.Here}}"><button class="pill">Cancel</button></form></div>
 {{else}}<p class="meta">Your Spotify library, through the household's own Spotify on Sonos: sign in once, on Spotify's page.</p>
 <form method="post" action="/spotify/link"><input type="hidden" name="back" value="{{.Here}}"><button class="pill primary">Link Spotify</button></form>
 {{end}}</section>
 <section class="section" id="volume">
 <h2>Volume step</h2>
-<p class="meta">How far − and + move the volume, on this device.</p>
+<p class="meta">How far − and + move the volume, in this browser.</p>
 <form class="segs" method="post" action="/settings/step" aria-label="Volume step"><input type="hidden" name="back" value="{{.Here}}">
 {{range steps}}<button class="seg{{if eq . $.Step}} on{{end}}" name="step" value="{{.}}" aria-pressed="{{eq . $.Step}}">{{.}}</button>
 {{end}}</form>
 </section>
 <section class="section" id="skip">
 <h2>Quick skip</h2>
-<p class="meta">Skip back or forward this far with the buttons beside Play on Now Playing, on this device.</p>
+<p class="meta">Skip back or forward this far with the buttons beside Play on Now Playing, in this browser.</p>
 <form class="segs" method="post" action="/settings/skip" aria-label="Quick skip"><input type="hidden" name="back" value="{{.Here}}">
 {{range skips}}<button class="seg{{if eq . $.Skip}} on{{end}}" name="skip" value="{{.}}" aria-pressed="{{eq . $.Skip}}">{{if .}}{{.}} s{{else}}Off{{end}}</button>
 {{end}}</form>
 </section>
 <section class="section" id="appearance">
 <h2 id="appearance-title">Appearance</h2>
-<p class="meta">Light, dark, or as the device itself is set (System), on this device.</p>
+<p class="meta">Light, dark, or as the device itself is set (System), in this browser.</p>
 <form class="segs" method="post" action="/settings/theme" aria-labelledby="appearance-title"><input type="hidden" name="back" value="{{.Here}}">
 <button class="seg{{if eq .Theme ""}} on{{end}}" name="theme" value="system" aria-pressed="{{eq .Theme ""}}">System</button>
 <button class="seg{{if eq .Theme "light"}} on{{end}}" name="theme" value="light" aria-pressed="{{eq .Theme "light"}}">Light</button>
@@ -102,7 +102,7 @@
 <section class="section desk" id="logo">
 <div class="head"><h2>Logo</h2><span class="meta">{{with .LogoIs}}{{.}}{{else}}None{{end}}</span></div>
 {{with .LogoV}}<img class="logo-preview" src="{{.}}" alt="The logo">
-{{end}}<p class="meta">Shown above Settings in the sidebar, 316px wide: 632px or more is sharp on every screen. PNG, JPEG, WebP or SVG, 2 MB at most. Show or Hide, on this device.</p>
+{{end}}<p class="meta">Shown above Settings in the sidebar, 316px wide: 632px or more is sharp on every screen. PNG, JPEG, WebP or SVG, 2 MB at most. Show or Hide, in this browser.</p>
 {{/* One row: the file and Upload on the left, Remove pushed to the right while there's a
    logo; Show and Hide a block below. Upload's way back is in its address, so it holds also when the file is too
    large for the form to be read to its end. */}}
@@ -135,10 +135,10 @@
 <dt>⌥⇧H</dt><dd>Favorites, home</dd>
 <dt>⌃⌥P</dt><dd>Play all, on a level of tracks</dd>
 <dt>⌃⌥V</dt><dd>Tiles or list</dd>
-<dt>⌃⌥,</dt><dd>Settings; again to close them</dd>
+<dt>⌃⌥,</dt><dd>Settings, and again back where you were</dd>
 <dt>Esc</dt><dd>Close a panel, or go up a level or back</dd>
 </dl>
 </section>
-{{/* The version only without the sidebar, which has it at its foot. */}}<p class="copyright"><span class="phone">UPnP Deck {{version}} · </span>Copyright © 2026 Stouthart</p>
+{{/* The version only without the sidebar, which has it at its foot. */}}<p class="copyright"><span class="phone">SoDeck {{version}} · </span>Copyright © 2026 Stouthart</p>
 </main>
 {{template "bottom" .}}{{end}}

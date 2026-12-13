@@ -1,4 +1,4 @@
-<!-- UPnP Deck's icon as a tile, shown whole: the Mac's Dock, an iPhone's or iPad's home screen, a browser. The ground
+<!-- SoDeck's icon as a tile, shown whole: the Mac's Dock, an iPhone's or iPad's home screen, a browser. The ground
      of icon.svg as its launcher shows it (its middle 72 units, the same gradient); the symbol larger, at 2.56x: Material
      Icons "queue_music" (Apache 2.0), about two thirds of the tile wide, as a Mac's icons are drawn. Icon/render.swift
      draws icon-192, icon-512, icon-1024 and apple-touch-icon from it. -->

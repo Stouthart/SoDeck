@@ -74,7 +74,7 @@ func readKey(path string) ([]byte, error) {
 	}
 	key, err := hex.DecodeString(strings.TrimSpace(string(b)))
 	if err != nil || len(key) != 32 {
-		return nil, fmt.Errorf("%s isn't a key file made by Deck: 64 hex digits", path)
+		return nil, fmt.Errorf("%s isn't a key file made by SoDeck: 64 hex digits", path)
 	}
 	return key, nil
 }

@@ -16,7 +16,7 @@
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png?v={{.V}}">
 <link rel="stylesheet" href="/static/style.css?v={{.V}}">
 <script src="/static/live.js?v={{.V}}" defer></script>
-<title>UPnP Deck › {{with .Parent}}{{.}} › {{end}}{{.Title}}</title>
+<title>SoDeck › {{with .Parent}}{{.}} › {{end}}{{.Title}}</title>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -31,7 +31,7 @@
    as tall as the player. Its lists are rows as the pane's. A logo, when one is uploaded and shown, sits at the foot
    of the lists, just above Settings, and scrolls with them when the screen is too low for all. */}}
 {{define "side"}}<aside class="side">
-<div class="side-head"><a class="brand" href="/" title="Favorites · ⌥⇧H">{{template "mark" "side"}}UPnP Deck</a></div>
+<div class="side-head"><a class="brand" href="/" title="Favorites · ⌥⇧H">{{template "mark" "side"}}SoDeck</a></div>
 <div class="side-body">
 <div class="list-head"><h2>Rooms</h2>{{template "tune" .}}</div>
 {{if .Rooms}}<form class="list" method="post" action="/room"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="with" value="{{.Group.ID}}">
@@ -45,7 +45,7 @@
 {{else}}<p class="empty">{{if .Searching}}Searching…{{else}}No music servers found.{{end}}</p>
 {{end}}{{with .Logo}}<div class="side-logo"><img src="{{.}}" alt="Logo"></div>
 {{end}}</div>
-<div class="side-foot"><a class="row{{if eq .Page "settings"}} on{{end}}" href="{{.SettingsLink}}" accesskey="," title="{{if eq .Page "settings"}}Close Settings{{else}}Settings{{end}} · ⌃⌥,"><span class="art">{{icon "settings"}}</span><span class="txt"><span class="t">Settings</span><span class="meta">UPnP Deck {{version}}</span></span></a><form class="again" method="post" action="/refresh"><input type="hidden" name="back" value="{{.Here}}"><button class="icon" title="Search again" aria-label="Search again">{{icon "refresh"}}</button></form></div>
+<div class="side-foot"><a class="row{{if eq .Page "settings"}} on{{end}}" href="{{.SettingsLink}}" accesskey="," title="{{if eq .Page "settings"}}Close Settings{{else}}Settings{{end}} · ⌃⌥,"><span class="art">{{icon "settings"}}</span><span class="txt"><span class="t">Settings</span><span class="meta">SoDeck {{version}}</span></span></a><form class="again" method="post" action="/refresh"><input type="hidden" name="back" value="{{.Here}}"><button class="icon" title="Search again" aria-label="Search again">{{icon "refresh"}}</button></form></div>
 </aside>{{end}}
 
 {{/* A pop-up's ✕, at the end of its head: the browser closes it, no script needed. */}}
@@ -73,10 +73,10 @@
    that sorts has one ⋮ button for both its view and its sort; the browse pages have the sources as tabs (a row
    that scrolls sideways) and end on Settings' gear; the others (Now Playing, the Queue, Settings, Room settings) end on a ✕ back to where they were
    opened from (round, as the gear) and have no tabs; Settings' ✕ has its key (⌃⌥,), the others keep it on a link
-   seen only when focused. On a tablet the trail starts with UPnP Deck where no level is above, so it has two parts at
+   seen only when focused. On a tablet the trail starts with SoDeck where no level is above, so it has two parts at
    most. */}}
 {{define "bar"}}<header class="bar"><div class="in">
-<div class="lead"><a class="home phone" href="/" title="Favorites · ⌥⇧H" aria-label="Favorites">{{template "mark" "bar"}}</a>{{with .Up}}<a class="icon desk" href="{{.}}" title="{{or $.UpLabel "Up"}} · Esc" aria-label="{{or $.UpLabel "Up a level"}}" aria-keyshortcuts="Escape">{{icon "back"}}</a>{{end}}<h1>{{if not .Parent}}<a class="brand phone wide" href="/" title="Favorites · ⌥⇧H">UPnP Deck</a><span class="sep phone wide">&nbsp;›</span>{{end}}{{with .Parent}}<a class="parent wide" href="{{$.Up}}">{{.}}</a><span class="sep wide">&nbsp;›</span>{{end}}<span class="title">{{.Title}}</span>{{with .Count}}<span class="count">{{num .}}</span>{{end}}{{with .Of}}<span class="count">{{.}}</span>{{end}}</h1></div>
+<div class="lead"><a class="home phone" href="/" title="Favorites · ⌥⇧H" aria-label="Favorites">{{template "mark" "bar"}}</a>{{with .Up}}<a class="icon desk" href="{{.}}" title="{{or $.UpLabel "Up"}} · Esc" aria-label="{{or $.UpLabel "Up a level"}}" aria-keyshortcuts="Escape">{{icon "back"}}</a>{{end}}<h1>{{if not .Parent}}<a class="brand phone wide" href="/" title="Favorites · ⌥⇧H">SoDeck</a><span class="sep phone wide">&nbsp;›</span>{{end}}{{with .Parent}}<a class="parent wide" href="{{$.Up}}">{{.}}</a><span class="sep wide">&nbsp;›</span>{{end}}<span class="title">{{.Title}}</span>{{with .Count}}<span class="count">{{num .}}</span>{{end}}{{with .Of}}<span class="count">{{.}}</span>{{end}}</h1></div>
 <div class="actions">
 {{if or .Library .Scanning}}<form class="desk" method="post" action="/library/scan"><input type="hidden" name="back" value="{{.Here}}"><button class="icon{{if .Scanning}} spin{{end}}" title="{{if .Scanning}}Scanning for new content…{{else}}Scan for new content{{end}}" aria-label="Scan for new content"{{if .Scanning}} disabled{{end}}>{{icon "refresh"}}</button></form>
 {{end}}{{if and .Entries (eq .Page "browse")}}<div class="capsule">{{if and (eq .Kind "tracks") (not .Fav)}}<button class="icon" form="play" accesskey="p" title="Play all · ⌃⌥P" aria-label="Play all">{{icon "playlist-play"}}</button>{{end}}{{if .Sorts}}<button class="icon desk" popovertarget="order" aria-haspopup="dialog" title="Sort" aria-label="Sort">{{icon "sort"}}</button>{{end}}<button class="icon phone" popovertarget="order" aria-haspopup="dialog" title="View{{if .Sorts}} and sort{{end}}" aria-label="View{{if .Sorts}} and sort{{end}}">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button><button class="icon desk" form="view" accesskey="v" title="{{if .Tiles}}List{{else}}Tiles{{end}} · ⌃⌥V" aria-label="Show as {{if .Tiles}}a list{{else}}tiles{{end}}">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button></div>

@@ -1375,8 +1375,8 @@ p.label { margin: 0 0 8px; }
 
 /* Below four tiles across (597px, a tablet upright), where the header's row is short: the room's pill is its glyph
    alone, round as the header's icons, its name kept for a screen reader (and shown in the rooms panel it opens).
-   The trail keeps the level above, in the room the pill's name left, but starts without UPnP Deck (.phone.wide,
-   the name and its ›): it never gives way, and would leave "UPnP Deck › Ro…" of Room settings. */
+   The trail keeps the level above, in the room the pill's name left, but starts without SoDeck (.phone.wide,
+   the name and its ›): it never gives way, and would leave "SoDeck › Ro…" of Room settings. */
 @container (max-width: 596.98px) {
   .phone.wide { display: none; }
   h1 .sep.phone + .title { margin-left: 0; }

@@ -626,10 +626,14 @@ func (w *web) logo(rw http.ResponseWriter, r *http.Request) {
 	}
 	hd := rw.Header()
 	hd.Set("Content-Type", s.Type)
-	hd.Set("ETag", `"`+s.V+`"`)
+	etag := `"` + s.V + `"`
 	if s.Type == "image/svg+xml" {
+		// Weak: an SVG is gzipped on the way, and a range is of the plain bytes, so a download resumed with If-Range
+		// gets the whole logo rather than plain bytes after compressed ones. A 304 takes a weak ETag as well.
+		etag = "W/" + etag
 		hd.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
 	}
+	hd.Set("ETag", etag)
 	if r.URL.Query().Get("v") == s.V {
 		hd.Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {

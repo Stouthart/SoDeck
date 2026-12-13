@@ -373,7 +373,7 @@
       }
       return true;
     } catch {
-      if (!document.getElementById("live-note")) note("Deck couldn't refresh this page.");
+      if (!document.getElementById("live-note")) note("SoDeck couldn't refresh this page.");
       return false;
     }
   }
@@ -479,7 +479,7 @@
       }
       return text;
     } catch {
-      note("Deck didn't answer.");
+      note("SoDeck didn't answer.");
       return null;
     } finally {
       if (busy) busy.classList.remove("busy");
@@ -746,7 +746,7 @@
       }
     } catch {
       light(shown(), took);
-      note("Deck didn't answer.");
+      note("SoDeck didn't answer.");
     } finally {
       picking.delete(action);
       if (b) b.classList.remove("busy");

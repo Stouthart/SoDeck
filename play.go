@@ -77,7 +77,7 @@ func (w *web) played(rw http.ResponseWriter, r *http.Request, anchor string) {
 const (
 	loneSpotify = "Spotify plays on Sonos rooms only"
 	loneService = "it comes from a music service, which only a Sonos room can open"
-	loneShare   = "its song is on a share Deck can't hand out, so only a Sonos room can open it"
+	loneShare   = "its song is on a share SoDeck can't hand out, so only a Sonos room can open it"
 	loneAlbum   = "a favorite album or playlist of the Music library plays on Sonos rooms only"
 	loneDSD     = "Android has no reader for DSD"
 	loneOther   = "only what it can fetch itself plays there: a music server's tracks, Music library songs and stations with a web address"

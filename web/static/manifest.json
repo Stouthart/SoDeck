@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "UPnP Deck",
-  "short_name": "UPnP Deck",
+  "name": "SoDeck",
+  "short_name": "SoDeck",
   "description": "Music on Sonos speakers",
   "start_url": "/",
   "scope": "/",

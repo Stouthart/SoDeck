@@ -344,7 +344,7 @@ func (sp *spotify) start(ctx context.Context, host string) error {
 	}
 	reply, err := smapi(ctx, uri, "getAppLink", spotifyCredentials(serial, nil), "<householdId>"+esc(household)+
 		"</householdId><hardware>"+esc(runtime.GOOS+" "+runtime.GOARCH)+"</hardware><osVersion>"+esc(runtime.Version())+
-		"</osVersion><sonosAppName>UPnP Deck</sonosAppName><callbackPath></callbackPath>")
+		"</osVersion><sonosAppName>SoDeck</sonosAppName><callbackPath></callbackPath>")
 	if err != nil {
 		return err
 	}

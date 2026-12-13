@@ -242,8 +242,8 @@ func TestLogo(t *testing.T) {
 	}
 	// Settings' last line: the version in a part that shows only without the sidebar, which has it at its foot.
 	if page := send(http.MethodGet, "/settings", nil, "").Body.String(); !strings.Contains(page,
-		`<p class="copyright"><span class="phone">UPnP Deck `+version+` · </span>Copyright © `) ||
-		!strings.Contains(page, `<span class="meta">UPnP Deck `+version+`</span>`) {
+		`<p class="copyright"><span class="phone">SoDeck `+version+` · </span>Copyright © `) ||
+		!strings.Contains(page, `<span class="meta">SoDeck `+version+`</span>`) {
 		t.Error("Settings' last line doesn't keep the version to the layout without the sidebar, or the sidebar lost it")
 	}
 	sidebar := func() string {
@@ -301,6 +301,30 @@ func TestLogo(t *testing.T) {
 	}
 	if csp := send(http.MethodGet, "/logo", nil, "").Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") {
 		t.Errorf("an SVG's CSP %q has no sandbox", csp)
+	}
+
+	// Compressed on the way, the SVG has a weak ETag: a download resumed with If-Range gets the whole logo again,
+	// rather than the uncompressed bytes after compressed ones; asking whether it changed still gets a 304.
+	logoWith := func(hdr ...string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "http://deck/logo", nil)
+		for i := 0; i+1 < len(hdr); i += 2 {
+			r.Header.Set(hdr[i], hdr[i+1])
+		}
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, r)
+		return rec
+	}
+	zipped := logoWith("Accept-Encoding", "gzip")
+	etag := zipped.Header().Get("ETag")
+	if zipped.Header().Get("Content-Encoding") != "gzip" {
+		t.Errorf("the SVG went %q, want gzip", zipped.Header().Get("Content-Encoding"))
+	}
+	if rec := logoWith("Accept-Encoding", "gzip", "Range", "bytes=10-", "If-Range", etag); rec.Code != http.StatusOK ||
+		rec.Body.Len() != len(svg) {
+		t.Errorf("resumed with If-Range %s: %d, %d bytes; want 200, the whole %d", etag, rec.Code, rec.Body.Len(), len(svg))
+	}
+	if rec := logoWith("Accept-Encoding", "gzip", "If-None-Match", etag); rec.Code != http.StatusNotModified {
+		t.Errorf("asked whether it changed, with %s: %d, want 304", etag, rec.Code)
 	}
 
 	// Not an image, an SVG with a DTD, too big: refused, the logo as it was.

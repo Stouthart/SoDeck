@@ -1,8 +1,17 @@
-<!-- 3.2 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 4.0 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 4.0 - December 2026
+
+- **UPnP Deck is now SoDeck:** the same app under a new name, in the title, the sidebar, Settings, its messages and the name it gives Sonos when you link Spotify.
+- **"In this browser":** Settings says where each choice is kept as it is: in this browser, as a cookie, so another browser on the same device keeps its own.
+- **A smaller SVG logo:** an SVG logo goes compressed, as the pages do, and a download of it that's resumed gets the whole logo again rather than a broken one.
+- **Settings' shortcut, as it works:** the list of keys says ⌃⌥, opens Settings and, pressed again, goes back where you were.
+
+Upgrading from 3.2: nothing to do. The address, the settings, the Spotify link, the logo and each browser's choices stay as they are. An app installed before may keep "UPnP Deck" under its icon until you add it again.
 
 ## 3.2 - December 2026
 

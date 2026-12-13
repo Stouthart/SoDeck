@@ -10,8 +10,8 @@ import (
 	"sync"
 )
 
-// gzipped compresses text answers for browsers that accept gzip. Images, redirects, errors and
-// range requests pass through as they are.
+// gzipped compresses text answers for browsers that accept gzip. Bitmaps, redirects, errors and
+// range requests pass through as they are; an SVG logo is text.
 func gzipped(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Add("Vary", "Accept-Encoding")
@@ -106,7 +106,8 @@ func (g *gzipWriter) close() {
 func compressible(contentType string) bool {
 	mt, _, _ := strings.Cut(contentType, ";")
 	switch strings.TrimSpace(mt) {
-	case "text/html", "text/css", "text/javascript", "text/plain", "application/json", "application/manifest+json":
+	case "text/html", "text/css", "text/javascript", "text/plain", "application/json", "application/manifest+json",
+		"image/svg+xml":
 		return true
 	}
 	return false

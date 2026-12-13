@@ -158,7 +158,7 @@ func requeue(ctx context.Context, es []entry, first, k int) (out []entry, slots 
 				if own {
 					return nil, nil, -1, errDeviceFile
 				}
-				return nil, nil, -1, errors.New("the track playing has no link Deck can hand on")
+				return nil, nil, -1, errors.New("the track playing has no link SoDeck can hand on")
 			}
 			continue
 		}

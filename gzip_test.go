@@ -79,3 +79,14 @@ func TestGzipped(t *testing.T) {
 		}
 	}
 }
+
+// TestCompressible, as Courant's and Pulse's: text goes compressed, an SVG logo too (it is text); a picture and a
+// stream as they are.
+func TestCompressible(t *testing.T) {
+	for typ, want := range map[string]bool{"text/html; charset=utf-8": true, "text/css": true, "text/javascript": true,
+		"application/manifest+json": true, "image/svg+xml": true, "image/png": false, "text/event-stream": false} {
+		if got := compressible(typ); got != want {
+			t.Errorf("%s: %v, want %v", typ, got, want)
+		}
+	}
+}
