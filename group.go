@@ -155,7 +155,7 @@ type ask struct {
 func (w *web) group(rw http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), groupFor)
 	defer cancel()
-	snap := w.h.snapshot(ctx)
+	snap := w.h.snapshot(ctx, lanDeadline)
 	chosen := formRoom(r)
 	if _, known := snap.Topo.GroupOf[chosen]; !known {
 		if r.FormValue("room") != "" {

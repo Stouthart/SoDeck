@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -25,6 +26,7 @@ const (
 	liveDrift       = 2                      // seconds a position may move otherwise than by playing before the pages hear of it
 	liveBeat        = 20 * time.Second       // a comment on a quiet stream, so nothing between closes it as idle
 	streamWriteWait = 5 * time.Second        // a write to a stream, so a page that stopped reading can't hold it
+	liveFresh       = 30 * time.Second       // what a watcher read longer ago isn't handed to a page that won't wait (known)
 )
 
 // liveState is what a page shows of what plays.
@@ -84,14 +86,16 @@ func newLive(h *household, every time.Duration) *live {
 // watcher asks one room what plays while pages follow it, and tells them when that changes.
 type watcher struct {
 	room string
-	subs map[chan []byte]bool
-	was  liveState // the last state sent, to tell a change from playing on
-	at   time.Time // when it was read; zero till one is sent
+	subs map[chan []byte]bool // the pages following, each true once it was sent a state
+	was  liveState            // the last state sent, to tell a change from playing on
+	at   time.Time            // when it was read; zero till one is sent
 	kick chan struct{}
 	// latest is the last state read, sent or not (a track playing on isn't), and when: a page that starts following
 	// gets it, its place moved on since (under l.mu).
-	latest   liveState
-	latestAt time.Time
+	latest    liveState
+	latestAt  time.Time
+	latestNow nowPlaying // the same as the reader gave it, for a page that starts without waiting (known)
+	latestFor [2]string  // the group it was read from, its id and host: none when the room wasn't in the household
 	// kicks counts the changes made from Deck (kick, under l.mu); told, those the last state sent was read after. A
 	// state read after a kick goes out whatever it is: a seek within the drift (2s) too.
 	kicks, told uint64
@@ -104,10 +108,10 @@ type watcher struct {
 	quick   int // the reads in a row of a track that plays and has no length yet; only run uses it
 }
 
-// follow adds a page to room's followers, with the room's state as it is now if one was read: the latest, its place
-// moved on by the time since while it plays (not the last one sent, which can be a track's start, minutes before); the
-// returned function lets it go.
-func (l *live) follow(room string) (<-chan []byte, func()) {
+// follow adds a page to room's followers, with the room's state as it is now if one was read after since (the page's
+// own reading, which a reading before it would only set back): the latest, its place moved on by the time since while
+// it plays (not the last one sent, which can be a track's start, minutes before); the returned function lets it go.
+func (l *live) follow(room string, since time.Time) (<-chan []byte, func()) {
 	ch := make(chan []byte, 1)
 	l.mu.Lock()
 	w, ok := l.watchers[room]
@@ -116,14 +120,11 @@ func (l *live) follow(room string) (<-chan []byte, func()) {
 		l.watchers[room] = w
 		go l.run(w)
 	}
-	w.subs[ch] = true
-	if !w.latestAt.IsZero() {
+	w.subs[ch] = w.latestAt.After(since) // false: it waits for the next reading, sent to it whatever it is (poll)
+	if w.subs[ch] {
 		s := w.latest
 		if s.Playing {
-			s.Elapsed += int(time.Since(w.latestAt).Round(time.Second) / time.Second)
-			if s.Length > 0 {
-				s.Elapsed = min(s.Elapsed, s.Length)
-			}
+			s.Elapsed = moveOn(s.Elapsed, s.Length, time.Since(w.latestAt))
 		}
 		if b, err := json.Marshal(s); err == nil {
 			ch <- b
@@ -135,6 +136,33 @@ func (l *live) follow(room string) (<-chan []byte, func()) {
 		delete(w.subs, ch)
 		l.mu.Unlock()
 	}
+}
+
+// moveOn is a place elapsed seconds into a track of length seconds (0: no length), since later: a track that plays.
+func moveOn(elapsed, length int, since time.Duration) int {
+	elapsed += int(since.Round(time.Second) / time.Second)
+	if length > 0 {
+		elapsed = min(elapsed, length)
+	}
+	return elapsed
+}
+
+// known is what room's watcher read last, for a page that won't wait for the speaker: g's name, and the place moved on
+// while it plays. Not when no page follows the room, when it was read from another group than g (the room was grouped
+// anew since), longer ago than liveFresh, or when the room didn't answer then: such a page waits for its own read.
+func (l *live) known(id string, g room) (nowPlaying, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w := l.watchers[id]
+	if w == nil || w.latestFor != [2]string{g.ID, g.Host} || w.latest.Failed || time.Since(w.latestAt) > liveFresh {
+		return nowPlaying{}, false
+	}
+	n := w.latestNow
+	n.Room = g.Name
+	if n.Playing {
+		n.Elapsed = moveOn(n.Elapsed, n.Length, time.Since(w.latestAt))
+	}
+	return n, true
 }
 
 // kick asks room at once, after a change made from Deck: its pages hear of it without waiting for the next second,
@@ -206,8 +234,10 @@ func (l *live) poll(w *watcher) {
 	l.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), lanDeadline)
 	defer cancel()
-	snap := l.h.snapshot(ctx)
+	snap := l.h.snapshot(ctx, pageWait)
 	var s liveState
+	var read nowPlaying
+	var from [2]string
 	if g, ok := snap.Topo.group(w.room); ok {
 		if kicks != w.keptFor {
 			w.keptFor, w.anew, w.quick = kicks, 2, 0
@@ -222,6 +252,7 @@ func (l *live) poll(w *watcher) {
 		n.Heart, favs = l.h.favState(ctx, snap.Favorites, n.item)
 		s = stateOf(n)
 		s.Favs = favs
+		read, from = n, [2]string{g.ID, g.Host}
 	} else {
 		s.Gone = true
 	}
@@ -235,7 +266,7 @@ func (l *live) poll(w *watcher) {
 	}
 	now := time.Now()
 	l.mu.Lock()
-	w.latest, w.latestAt = s, now
+	w.latest, w.latestAt, w.latestNow, w.latestFor = s, now, read, from
 	l.mu.Unlock()
 	moved := s.Elapsed - w.was.Elapsed
 	if w.was.Playing {
@@ -243,23 +274,34 @@ func (l *live) poll(w *watcher) {
 	}
 	same := s
 	same.Elapsed = w.was.Elapsed
-	if !w.at.IsZero() && kicks == w.told && same == w.was && moved <= liveDrift && moved >= -liveDrift {
+	told := !w.at.IsZero() && kicks == w.told && same == w.was && moved <= liveDrift && moved >= -liveDrift
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	waiting := false // a page that joined after a reading older than its own (follow): this one is its first
+	for _, has := range w.subs {
+		waiting = waiting || !has
+	}
+	if told && !waiting {
 		return
 	}
 	b, err := json.Marshal(s)
 	if err != nil {
 		return
 	}
-	w.was, w.at, w.told = s, now, kicks
-	l.mu.Lock()
-	for ch := range w.subs {
+	if !told {
+		w.was, w.at, w.told = s, now, kicks
+	}
+	for ch, has := range w.subs {
+		if told && has {
+			continue // a page that has it: nothing new
+		}
 		select { // the newest only: one a page hasn't taken yet gives way
 		case <-ch:
 		default:
 		}
 		ch <- b
+		w.subs[ch] = true
 	}
-	l.mu.Unlock()
 }
 
 // events streams what a room plays to its page, as it changes (server-sent events): the page's own room (?room=),
@@ -270,7 +312,7 @@ func (w *web) events(rw http.ResponseWriter, r *http.Request) {
 	if !w.h.searched(r.Context()) {
 		return
 	}
-	snap := w.h.snapshot(r.Context())
+	snap := w.h.snapshot(r.Context(), pageWait)
 	room, ok := r.URL.Query().Get("room"), false
 	if room == "" {
 		_, room, ok = chosenGroup(r, snap)
@@ -291,7 +333,9 @@ func (w *web) events(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rc.SetWriteDeadline(time.Time{}) // idle streams have no deadline
-	ch, done := w.live.follow(room)
+	// When the page's own reading began, Unix ms: the stream starts with a reading after it only.
+	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+	ch, done := w.live.follow(room, time.UnixMilli(since))
 	defer done()
 	beat := time.NewTicker(liveBeat)
 	defer beat.Stop()

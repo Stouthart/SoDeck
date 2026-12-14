@@ -22,7 +22,7 @@ var playerPort = "1400"
 
 // room is a Sonos room or group: playback and the queue go to its coordinator, at host ("ip:port"). members: the
 // other players grouped with it. own: the room's own player, where it joins or leaves a group. players: a group's
-// players, coordinator included. sub: the room has a bonded Sub. lone: a SoLite player, which takes a speaker's
+// players, coordinator included. sub: the room has a bonded Sub. lone: a SoPlay player, which takes a speaker's
 // commands for playing and its queue, and is a room on its own: it never groups, and has no sound settings.
 type room struct {
 	ID, Name, Host string

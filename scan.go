@@ -47,7 +47,7 @@ func indexing(ctx context.Context, control string) (bool, error) {
 // scanLibrary starts the Music library's scan, unless one runs, and goes back to the library.
 func (w *web) scanLibrary(rw http.ResponseWriter, r *http.Request) {
 	var lib *server
-	for _, s := range w.h.snapshot(r.Context()).Servers {
+	for _, s := range w.h.snapshot(r.Context(), lanDeadline).Servers {
 		if s.Kind == kindLibrary {
 			lib = s
 		}

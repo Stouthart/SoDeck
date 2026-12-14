@@ -218,7 +218,9 @@ func (f *favs) lookup(ctx context.Context, s *server, fresh bool) (map[string]st
 		}
 		out, err := soap(ctx, s.Control, "ContentDirectory", "Browse", favBrowse(0, 1), "UpdateID")
 		if err != nil {
-			f.ids = nil
+			if ctx.Err() == nil { // a read let go (a page that went on without it) learned nothing
+				f.ids = nil
+			}
 			return nil, "", false
 		}
 		if f.at = time.Now(); out[0] != "" && out[0] == f.rev {
@@ -227,7 +229,9 @@ func (f *favs) lookup(ctx context.Context, s *server, fresh bool) (map[string]st
 	}
 	ids, rev, account, err := readFavs(ctx, s.Control)
 	if err != nil {
-		f.ids = nil
+		if ctx.Err() == nil {
+			f.ids = nil
+		}
 		return nil, "", false
 	}
 	f.ids, f.rev, f.at = ids, rev, time.Now()
@@ -331,11 +335,13 @@ func (h *household) serviceName(ctx context.Context, host, sid string) string {
 	if name, ok := s.names[sid]; ok || time.Now().Before(s.next) {
 		return name
 	}
-	s.next = time.Now().Add(time.Minute)
 	out, err := soap(ctx, "http://"+host+"/MusicServices/Control", "MusicServices", "ListAvailableServices", "",
 		"AvailableServiceDescriptorList")
 	if err == nil {
 		s.names = serviceNames(out[0])
+	}
+	if ctx.Err() == nil { // a read let go learned nothing: the next one asks
+		s.next = time.Now().Add(time.Minute)
 	}
 	return s.names[sid]
 }
@@ -365,7 +371,7 @@ func serviceNames(list string) map[string]string {
 // it: the heart, and the favorites' page, which reads them again.
 func (w *web) unfavorite(rw http.ResponseWriter, r *http.Request) {
 	id := r.FormValue("id")
-	snap := w.h.snapshot(r.Context())
+	snap := w.h.snapshot(r.Context(), lanDeadline)
 	fav := snap.Favorites
 	if fav == nil || !strings.HasPrefix(id, "FV:2/") || len(id) > 100 { // DestroyObject takes anything
 		http.Error(rw, "Bad form.", http.StatusBadRequest)

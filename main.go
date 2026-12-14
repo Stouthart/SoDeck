@@ -19,7 +19,7 @@ import (
 )
 
 // version is Deck's version, shown in Settings.
-const version = "4.0"
+const version = "4.1"
 
 func main() {
 	addr := flag.String("addr", ":8788", "listen `address`")
@@ -61,6 +61,7 @@ func main() {
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           w.routes(),
+		MaxHeaderBytes:    16 << 10, // a page repeats its address in every ⋮ and form: a long one is refused, not grown
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       time.Minute,
 		WriteTimeout:      time.Minute,

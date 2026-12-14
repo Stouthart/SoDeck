@@ -34,7 +34,10 @@ var webFS embed.FS
 const (
 	pageSize  = 100 // entries per page: a speaker gives no more per Browse anyway
 	firstWait = 3 * time.Second
-	csp       = "default-src 'self'; img-src 'self' data:; script-src 'self'; base-uri 'none'; " +
+	// pageWait is how long a page waits for a speaker, for the grouping and for what plays, before it goes on without:
+	// with the grouping as it was, and, while a page follows the room, with what that page's watcher read last (nowWithin).
+	pageWait = 500 * time.Millisecond
+	csp      = "default-src 'self'; img-src 'self' data:; script-src 'self'; base-uri 'none'; " +
 		"form-action 'self'; frame-ancestors 'none'" // the one script is Deck's own, live.js
 )
 
@@ -85,6 +88,7 @@ type view struct {
 	album     bool   // the level is an album's tracks (albumLevel): their numbers show before their names
 	HasTracks bool   // the level has a track to play: its page has the play form, also where folders come first
 	RoomID    string // the room the page shows, which its forms act on (formRoom), whatever another tab chooses
+	Read      int64  // when the page's reading of what plays began, Unix ms: its stream starts with a later one only
 	ActN      int    // the place in its level of the entry whose queue choices show as a page (?act=)
 	Tiles     bool
 	Kind      string // "tracks" or "items": which list-or-tiles choice the page follows
@@ -455,7 +459,7 @@ func headers(h http.Handler) http.Handler {
 func (w *web) start(r *http.Request, page string, work func(snapshot)) (view, snapshot) {
 	ctx := r.Context()
 	w.h.wait(ctx, firstWait)
-	snap := w.h.snapshot(ctx)
+	snap := w.h.snapshot(ctx, pageWait)
 	v := view{Page: page, Here: r.URL.RequestURI(), Searching: !snap.Scanned, Skip: skipOf(r)}
 	if lg, _ := w.st.logo(); lg.File != "" { // the logo, unless this device hides it
 		v.LogoV, v.LogoOn, v.LogoIs = "/logo?v="+lg.V, !logoHidden(r), logoKind(lg)
@@ -499,19 +503,56 @@ func (w *web) start(r *http.Request, page string, work func(snapshot)) (view, sn
 		}
 		v.Sources = append(v.Sources, row)
 	}
-	var wg sync.WaitGroup
+	var read chan nowPlaying // the room's reading, side by side with the page's work: sent once, however it ends
+	var stop context.CancelFunc
+	began := time.Now()
 	if ok {
-		wg.Go(func() {
-			v.Now = readNow(ctx, g, snap.Names, snap.Models[g.ID], page == "now", nil)
-			w.h.heard(g, v.Now.err)
-			v.Now.Heart = w.h.heart(ctx, snap.Favorites, v.Now.item)
-		})
+		v.Read = began.UnixMilli()
+		var rctx context.Context
+		rctx, stop = context.WithCancel(ctx)
+		defer stop()
+		read = make(chan nowPlaying, 1)
+		if snap.Favorites != nil { // their counter, when due, read beside the room: the heart then finds it read
+			go w.h.favs.lookup(rctx, snap.Favorites, false)
+		}
+		go func() {
+			n := readNow(rctx, g, snap.Names, snap.Models[g.ID], page == "now", nil)
+			w.h.heard(g, n.err)
+			n.Heart = w.h.heart(rctx, snap.Favorites, n.item)
+			read <- n
+		}()
 	}
 	if work != nil {
 		work(snap)
 	}
-	wg.Wait()
+	if ok {
+		v.Now = w.nowWithin(read, stop, began, chosen, g)
+	}
 	return v, snap
+}
+
+// nowWithin is the room's reading: the page's own, waited for until pageWait after it began. Past that, while a page
+// follows the room (its watcher has read it lately, and found it answering), what the watcher read last, its place moved
+// on by the time since, and the page's own read let go; else the page's own read is waited for, however long it takes,
+// as no other is known to be right.
+func (w *web) nowWithin(read <-chan nowPlaying, stop context.CancelFunc, began time.Time, id string, g room) nowPlaying {
+	select {
+	case n := <-read:
+		return n
+	default:
+	}
+	t := time.NewTimer(max(0, pageWait-time.Since(began)))
+	defer t.Stop()
+	select {
+	case n := <-read:
+		return n
+	case <-t.C:
+	}
+	if n, ok := w.live.known(id, g); ok {
+		stop()
+		return n
+	}
+	return <-read
 }
 
 // libraryLevels are the music library's top level, as the Sonos app shows it.
@@ -937,8 +978,20 @@ func (w *web) render(rw http.ResponseWriter, r *http.Request, name string, v vie
 		}
 		v.Items = v.items(class)
 	}
-	var buf bytes.Buffer
-	if err := w.tpl.ExecuteTemplate(&buf, name, v); err != nil {
+	var buf *bytes.Buffer
+	select {
+	case buf = <-pageBufs:
+		buf.Reset()
+	default:
+		buf = new(bytes.Buffer)
+	}
+	defer func() {
+		select {
+		case pageBufs <- buf:
+		default:
+		}
+	}()
+	if err := w.tpl.ExecuteTemplate(buf, name, v); err != nil {
 		log.Print(err)
 		http.Error(rw, "Something went wrong; the log has the details.", http.StatusInternalServerError)
 		return
@@ -947,6 +1000,9 @@ func (w *web) render(rw http.ResponseWriter, r *http.Request, name string, v vie
 	rw.Header().Set("Cache-Control", "no-store") // Back shows what plays now, not a snapshot
 	rw.Write(buf.Bytes())
 }
+
+// pageBufs keeps a few pages' buffers, grown to a page's size, for the next pages.
+var pageBufs = make(chan *bytes.Buffer, 4)
 
 // setChoice keeps a device's setting in a cookie for ten years; an empty value forgets it. A note and the rooms panel
 // to open again (flash) are said once, on the next page: they last the browser's session, not ten years.

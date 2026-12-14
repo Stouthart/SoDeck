@@ -66,7 +66,7 @@ func TestLive(t *testing.T) {
 	h.topo, h.topoAt = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}}, time.Now()
 	l := newLive(h, 100*time.Millisecond)
 
-	ch, done := l.follow(k.ID)
+	ch, done := l.follow(k.ID, time.Time{})
 	next := func() liveState {
 		t.Helper()
 		select {
@@ -151,7 +151,7 @@ func TestLiveJoinsNow(t *testing.T) {
 	}
 	joined := func() int {
 		t.Helper()
-		ch, done := l.follow(k.ID)
+		ch, done := l.follow(k.ID, time.Time{})
 		defer done()
 		var s liveState
 		select {
@@ -173,6 +173,27 @@ func TestLiveJoinsNow(t *testing.T) {
 	if got := joined(); got != 45 {
 		t.Errorf("a page joining 5s after the read: %ds in; want 45", got)
 	}
+	// A page read after the stream's last reading: that one would only set it back.
+	l.mu.Lock()
+	at := w.latestAt
+	l.mu.Unlock()
+	ch, done := l.follow(k.ID, at.Add(time.Millisecond))
+	if len(ch) != 0 {
+		t.Errorf("a page newer than the stream's reading got it: %s", <-ch)
+	}
+	l.poll(w) // nothing changed: the page that has no state gets this reading all the same, the others nothing
+	if len(ch) != 1 {
+		t.Error("a page waiting for its first state didn't get the next reading")
+	}
+	if len(first) != 0 {
+		t.Errorf("a page that has the state got it again: %s", <-first)
+	}
+	done()
+	ch, done = l.follow(k.ID, at.Add(-time.Millisecond))
+	if len(ch) != 1 {
+		t.Error("a page older than the stream's reading didn't get it")
+	}
+	done()
 }
 
 // TestKickSends: after a change made from Deck (kick), the room's state goes out though only its place moved within
@@ -189,7 +210,7 @@ func TestKickSends(t *testing.T) {
 	k := room{ID: "RINCON_K", Name: "Kitchen", Host: host, Own: host, Players: []string{host}}
 	h.topo, h.topoAt = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}}, time.Now()
 	l := newLive(h, 100*time.Millisecond)
-	ch, done := l.follow(k.ID)
+	ch, done := l.follow(k.ID, time.Time{})
 	defer done()
 	next := func() liveState {
 		t.Helper()
@@ -248,7 +269,7 @@ func TestPinnedRoom(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/queue", nil)
 	r.AddCookie(&http.Cookie{Name: "room", Value: b.ID})
 	r.Header.Set("X-Deck-Room", a.ID)
-	if _, id, ok := chosenGroup(r, h.snapshot(r.Context())); !ok || id != a.ID {
+	if _, id, ok := chosenGroup(r, h.snapshot(r.Context(), lanDeadline)); !ok || id != a.ID {
 		t.Fatalf("read again in place: %q, want %q", id, a.ID)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -277,7 +298,7 @@ func TestRoomGone(t *testing.T) {
 	h.topo, h.topoAt = topology{Groups: []room{k, b}, Rooms: []room{k, b},
 		GroupOf: map[string]string{k.ID: k.ID, b.ID: b.ID}}, time.Now()
 	l := newLive(h, 100*time.Millisecond)
-	ch, done := l.follow(k.ID)
+	ch, done := l.follow(k.ID, time.Time{})
 	defer done()
 	next := func() (liveState, bool) {
 		select {
@@ -620,7 +641,7 @@ func TestSlowReads(t *testing.T) {
 		}
 	}
 
-	g, _ := h.snapshot(t.Context()).Topo.group(k.ID)
+	g, _ := h.snapshot(t.Context(), lanDeadline).Topo.group(k.ID)
 	readNow(t.Context(), g, nil, "Era 300", true, nil)
 	readNow(t.Context(), g, nil, "Era 300", true, nil)
 	if got := f.slow(); got != [2]int{8, 9} {

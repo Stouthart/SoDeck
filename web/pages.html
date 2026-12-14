@@ -6,8 +6,8 @@
 {{define "now"}}{{template "top" .}}
 {{template "bar" .}}
 <main class="now-page" id="main" tabindex="-1">
-<div class="now-notes">{{template "notes" .}}</div>{{if not .HasRoom}}<p class="empty">{{if .Searching}}Searching…{{else}}No rooms found.{{end}}</p>
-{{else}}{{with .Now}}<div class="cover-fit">{{template "cover" .Cover}}</div>
+{{if not .HasRoom}}<div class="now-notes">{{template "notes" .}}</div><p class="empty">{{if .Searching}}Searching…{{else}}No rooms found.{{end}}</p>
+{{else}}{{with .Now}}<div class="cover-fit"><div class="now-notes">{{template "notes" $}}</div>{{template "cover" .Cover}}</div>
 <h2{{if .Failed}} class="warn"{{end}}>{{if .Failed}}{{.Room}} isn't answering{{else}}{{.Title}}{{end}}</h2>
 <p class="meta by"{{if not (join2 .By .Album)}} hidden{{end}}>{{join2 .By .Album}}</p>
 <p class="meta src"{{if not (or .Source .Format)}} hidden{{end}}><span>{{.Source}}{{if and .Source .Format}} · {{end}}</span><span{{if .Lossless}} class="good"{{end}}>{{.Format}}</span></p>
@@ -23,10 +23,10 @@
 {{end}}{{template "toggle" .}}
 {{with $.Skip}}<button class="icon flat quick fwd" name="do" value="forward" title="{{.}} seconds on · ⇧⌘→" aria-label="{{.}} seconds on" aria-keyshortcuts="Shift+Meta+ArrowRight"{{if not $.Now.Can.Seek}} disabled{{end}}>{{icon "replay"}}<span>{{.}}</span></button>
 {{end}}<button class="icon" name="do" value="next" title="Next · ⌥→" aria-label="Next" aria-keyshortcuts="Alt+ArrowRight"{{if not .Can.Next}} disabled{{end}}>{{icon "next"}}</button>
-<button class="icon flat repeat{{if .Mode.Repeat}} on{{end}}{{if eq .Mode.Repeat "one"}} one{{end}}" name="do" value="repeat" title="Repeat · ⌥R" aria-label="Repeat" aria-keyshortcuts="Alt+R" aria-pressed="{{if .Mode.Repeat}}true{{else}}false{{end}}"{{if not .HasMode}} hidden{{end}}{{if not .Can.Mode}} disabled{{end}}>{{icon "repeat"}}{{icon "repeat-one"}}</button></div>
+<button class="icon flat repeat{{if .Mode.Repeat}} on{{end}}{{if eq .Mode.Repeat "one"}} one{{end}}" name="do" value="repeat" title="Repeat{{if eq .Mode.Repeat "one"}} one{{end}} · ⌥R" aria-label="Repeat" aria-keyshortcuts="Alt+R" aria-pressed="{{if .Mode.Repeat}}true{{else}}false{{end}}"{{if not .HasMode}} hidden{{end}}{{if not .Can.Mode}} disabled{{end}}>{{icon "repeat"}}{{icon "repeat-one"}}</button></div>
 </form>
 {{end}}{{end}}</main>
-{{if .HasRoom}}{{with .Now}}<footer class="now-foot" aria-label="Player"><div class="in"><span class="start"><a class="icon flat" href="/queue?back={{$.Here}}" title="Queue · ⌥⇧Q" aria-label="Queue" aria-keyshortcuts="Alt+Shift+Q">{{icon "queue"}}</a></span><span class="mid"><span class="vbar" hidden><button class="icon flat mute{{if .Muted}} on{{end}}" form="nowvol" name="do" value="mute" title="{{if .Muted}}Unmute{{else}}Mute{{end}} · ⇧⌘↓" aria-label="{{if .Muted}}Unmute{{else}}Mute{{end}}" aria-pressed="{{.Muted}}">{{icon "volume"}}{{icon "volume-off"}}</button><input class="range vslide" type="range" min="0" max="100" value="{{if ge .Volume 0}}{{.Volume}}{{else}}0{{end}}" aria-label="Volume"{{if ge .Volume 0}} data-known{{end}}><span class="level" aria-hidden="true">{{if ge .Volume 0}}{{.Volume}}{{else}}–{{end}}</span></span></span><div class="end"><form class="ctl" id="nowvol" method="post" action="/control"{{if .Failed}} hidden{{end}}><input type="hidden" name="back" value="{{$.Here}}"><input type="hidden" name="room" value="{{$.RoomID}}"><span class="vol">{{template "volume" .}}</span></form>{{template "heart" .}}</div></div></footer>
+{{if .HasRoom}}{{with .Now}}<footer class="now-foot" aria-label="Player"><div class="in"><span class="start"><a class="icon flat" href="/queue?back={{$.Here}}" title="Queue · ⌥⇧Q" aria-label="Queue" aria-keyshortcuts="Alt+Shift+Q">{{icon "queue"}}</a></span><span class="mid"><span class="vbar" hidden><button class="icon flat mute{{if .Muted}} on{{end}}" form="nowvol" name="do" value="mute" title="{{if .Muted}}Unmute{{else}}Mute{{end}} · ⇧⌘↓" aria-label="Mute" aria-keyshortcuts="Shift+Meta+ArrowDown" aria-pressed="{{.Muted}}">{{icon "volume"}}{{icon "volume-off"}}</button><input class="range vslide" type="range" min="0" max="100" value="{{if ge .Volume 0}}{{.Volume}}{{else}}0{{end}}" aria-label="Volume"{{if ge .Volume 0}} data-known{{end}}><span class="level" aria-hidden="true">{{if ge .Volume 0}}{{.Volume}}{{else}}–{{end}}</span></span></span><div class="end"><form class="ctl" id="nowvol" method="post" action="/control"{{if .Failed}} hidden{{end}}><input type="hidden" name="back" value="{{$.Here}}"><input type="hidden" name="room" value="{{$.RoomID}}"><span class="vol">{{template "volume" .}}</span></form>{{template "heart" .}}</div></div></footer>
 {{end}}{{end}}{{template "bottom" .}}{{end}}
 
 {{/* Room settings: the settings of the room the device controls, as chosen in the sidebar or the rooms panel, or of
@@ -36,7 +36,7 @@
    two, Off and On), a level (a slider) its value as it changes, with the script; without it, its Set button. A
    level's value stands at the end of its name's line, the slider across the card below, as the times under Now
    Playing's seek bar. The last card, About, is to read: what the room's player says of itself, as its version and
-   its address; a room on its own, a SoLite, has that card alone. */}}
+   its address; a room on its own, a SoPlay, has that card alone. */}}
 {{define "rooms"}}{{template "top" .}}
 {{template "bar" .}}
 <main class="cards" id="main" tabindex="-1">

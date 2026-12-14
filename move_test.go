@@ -728,7 +728,7 @@ func TestMoveIcon(t *testing.T) {
 	f.mu.Unlock()
 	page := get()
 	for _, want := range []string{`popovertarget="move"`, `title="Move to… · ⌥⇧M"`, `id="move"`, `action="/move"`,
-		`<button class="pick" name="to" value="RINCON_K">`, `<input type="hidden" name="room" value="RINCON_L">`} {
+		`<button class="pick" name="to" value="RINCON_K" autofocus>`, `<input type="hidden" name="room" value="RINCON_L">`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("Now Playing lacks %q", want)
 		}

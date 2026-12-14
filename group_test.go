@@ -191,7 +191,7 @@ func TestGroup(t *testing.T) {
 	if p, _ := cookie(rec, "pop"); rec.Code != http.StatusSeeOther || p != "1" {
 		t.Errorf("join: %d, pop %q", rec.Code, p)
 	}
-	if m := h.snapshot(t.Context()).Topo.members("RINCON_L"); len(m) != 2 {
+	if m := h.snapshot(t.Context(), lanDeadline).Topo.members("RINCON_L"); len(m) != 2 {
 		t.Errorf("settled on %v", m)
 	}
 
@@ -554,7 +554,7 @@ func TestHeaderCapsule(t *testing.T) {
 	}
 	css, _ := webFS.ReadFile("web/static/style.css")
 	if !strings.Contains(string(css), ".capsule { display: flex; align-items: center; border-radius: 999px; background: var(--panel); }") ||
-		!strings.Contains(string(css), ".capsule .icon:not(.on) { background: none; }") {
+		!strings.Contains(string(css), ".capsule .icon { background: none; }") {
 		t.Error("the style sheet lacks the capsule")
 	}
 }
@@ -632,6 +632,19 @@ func TestHeart(t *testing.T) {
 	h.favs.mu.Unlock()
 	if got := h.heart(t.Context(), fav, p); got != "on" {
 		t.Errorf("heart once saved elsewhere: %q, want on", got)
+	}
+	// A read let go, as a page's that went on without it, with the counter due: the favorites stay known.
+	h.favs.mu.Lock()
+	h.favs.at = time.Time{}
+	h.favs.mu.Unlock()
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	h.heart(gone, fav, p)
+	h.favs.mu.Lock()
+	kept := h.favs.ids != nil
+	h.favs.mu.Unlock()
+	if !kept {
+		t.Error("a read let go forgot the favorites")
 	}
 	// A station by itself, whatever its flags; a TV input can't be one.
 	st := playing{kind: srcRadio, host: f.host, st: station{Name: "Radio 1", URI: "x-sonosapi-stream:s1?sid=254&flags=32"}}

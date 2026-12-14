@@ -42,7 +42,7 @@ func anyRate(ctx context.Context, es []entry) {
 	}
 }
 
-// loneStream is a file or station link SoLite can fetch itself, not a speaker's share or service link.
+// loneStream is a file or station link SoPlay can fetch itself, not a speaker's share or service link.
 func loneStream(raw string) bool {
 	for _, prefix := range []string{"x-rincon-mp3radio://", "aac://"} {
 		if rest, ok := strings.CutPrefix(raw, prefix); ok {
@@ -259,7 +259,7 @@ func (e entry) Playable() bool {
 }
 
 // dsd: a DSD file (DSF or DFF), by its rate (1 MHz and up), its MIME type or its file's extension. Android has no
-// reader for it, so a room on its own (SoLite) can't play it.
+// reader for it, so a room on its own (SoPlay) can't play it.
 func (e entry) dsd() bool {
 	if e.Container {
 		return false

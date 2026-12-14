@@ -54,7 +54,7 @@ func TestTopologyWith(t *testing.T) {
 	}
 }
 
-// A SoLite's answer to the search counts only for its own target, from its own address.
+// A SoPlay's answer to the search counts only for its own target, from its own address.
 func TestSSDPSoLite(t *testing.T) {
 	answer := "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\n" +
 		"LOCATION: http://192.168.1.20:1400/xml/device_description.xml\r\nST: " + stSoLite + "\r\n" +
@@ -208,7 +208,7 @@ func TestAnyRateSkipsSpeakerOnlyResource(t *testing.T) {
 	}
 	anyRate(roomContext(t.Context(), room{Lone: true}), es)
 	if got := es[0].Res; got.Hz != 96000 || got.URL != "http://192.168.1.2/file.flac" {
-		t.Errorf("SoLite got %+v, want HTTP resource at 96 kHz", got)
+		t.Errorf("SoPlay got %+v, want HTTP resource at 96 kHz", got)
 	}
 }
 
@@ -604,7 +604,7 @@ func TestLoneOutput(t *testing.T) {
 		{"44100", "48000", "0", "  ", "Output 48 kHz", "", true}, // a name of spaces is none
 		{"44100", "0", "0", "Cayin RU7", "", "", false},          // no rate, no line: the name alone says nothing
 		{"0", "0", "0", "", "", "", false},
-		{"", "", "", "", "", "", false}, // a speaker, or a SoLite from before it told
+		{"", "", "", "", "", "", false}, // a speaker, or a SoPlay from before it told
 	} {
 		if got, to, warn := loneOutput(c.source, c.out, c.direct, c.name); got != c.want || to != c.to || warn != c.warn {
 			t.Errorf("%+v: %q, %q, %v", c, got, to, warn)
@@ -624,7 +624,7 @@ func TestLoneFormat(t *testing.T) {
 		{"FLAC 96 kHz 24-bit", "44100", "FLAC 96 kHz 24-bit"}, // the track's own rate stands
 		{"DSD 2.8 MHz", "44100", "DSD 2.8 MHz"},
 		{"AAC", "0", "AAC"},
-		{"AAC", "", "AAC"}, // a speaker, or a SoLite from before it told
+		{"AAC", "", "AAC"}, // a speaker, or a SoPlay from before it told
 		{"", "", ""},
 	} {
 		if got := loneFormat(c.format, c.source); got != c.want {

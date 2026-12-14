@@ -15,7 +15,7 @@ import (
 const (
 	stZonePlayer  = "urn:schemas-upnp-org:device:ZonePlayer:1"
 	stMediaServer = "urn:schemas-upnp-org:device:MediaServer:1"
-	// SoLite, a player on a phone or tablet: a room on its own, found by a target of its own
+	// SoPlay, a player on a phone or tablet: a room on its own, found by a target of its own (the app's first name)
 	stSoLite = "urn:stouthart-nl:device:SoLite:1"
 	ssdpWait = 2 * time.Second // devices answer within MX (1 s); 2 s, a usual timeout on a network
 )

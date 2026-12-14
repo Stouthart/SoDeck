@@ -135,3 +135,17 @@ func TestRoomSettings(t *testing.T) {
 		t.Error("a room that doesn't answer read as one without settings")
 	}
 }
+
+// TestDoneStaysHere: a form's anchor (a card, a place) never leads off the site, as /\host would.
+func TestDoneStaysHere(t *testing.T) {
+	for card, want := range map[string]string{"eq": "/rooms#eq", `/../\evil.example`: "/rooms#%2F..%2F%5Cevil.example"} {
+		r := httptest.NewRequest(http.MethodPost, "/rooms/set", strings.NewReader(url.Values{"back": {"/rooms"},
+			"card": {card}}.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		done(rec, r, r.FormValue("card"))
+		if got := rec.Header().Get("Location"); got != want {
+			t.Errorf("card %q: to %q, want %q", card, got, want)
+		}
+	}
+}

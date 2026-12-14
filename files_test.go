@@ -89,6 +89,7 @@ func TestShareFile(t *testing.T) {
 		"x-file-cifs://192.168.1.2/podcasts/../secret.mp3", "x-file-cifs://192.168.1.2/podcasts/Show/%2e%2e/%2e%2e/x.mp3",
 		"x-file-cifs://192.168.1.2/podcasts/a%2fb.mp3", "x-file-cifs://192.168.1.2/podcasts/", "x-file-cifs://192.168.1.2/podcasts",
 		"x-file-cifs://192.168.1.9/podcasts/Show/a.mp3", "x-file-cifs://192.168.1.2/music/a.flac", "http://192.168.1.2/podcasts/a.mp3", "",
+		"x-file-cifs://192.168.1.2/podcasts/page.html", "x-file-cifs://192.168.1.2/podcasts/.ssh/id_ed25519", // music alone
 	} {
 		if got, ok := s.file(link); ok {
 			t.Errorf("%s: handed out as %q", link, got)

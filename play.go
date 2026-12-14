@@ -60,7 +60,7 @@ func done(rw http.ResponseWriter, r *http.Request, anchor string) {
 	}
 	to := back(r)
 	if anchor != "" {
-		to += "#" + anchor
+		to += "#" + url.PathEscape(anchor) // a form's card or place: never a way out of the path, as /\host
 	}
 	http.Redirect(rw, r, to, http.StatusSeeOther)
 }
@@ -143,7 +143,7 @@ func formRoom(r *http.Request) string {
 // chose since; a room that's gone is refused, not taken for another. With no room named, the first, as its page
 // showed. False after it said why there's none.
 func (w *web) formGroup(rw http.ResponseWriter, r *http.Request) (room, snapshot, bool) {
-	snap := w.h.snapshot(r.Context())
+	snap := w.h.snapshot(r.Context(), lanDeadline)
 	id := formRoom(r)
 	if _, known := snap.Topo.GroupOf[id]; !known {
 		if id != "" {

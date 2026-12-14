@@ -1,8 +1,24 @@
-<!-- 4.0 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 4.1 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 4.1 - December 2026
+
+- **No waiting on a slow speaker:** a speaker on a weak Wi-Fi link no longer holds up every page. A page waits half a second at most for the grouping, and for what plays while a page follows the room; the stream brings the rest.
+- **The quickest speaker:** the rooms, the favorites and the Music library come from the speaker they came from before while it answers within half a second, else from the one that answers first.
+- **Sources that stay:** a source one search misses, as when its answer is lost on a weak link, stays listed for ten minutes, and its pages with it. **Search again** lists only what it finds.
+- **Rooms found sooner after a reboot:** when SoDeck starts before the speakers can be reached, it searches again after 10 seconds, then 20, 40 and so on, rather than five minutes later.
+- **A grouping you just changed stays:** a slower read from before the change can no longer put the old grouping back for a moment.
+- **Favorites that stay:** Favorites no longer go missing until the next search when a search doesn't get a speaker's description.
+- **Quicker pages:** a page needs less memory, and the heart's check of the favorites runs beside the room's own reading rather than after it.
+- **Taps beside a question:** under the question before grouping a room, or a ⋮'s choices without the script, the dimmed page no longer takes a tap.
+- **No step back as a page opens:** a page that opens just after a change made elsewhere, as in the Sonos app, no longer shows what was there before for a moment, until the next reading.
+- **Keyboard and screen readers:** the focus stays where it was when a page is read again in place, as during a scan or Spotify's sign-in, on the same track also where the queue has it twice, and moves to the next row when a ⊖ takes its own away, or to the page when no row is left; a ⋮'s choices and Move to… take the focus as they open; Mute keeps its name, pressed or not, and Repeat says when it repeats one.
+- **Smaller fixes:** the heart at the player's end, and Now Playing's queue button, sit in their round buttons' room, right under the header's buttons; a phone's page of tiles no longer moves sideways by 2 px; the keyboard's focus ring shows whole on a panel's rows and a list's ⋮; a tapped heart stays as tapped until its answer; without the script, Now Playing's notes lie on the cover too; a SoPlay room is handed music files alone from a shared folder; an address longer than 16 KB is refused.
+
+Upgrading from 4.0: nothing to do.
 
 ## 4.0 - December 2026
 

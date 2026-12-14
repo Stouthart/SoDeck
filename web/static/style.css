@@ -325,10 +325,10 @@ main { scroll-margin-top: var(--head); }
   color: var(--text);
 }
 
-/* A switch that's on, and a button whose panel is open, shown as one: Sort, a phone's view button, its rooms button,
-   Now Playing's Move to… and the Queue's Clear (the panel is the browser's popover, so :has finds it open, without a
-   script). The Clear and the Move to… of the header alone: the Cancel and the ✕ in their panels have the same target. */
-.icon.on, body:has(#order:popover-open) .icon[popovertarget="order"],
+/* A button whose panel is open, shown as on: Sort, a phone's view button, its rooms button, Now Playing's Move to…
+   and the Queue's Clear (the panel is the browser's popover, so :has finds it open, without a script). The Clear and
+   the Move to… of the header alone: the Cancel and the ✕ in their panels have the same target. */
+body:has(#order:popover-open) .icon[popovertarget="order"],
 body:has(#rooms:popover-open) .pill[popovertarget="rooms"],
 body:has(#move:popover-open) .bar .icon[popovertarget="move"],
 body:has(#clear:popover-open) .bar .pill[popovertarget="clear"] {
@@ -339,14 +339,15 @@ body:has(#clear:popover-open) .bar .pill[popovertarget="clear"] {
 
 .icon.flat { background: none; }
 
-.icon.flat.on { box-shadow: none; }
+/* A switch that's on (Shuffle, Repeat, Mute): its glyph in the accent alone. */
+.icon.flat.on { color: var(--accent-text); }
 
 /* Buttons that sit together in a header are one capsule: the panel's gray round them all with nothing between them,
    each button keeping its own hover. Play all, Sort and View (a phone's ⋮ with the sort in it) are one;
    a button on its own stays a circle: Scan, Clear, the room's pill, the gear. A button whose panel is open keeps its
    lit look inside it (the rule above, by its panel, is the more specific). */
 .capsule { display: flex; align-items: center; border-radius: 999px; background: var(--panel); }
-.capsule .icon:not(.on) { background: none; }
+.capsule .icon { background: none; }
 
 .icon.off { visibility: hidden; }
 
@@ -491,6 +492,7 @@ main:has(+ .pager) { padding-bottom: var(--gap); }
   gap: var(--gap);
   grid-template-columns: repeat(var(--n), minmax(0, 1fr));
   align-content: start;
+  overflow-x: clip; /* the last column's ⋮ reaches 2px past the page: a phone's page doesn't move sideways */
 }
 
 /* A tile has a column of its own: what's in it never widens it; a split tile's pick (beside its ⋮) as the tile. */
@@ -554,7 +556,7 @@ main .list .row { border-inline: 1px solid transparent; border-top-color: transp
 
 main .list .row ~ .row { background: linear-gradient(var(--bg), var(--bg)) top / 100% 1px no-repeat border-box; }
 
-.list > a.row:focus-visible { outline-offset: -2px; }
+.list > :is(a, button).row:focus-visible { outline-offset: -2px; }
 
 .row {
   display: grid;
@@ -648,7 +650,10 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
 
 .check:disabled { cursor: default; }
 
-.pick:focus-visible, .check:focus-visible, .x:focus-visible { outline-offset: -2px; border-radius: 12px; }
+.pick:focus-visible, .check:focus-visible, .x:focus-visible, .list .more:focus-visible {
+  outline-offset: -2px;
+  border-radius: 12px;
+}
 
 /* An album's track: its number before its name, as the line under it (.meta: 13px, the quieter gray), on the
    name's baseline, a space's width from it. */
@@ -792,9 +797,8 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 
 .now-page > * { flex-shrink: 0; } /* the cover alone gives way (below) */
 
-/* Notes lie over the page and leave it as it is: nothing moves for them. The script puts them on the cover, 16px
-   inside its edges, as wide as the cover (the cover-fit's largest square); a page without the script has them over its
-   top, at its margins. */
+/* Notes lie over the page and leave it as it is: nothing moves for them. On the cover, 16px inside its edges, as wide
+   as the cover (the cover-fit's largest square); a page without a room has them over its top, at its margins. */
 .now-notes { position: absolute; z-index: 3; display: grid; gap: 8px; }
 
 .now-notes:empty { display: none; }
@@ -861,11 +865,11 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 
 .transport .play .i { width: 28px; height: 28px; }
 
-/* Now Playing's foot, on every screen: the player's bar, as tall and as wide. The queue where its cover starts, by
-   what it draws (3 of its 24 units in); the heart where its controls end (2 units in); between them the volume: Mute,
-   a slider and its level, as the desktop players have it, the slider as wide as the progress bar above where there's
-   room (with the sidebar), else the room between them. Without the script, or while the room's volume isn't known,
-   Mute and − level + before the heart instead (the script swaps them, below). */
+/* Now Playing's foot, on every screen: the player's bar, as tall and as wide. The queue at its start and the heart at
+   its end, each in its button's room on the content's edge, so they stand right under the header's round buttons;
+   between them the volume: Mute, a slider and its level, as the desktop players have it, the slider as wide as the
+   progress bar above where there's room (with the sidebar), else the room between them. Without the script, or while
+   the room's volume isn't known, Mute and − level + before the heart instead (the script swaps them, below). */
 .now-foot .in {
   display: grid;
   grid-template-columns: minmax(40px, 1fr) minmax(0, calc(3 * var(--tile) + 2 * var(--gap) + 96px)) minmax(40px, 1fr);
@@ -875,8 +879,6 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 }
 
 .now-foot .start { justify-self: start; }
-
-.now-foot .start > .icon { margin-left: calc((22px - 40px) / 2 - 22px * 3 / 24); }
 
 .now-foot .end { display: flex; align-items: center; gap: 8px; justify-self: end; }
 
@@ -1175,14 +1177,11 @@ p.label { margin: 0 0 8px; }
 .mute.on .i + .i, .repeat.one .i + .i, .fave.on .i + .i { display: block; }
 
 /* The heart: filled in green while what plays is a favorite, as in the apps. At the end of the player and of Now
-   Playing's foot, in the same spot: its glyph's right side on the content's edge, as the tiles above end (its
-   button's room, 9px, and its inset, 2 of its 24 units, out past it). In the player the row's 8px from the control before
-   it, Play's circle or the volume's capsule, like every control of the row. While it's hidden, as for the TV, the
-   player gives its place up, and the circle or capsule ends on the content's edge; Now Playing keeps it, so nothing
-   moves there. */
+   Playing's foot, in its button's room on the content's edge, as the round buttons are; in the player the row's 8px
+   from the control before it, Play's circle or the volume's capsule, like every control of the row. While it's
+   hidden, as for the TV, the player gives its place up, and the circle or capsule ends on the content's edge; Now
+   Playing keeps it, so nothing moves there. */
 .icon.flat.fave.on { color: var(--green); }
-
-.dock .fave, .now-foot .end > .fave { margin-right: calc((22px - 40px) / 2 - 22px * 2 / 24); }
 
 .now-foot .fave[hidden] { display: inline-grid !important; visibility: hidden; }
 
@@ -1209,6 +1208,9 @@ p.label { margin: 0 0 8px; }
 /* The question before a room joins the group: a panel as the rooms', open as the page comes, over the page dimmed by
    its own shadow (a dialog opened without a script has no backdrop); its name as every pop-up's. */
 .ask { position: fixed; inset: 0; z-index: 10; height: fit-content; box-shadow: 0 0 0 100vmax var(--scrim); }
+
+/* The dimmed page takes no taps: the shadow that dims it lets them through. */
+.ask::before { content: ""; position: fixed; inset: 0; z-index: -1; }
 
 .end { justify-content: flex-end; }
 

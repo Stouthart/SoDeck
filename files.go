@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -104,7 +105,8 @@ func ownAddress(host string) bool {
 }
 
 // file is the file a track's link names, when it is in one of this machine's shared folders: the share's folder and
-// the link's path below it, each part as the link spells it, none of them a way up.
+// the link's path below it, each part as the link spells it, none of them a way up. Music alone: a link in a queue or
+// a favorite may name any file of a share.
 func (s *shares) file(link string) (string, bool) {
 	rest, ok := strings.CutPrefix(link, cifs)
 	if s == nil || !ok {
@@ -114,7 +116,7 @@ func (s *shares) file(link string) (string, bool) {
 	share, rest, _ := strings.Cut(rest, "/")
 	share, err := url.PathUnescape(share)
 	folder, known := s.folders[strings.ToLower(share)]
-	if err != nil || !known || rest == "" || !s.own(host) {
+	if err != nil || !known || rest == "" || !s.own(host) || audioTypes[strings.ToLower(path.Ext(rest))] == "" {
 		return "", false
 	}
 	parts := []string{folder}

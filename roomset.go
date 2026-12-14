@@ -180,7 +180,7 @@ type rsFact struct{ Name, Value string }
 
 // aboutCard is the last card of a room's settings: what its player says of itself. A speaker: its model, its
 // software's version and build, its hardware's version, its serial number (which holds its network address, the
-// MAC) and its address. A room on its own, a SoLite: the app's version and the address.
+// MAC) and its address. A room on its own, a SoPlay: the app's version and the address.
 func aboutCard(ctx context.Context, x room, model string) (rsCard, error) {
 	out, err := own(ctx, x.Own, "DeviceProperties", "GetZoneInfo", "", "DisplaySoftwareVersion", "SoftwareVersion",
 		"HardwareVersion", "SerialNumber", "IPAddress")
@@ -385,7 +385,7 @@ func (w *web) roomSettings(rw http.ResponseWriter, r *http.Request) {
 // setRoom sets one of a room's settings (room, key, v), then goes back to its card. The sleep timer is its group's:
 // set on the coordinator, and the pages of every room there hear of it at once.
 func (w *web) setRoom(rw http.ResponseWriter, r *http.Request) {
-	snap := w.h.snapshot(r.Context())
+	snap := w.h.snapshot(r.Context(), lanDeadline)
 	id, key := r.FormValue("room"), r.FormValue("key")
 	rg, known := settingRange[key]
 	n, err := strconv.Atoi(r.FormValue("v"))

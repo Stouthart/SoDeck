@@ -19,6 +19,12 @@ const (
 	maxTitles = 10000
 	rescanAge = 5 * time.Minute  // the rooms and servers are searched for again after this
 	topoAge   = 10 * time.Second // a page reads the grouping again after this, as it may change elsewhere
+	// retryFirst: after a search that found no household, the next comes this soon, then each twice as late as the one
+	// before, up to rescanAge (nextSearch): a router that has only just started is found within seconds.
+	retryFirst = 10 * time.Second
+	// sourceGrace: a source a search doesn't find stays listed this long, from the first search that missed it
+	// (keepSources): one answer lost on a weak link doesn't send it, and its pages, away.
+	sourceGrace = 10 * time.Minute
 )
 
 // sourceKind is what a source in the sidebar browses.
@@ -39,6 +45,34 @@ type server struct {
 	Host, Control      string
 	Icon               string
 	UDN                string
+	own                string // the name the device gives itself, which Name is numbered from (nameServers)
+}
+
+// base is the name the device gives itself.
+func (s *server) base() string { return cmp.Or(s.own, s.Name) }
+
+// key tells a source from another from one search to the next: the library is one, a server is its device's UDN, or
+// its control address without one (two servers can share an IP, each at its own port).
+func (s *server) key() string {
+	if s.Kind == kindLibrary {
+		return "library"
+	}
+	return cmp.Or(s.UDN, "at "+cmp.Or(s.Control, s.Host))
+}
+
+// repoint is s at the player at host, as a copy: a page may hold s still. Every player serves the household's
+// favorites and library the same way, at the same path.
+func repoint(s *server, host string) *server {
+	if s == nil {
+		return nil
+	}
+	c := *s
+	c.Host = host
+	if u, err := url.Parse(s.Control); err == nil {
+		u.Host = host
+		c.Control = u.String()
+	}
+	return &c
 }
 
 // check is the URL check for the server's entries.
@@ -50,17 +84,19 @@ func (s *server) check() func(string) string {
 }
 
 // household is what Deck knows of the home network: the rooms, the servers, the players' models. A search runs at
-// start, every rescanAge, and on Refresh; a page reads the grouping again when it's older than topoAge.
+// start, every rescanAge (sooner while none found the household, nextSearch), and on Search again; a page has the
+// grouping read again when it's older than topoAge, and waits for that a while (snapshot).
 type household struct {
 	mu        sync.RWMutex
 	topo      topology
 	topoAt    time.Time
 	topoBusy  chan struct{}        // while a read of the grouping is under way: closed when done, which others wait for
 	player    string               // a player's "ip:port", to read the grouping from
-	lone      []room               // the SoLite players found: rooms beside the household's, never grouped
+	lone      []room               // the SoPlay players found: rooms beside the household's, never grouped
 	silent    map[string]time.Time // a room on its own, by id → when its reads in a row that went unanswered began (heard)
 	models    map[string]string    // a room's model by its id
 	servers   []*server            // the UPnP servers, then the music library
+	missed    map[string]time.Time // a source a search didn't find, by key → when the searches in a row that missed it began
 	favorites *server              // nil without a player
 	scanned   time.Time
 	ready     chan struct{} // closed once the first search is done
@@ -90,7 +126,8 @@ func (h *household) speakers() []string {
 type node struct{ title, parent string }
 
 func newHousehold() *household {
-	return &household{models: map[string]string{}, silent: map[string]time.Time{}, ready: make(chan struct{})}
+	return &household{models: map[string]string{}, silent: map[string]time.Time{}, missed: map[string]time.Time{},
+		ready: make(chan struct{})}
 }
 
 // loneGrace: how long a room on its own may go unanswered, its app closed or its device off the network, before it
@@ -155,16 +192,35 @@ func withWaiting(found, held []room, silent map[string]time.Time) []room {
 	return out
 }
 
-// run searches at once and then every rescanAge until ctx is done.
+// run searches at once and then every rescanAge until ctx is done; after a search that found no household, sooner
+// (nextSearch).
 func (h *household) run(ctx context.Context) {
+	missed := 0 // the searches in a row that found no household
 	for {
-		h.scan(ctx)
+		if h.scan(ctx) {
+			missed = 0
+		} else {
+			missed++
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(rescanAge):
+		case <-time.After(nextSearch(missed)):
 		}
 	}
+}
+
+// nextSearch is how long to wait after a search, when missed searches in a row found no household: rescanAge after one
+// that did, else retryFirst, twice as long for each search more, up to rescanAge.
+func nextSearch(missed int) time.Duration {
+	if missed <= 0 {
+		return rescanAge
+	}
+	d := retryFirst
+	for i := 1; i < missed && d < rescanAge; i++ {
+		d *= 2
+	}
+	return min(d, rescanAge)
 }
 
 // searched waits for the first search to end, however long it takes: false when ctx ends first. One that has ended
@@ -194,16 +250,17 @@ func (h *household) wait(ctx context.Context, d time.Duration) {
 	}
 }
 
-// scan searches for Sonos players, SoLite rooms, and media servers, as Deck does by itself: a room on its own that
-// isn't answering, and isn't found, is kept for the wait it has (loneGrace). The Sonos household comes from the first
-// player that answers; the independent rooms and server descriptions are read side by side.
-func (h *household) scan(ctx context.Context) { h.search(ctx, true) }
+// scan searches for Sonos players, SoPlay rooms, and media servers, as Deck does by itself: a room on its own that
+// isn't answering, and isn't found, is kept for the wait it has (loneGrace), and a source for sourceGrace. The Sonos
+// household comes from the player that answers first; the independent rooms and server descriptions are read side by
+// side. It tells whether a household was found.
+func (h *household) scan(ctx context.Context) bool { return h.search(ctx, true) }
 
 // searchAsked is the search a person asked for, with Search again: what it doesn't find is gone, a room on its own that
-// isn't answering too, however short a time it has been silent.
+// isn't answering too, however short a time it has been silent, and a source.
 func (h *household) searchAsked(ctx context.Context) { h.search(ctx, false) }
 
-func (h *household) search(ctx context.Context, keepWaiting bool) {
+func (h *household) search(ctx context.Context, keepWaiting bool) bool {
 	h.scanMu.Lock()
 	defer h.scanMu.Unlock()
 	start := time.Now()
@@ -267,58 +324,38 @@ func (h *household) search(ctx context.Context, keepWaiting bool) {
 	if err != nil {
 		log.Printf("search failed: %v", err)
 	}
-	// The players known before, then those that answered: the first that gives a household is the one.
-	if h.player != "" {
-		players = append([]string{"http://" + h.player + "/xml/device_description.xml"}, players...)
-	}
-	var house struct {
-		topo      topology
-		player    string
-		library   *server
-		favorites *server
-	}
-	for _, loc := range players {
-		host := hostOf(loc)
-		t, err := readTopology(ctx, host)
-		if err != nil || len(t.Groups) == 0 {
-			log.Printf("no rooms from %s: %v", host, err)
-			continue
-		}
-		house.topo, house.player = t, host
-		dv, ok, err := readDevice(ctx, loc)
-		if err != nil || !ok {
-			break
-		}
-		house.favorites = &server{Slug: "", Name: "Favorites", Kind: kindFavorites, Host: dv.Host, Control: dv.Control,
-			UDN: dv.UDN}
-		lib := &server{Name: "Music library", Kind: kindLibrary, Host: dv.Host, Control: dv.Control, UDN: dv.UDN}
-		// Listed only with a shared folder; its detail line is their names.
-		if p, err := browse(ctx, lib.Control, "S:", browseFilter, 0, 20, parseFunc(lib, nil)); err == nil &&
-			len(p.Entries) > 0 {
-			names := make([]string, len(p.Entries))
-			for i, e := range p.Entries {
-				names[i] = e.Title
-			}
-			lib.Detail = strings.Join(names, " · ")
-			house.library = lib
-		}
-		break
-	}
+	house := h.readHouse(ctx, players)
 	wg.Wait()
 	slices.SortFunc(lone, func(a, b room) int { return cmp.Compare(a.Own, b.Own) }) // stable choice for duplicate ids
 	models := h.readModels(ctx, house.topo.with(lone))
-
-	slices.SortFunc(servers, func(a, b *server) int {
-		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Host, b.Host)) // the same order each search
-	})
 	if house.library != nil {
 		servers = append(servers, house.library)
 	}
-	nameServers(servers)
 
+	n := h.commit(house, lone, servers, models, keepWaiting)
+	select {
+	case <-h.ready:
+	default:
+		close(h.ready)
+	}
+	log.Printf("found %d rooms and %d sources in %v", len(house.topo.Rooms)+len(lone), n,
+		time.Since(start).Round(time.Millisecond))
+	return house.player != ""
+}
+
+// commit keeps what a search found, and tells how many sources are listed. Its grouping only when none newer was kept
+// meanwhile (a regrouping seen through, a read for a page), as old as it is; with it the player it came from, and that
+// player's favorites: a search by itself whose player's description didn't come keeps the favorites, at that player.
+// The library is the one the favorites' player serves (repointLibrary).
+func (h *household) commit(house houseRead, lone []room, servers []*server, models map[string]string,
+	keepWaiting bool) int {
 	h.mu.Lock()
-	if house.player != "" {
-		h.topo, h.topoAt, h.player, h.favorites = house.topo, time.Now(), house.player, house.favorites
+	defer h.mu.Unlock()
+	if house.player != "" && !house.at.Before(h.topoAt) {
+		if keepWaiting && house.favorites == nil {
+			house.favorites = repoint(h.favorites, house.player)
+		}
+		h.topo, h.topoAt, h.player, h.favorites = house.topo, house.at, house.player, house.favorites
 	}
 	for _, r := range lone {
 		delete(h.silent, r.ID) // found: it answered, whatever its reads said before
@@ -329,17 +366,196 @@ func (h *household) search(ctx context.Context, keepWaiting bool) {
 		clear(h.silent) // what a person asked to search for again starts over: nothing waits
 	}
 	h.lone = lone
-	h.servers = servers
+	h.servers = keepSources(servers, h.servers, h.missed, keepWaiting)
+	repointLibrary(h.servers, h.player, h.favorites)
 	h.models = models
 	h.scanned = time.Now()
-	h.mu.Unlock()
-	select {
-	case <-h.ready:
-	default:
-		close(h.ready)
+	return len(h.servers)
+}
+
+// houseRead is the Sonos household as one player gave it: its grouping, when that was read, the player, and the
+// household's favorites and Music library, which that player serves.
+type houseRead struct {
+	at        time.Time
+	topo      topology
+	player    string
+	library   *server
+	favorites *server
+}
+
+// readHouse reads the household from whichever player answers first: the one used before, alone for pageWait (a
+// healthy one stays, with the favorites it keeps), then the players the search found (by their descriptions'
+// addresses) and the rooms known as well; without one used before, all at once. The empty houseRead: none answered.
+// The player that gave the grouping is asked for its description, and its library.
+func (h *household) readHouse(ctx context.Context, found []string) houseRead {
+	h.mu.RLock()
+	master := h.player
+	h.mu.RUnlock()
+	locs := map[string]string{} // a player's description's address, by the player
+	var others []string
+	for _, loc := range found {
+		host := hostOf(loc)
+		if _, dup := locs[host]; !dup {
+			locs[host] = loc
+			others = append(others, host)
+		}
 	}
-	log.Printf("found %d rooms and %d sources in %v", len(house.topo.Rooms)+len(lone), len(servers),
-		time.Since(start).Round(time.Millisecond))
+	for _, host := range h.speakers() { // an answer to the search may have been lost: its room is known
+		if _, dup := locs[host]; !dup {
+			locs[host] = "http://" + host + "/xml/device_description.xml"
+			others = append(others, host)
+		}
+	}
+	if master == "" && len(others) == 0 {
+		return houseRead{}
+	}
+	asked := time.Now() // what the grouping is as old as: one kept after this, as a regrouping's, is newer
+	t, host, err := fastest(ctx, master, others, pageWait)
+	if err != nil {
+		n := len(others)
+		if master != "" && !slices.Contains(others, master) {
+			n++
+		}
+		log.Printf("no rooms from %d players: %v", n, err)
+		return houseRead{}
+	}
+	house := houseRead{at: asked, topo: t, player: host}
+	loc := cmp.Or(locs[host], "http://"+host+"/xml/device_description.xml")
+	dv, ok, err := readDevice(ctx, loc)
+	if err != nil {
+		log.Printf("no description from %s: %v", host, err)
+	}
+	if !ok {
+		return house
+	}
+	house.favorites = &server{Slug: "", Name: "Favorites", Kind: kindFavorites, Host: dv.Host, Control: dv.Control,
+		UDN: dv.UDN}
+	lib := &server{Name: "Music library", Kind: kindLibrary, Host: dv.Host, Control: dv.Control, UDN: dv.UDN}
+	// Listed only with a shared folder; its detail line is their names.
+	if p, err := browse(ctx, lib.Control, "S:", browseFilter, 0, 20, parseFunc(lib, nil)); err == nil &&
+		len(p.Entries) > 0 {
+		names := make([]string, len(p.Entries))
+		for i, e := range p.Entries {
+			names[i] = e.Title
+		}
+		lib.Detail = strings.Join(names, " · ")
+		house.library = lib
+	}
+	return house
+}
+
+var errNoRooms = errors.New("no rooms")
+
+// answer is a player's grouping, as it gave it, or why it gave none.
+type answer struct {
+	t    topology
+	host string
+	err  error
+}
+
+// fastest reads the household from the player that answers first with rooms: first, alone for head; then, when head
+// has passed or first didn't give rooms, with the others, all at once (maxDevices of them at most). The reads that
+// are left are given up once one has answered, and the player that did comes back with its grouping.
+func fastest(ctx context.Context, first string, others []string, head time.Duration) (topology, string, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	asked := map[string]bool{"": true, first: true} // each player once
+	others = slices.DeleteFunc(slices.Clone(others), func(h string) bool {
+		dup := asked[h]
+		asked[h] = true
+		return dup
+	})
+	others = others[:min(len(others), maxDevices)]
+	res := make(chan answer, len(others)+1)
+	pending := 0
+	ask := func(host string) {
+		pending++
+		go func() {
+			t, err := readTopology(ctx, host)
+			if err == nil && len(t.Groups) == 0 {
+				err = errNoRooms
+			}
+			res <- answer{t, host, err}
+		}()
+	}
+	rest := func() {
+		for _, host := range others {
+			ask(host)
+		}
+		others = nil
+	}
+	var late <-chan time.Time
+	if first != "" {
+		ask(first)
+	}
+	if first == "" || head <= 0 {
+		rest()
+	} else {
+		t := time.NewTimer(head)
+		defer t.Stop()
+		late = t.C
+	}
+	err := errors.New("no player to ask")
+	for pending > 0 {
+		select {
+		case a := <-res:
+			pending--
+			if a.err == nil {
+				return a.t, a.host, nil
+			}
+			err = a.err
+			rest() // the first gave none: ask the others
+		case <-late:
+			late = nil
+			rest()
+		}
+	}
+	return topology{}, "", err
+}
+
+// keepSources is the sources after a search: those it found, and those it didn't while they've been missed for less
+// than sourceGrace (missed holds when each was first), as a source whose answer was lost on a weak link: it stays
+// listed, and its pages with it. One found again ends its wait, and with keepWaiting false, a search a person asked for,
+// what isn't found is gone. In the order of their names, the library last, and named (nameServers): a source kept is a
+// copy, which keeps its name and address as long as the same are found with it.
+func keepSources(found, held []*server, missed map[string]time.Time, keepWaiting bool) []*server {
+	out := slices.Clone(found)
+	here := map[string]bool{}
+	for _, s := range found {
+		here[s.key()] = true
+		delete(missed, s.key())
+	}
+	for _, s := range held {
+		k := s.key()
+		if here[k] {
+			continue
+		}
+		if !keepWaiting {
+			delete(missed, k)
+			continue
+		}
+		if since, waiting := missed[k]; !waiting {
+			missed[k] = time.Now()
+		} else if time.Since(since) >= sourceGrace {
+			delete(missed, k)
+			continue
+		}
+		c := *s
+		out = append(out, &c)
+	}
+	slices.SortFunc(out, func(a, b *server) int { // the same order each search
+		return cmp.Or(cmp.Compare(boolInt(a.Kind == kindLibrary), boolInt(b.Kind == kindLibrary)),
+			strings.Compare(a.base(), b.base()), strings.Compare(a.Host, b.Host))
+	})
+	nameServers(out)
+	return out
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // readLone accepts only one room at the same address that answered the search.
@@ -363,8 +579,10 @@ func nameServers(servers []*server) {
 		"room": true, "refresh": true, "view": true, "queue": true, "logo": true, "events": true, "spotify": true}
 	seen := map[string]int{}
 	for _, s := range servers {
-		if seen[s.Name]++; seen[s.Name] > 1 {
-			s.Name += " " + itoa(seen[s.Name])
+		s.own = s.base()
+		s.Name = s.own
+		if seen[s.own]++; seen[s.own] > 1 {
+			s.Name += " " + itoa(seen[s.own])
 		}
 		s.Slug = slug(s.Name)
 		for n := 2; slugs[s.Slug]; n++ {
@@ -410,7 +628,56 @@ func (h *household) setTopo(t topology) {
 	h.mu.Unlock()
 }
 
-// snapshot is the household as a page shows it, read again first when the grouping is older than topoAge.
+// reread reads the grouping from the player it's read from (master) and, when that one hasn't answered within
+// pageWait or gives none, from the other players too: the first that answers is the one it's read from from then on
+// (switchTo). It's kept only over the grouping it started from (from, when that was read): one kept meanwhile, as a
+// regrouping seen through, is newer. Those waiting for it (topoBusy) are let go when it's done.
+func (h *household) reread(master string, from time.Time) {
+	ctx, cancel := context.WithTimeout(context.Background(), lanDeadline)
+	defer cancel()
+	t, host, err := fastest(ctx, master, h.speakers(), pageWait)
+	h.mu.Lock()
+	if err == nil && h.topoAt.Equal(from) {
+		h.topo, h.topoAt = t, time.Now()
+		if host != h.player {
+			h.switchTo(host)
+		}
+	}
+	close(h.topoBusy)
+	h.topoBusy = nil
+	h.mu.Unlock()
+}
+
+// switchTo reads the household from the player at host from now on: its favorites and library are that player's,
+// as copies (a page may hold the others still). Under h.mu.
+func (h *household) switchTo(host string) {
+	log.Printf("reading the household from %s now: %s didn't answer first", host, h.player)
+	h.player, h.favorites = host, repoint(h.favorites, host)
+	servers := slices.Clone(h.servers)
+	repointLibrary(servers, host, h.favorites)
+	h.servers = servers
+}
+
+// repointLibrary has the library among servers served by the player the favorites are read from (fav; without them,
+// the player at host), as a copy where it was another's: a search's player may not be that one, nor a library kept
+// from before. In place: servers is a list of the household's own, no page's.
+func repointLibrary(servers []*server, host string, fav *server) {
+	i := slices.IndexFunc(servers, func(s *server) bool { return s.Kind == kindLibrary })
+	if i < 0 {
+		return
+	}
+	switch s := servers[i]; {
+	case fav != nil && (s.Host != fav.Host || s.Control != fav.Control):
+		c := *s
+		c.Host, c.Control, c.UDN = fav.Host, fav.Control, fav.UDN
+		servers[i] = &c
+	case fav == nil && host != "" && s.Host != host:
+		servers[i] = repoint(s, host)
+	}
+}
+
+// snapshot is the household as a page shows it: a grouping older than topoAge is read again, and waited for up to
+// the caller's wait.
 type snapshot struct {
 	Topo      topology
 	Models    map[string]string
@@ -421,30 +688,26 @@ type snapshot struct {
 	Player    string // the household's player, "ip:port": Spotify learns the household's account there
 }
 
-// Pages asking together share one read: the first reads, the others wait for it.
-func (h *household) snapshot(ctx context.Context) snapshot {
+// Pages asking together share one read: the first starts it, the others wait for it. A read is the household's own,
+// with its own limit (lanDeadline): a caller waits for it up to wait, then goes on with the grouping as it was, and the
+// read ends for the next one. A caller's ctx ending ends its wait alone.
+func (h *household) snapshot(ctx context.Context, wait time.Duration) snapshot {
 	h.mu.Lock()
 	stale, player, busy := time.Since(h.topoAt) > topoAge, h.player, h.topoBusy
-	mine := stale && player != "" && busy == nil
-	if mine {
-		h.topoBusy = make(chan struct{})
+	if stale && player != "" && busy == nil {
+		busy = make(chan struct{})
+		h.topoBusy = busy
+		go h.reread(player, h.topoAt)
 	}
 	h.mu.Unlock()
-	switch {
-	case mine:
-		t, err := readTopology(ctx, player)
-		h.mu.Lock()
-		if err == nil && len(t.Groups) > 0 {
-			h.topo, h.topoAt = t, time.Now()
-		}
-		close(h.topoBusy)
-		h.topoBusy = nil
-		h.mu.Unlock()
-	case stale && busy != nil:
+	if stale && busy != nil {
+		t := time.NewTimer(wait)
 		select {
 		case <-busy:
+		case <-t.C:
 		case <-ctx.Done():
 		}
+		t.Stop()
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()

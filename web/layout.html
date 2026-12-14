@@ -1,5 +1,5 @@
 {{define "top"}}<!doctype html>
-<html lang="en"{{with .Theme}} data-theme="{{.}}"{{end}} data-groups="{{.Groups}}" data-room="{{.RoomID}}">
+<html lang="en"{{with .Theme}} data-theme="{{.}}"{{end}} data-groups="{{.Groups}}" data-room="{{.RoomID}}"{{with .Read}} data-read="{{.}}"{{end}}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -122,7 +122,7 @@
 {{define "toggle"}}{{$does := "Play"}}{{if and .Playing .StopOnly}}{{$does = "Stop"}}{{else if .Playing}}{{$does = "Pause"}}{{end}}<button class="icon play{{if .Playing}} on-air{{end}}{{if .StopOnly}} stop-only{{end}}" name="do" value="toggle" title="{{$does}} · Space" aria-label="{{$does}}" aria-keyshortcuts="Space"{{if not .Can.Toggle}} disabled{{end}}>{{icon "play"}}{{icon "pause"}}{{icon "stop"}}</button>{{end}}
 
 {{/* Mute, then the volume a step down or up, with the level between: what the group's speakers are set to. */}}
-{{define "volume"}}<button class="icon flat mute{{if .Muted}} on{{end}}" name="do" value="mute" title="{{if .Muted}}Unmute{{else}}Mute{{end}} · ⇧⌘↓" aria-label="{{if .Muted}}Unmute{{else}}Mute{{end}}" aria-keyshortcuts="Shift+Meta+ArrowDown" aria-pressed="{{.Muted}}">{{icon "volume"}}{{icon "volume-off"}}</button><span class="step"><button class="icon flat" name="do" value="down" title="Volume down · ⌥↓" aria-label="Volume down" aria-keyshortcuts="Alt+ArrowDown">{{icon "minus"}}</button><span class="level" role="status" aria-label="Volume">{{if ge .Volume 0}}{{.Volume}}{{else}}–{{end}}</span><button class="icon flat" name="do" value="up" title="Volume up · ⌥↑" aria-label="Volume up" aria-keyshortcuts="Alt+ArrowUp">{{icon "plus"}}</button></span>{{end}}
+{{define "volume"}}<button class="icon flat mute{{if .Muted}} on{{end}}" name="do" value="mute" title="{{if .Muted}}Unmute{{else}}Mute{{end}} · ⇧⌘↓" aria-label="Mute" aria-keyshortcuts="Shift+Meta+ArrowDown" aria-pressed="{{.Muted}}">{{icon "volume"}}{{icon "volume-off"}}</button><span class="step"><button class="icon flat" name="do" value="down" title="Volume down · ⌥↓" aria-label="Volume down" aria-keyshortcuts="Alt+ArrowDown">{{icon "minus"}}</button><span class="level" role="status" aria-label="Volume">{{if ge .Volume 0}}{{.Volume}}{{else}}–{{end}}</span><button class="icon flat" name="do" value="up" title="Volume up · ⌥↑" aria-label="Volume up" aria-keyshortcuts="Alt+ArrowUp">{{icon "plus"}}</button></span>{{end}}
 
 {{/* The heart, with what plays: outlined while it isn't a Sonos favorite, filled in green while it is; hidden for
    what can't be one. It sends the page's one #save form. */}}
@@ -142,11 +142,11 @@
 
 {{/* Move to…, a panel over Now Playing as the rooms' is: from the icon left of the room's pill in the header, while a track
    of a queue plays and there are rooms outside the group. A room tapped takes the music and plays on from where it was;
-   the device then controls that room. Without a script too, as a form. */}}
+   the device then controls that room. Without a script too, as a form. The first room takes the focus as it opens. */}}
 {{define "move-panel"}}{{if .Move}}<div class="pop" id="move" popover role="dialog" aria-labelledby="move-title">
 <div class="pop-head"><h2 id="move-title">Move to…</h2>{{template "close" "move"}}</div>
 <form class="list" method="post" action="/move"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}">
-{{range .Move}}<div class="row room split"><button class="pick" name="to" value="{{.ID}}"><span class="art">{{icon .Icon}}</span><span class="txt"><span class="t">{{.Name}}</span>{{with .Model}}<span class="meta">{{.}}</span>{{end}}</span></button></div>
+{{range $i, $_ := .Move}}<div class="row room split"><button class="pick" name="to" value="{{.ID}}"{{if not $i}} autofocus{{end}}><span class="art">{{icon .Icon}}</span><span class="txt"><span class="t">{{.Name}}</span>{{with .Model}}<span class="meta">{{.}}</span>{{end}}</span></button></div>
 {{end}}</form>
 </div>
 {{end}}{{end}}
@@ -195,11 +195,11 @@
 
 {{/* The Sonos app's queue choices for an album, a playlist or a track, from its ⋮: a panel titled Queue, the four
    choices as rows under it, each with its glyph, as the rooms'; the script fills in the item and opens it; without
-   the script, the page with it open (?act=), and a way back. */}}
+   the script, the page with it open (?act=), and a way back. Play now takes the focus as it opens. */}}
 {{define "act-panel"}}{{if and .Entries (eq .Page "browse") (not .Fav)}}{{if .Act}}<dialog class="pop ask act" open aria-labelledby="act-title">{{else}}<div class="pop act" id="act" popover role="dialog" aria-labelledby="act-title">{{end}}
 <div class="pop-head"><h2 id="act-title">Queue</h2>{{if .Act}}<a class="close" href="{{.ActBack}}" title="Close · Esc" aria-label="Close">{{icon "close"}}</a>{{else}}{{template "close" "act"}}{{end}}</div>
 <form class="list acts" method="post" action="/queue/add"><input type="hidden" name="back" value="{{.ActBack}}"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="n" value="{{if .Act}}{{.ActN}}{{end}}"><input type="hidden" name="src" value="{{.Slug}}"><input type="hidden" name="level" value="{{.Level}}"><input type="hidden" name="id" value="{{with .Act}}{{.ID}}{{end}}"><input type="hidden" name="track" value="{{with .Act}}{{if .Container}}0{{else}}1{{end}}{{end}}"><input type="hidden" name="title" value="{{with .Act}}{{.Title}}{{end}}">
-<button class="row" name="how" value="now"><span class="art">{{icon "play"}}</span><span class="txt"><span class="t">Play now</span></span></button>
+<button class="row" name="how" value="now" autofocus><span class="art">{{icon "play"}}</span><span class="txt"><span class="t">Play now</span></span></button>
 <button class="row" name="how" value="next"><span class="art">{{icon "queue-next"}}</span><span class="txt"><span class="t">Play next</span></span></button>
 <button class="row" name="how" value="end"><span class="art">{{icon "playlist-add"}}</span><span class="txt"><span class="t">Add to end of queue</span></span></button>
 <button class="row" name="how" value="replace"><span class="art">{{icon "playlist-play"}}</span><span class="txt"><span class="t">Replace queue</span></span></button>

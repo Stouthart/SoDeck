@@ -181,7 +181,8 @@
     flag(".play", "stop-only", s.playing && !!s.stopOnly);
     label(".play", !s.playing ? "Play" : s.stopOnly ? "Stop" : "Pause", "Space");
     flag(".mute", "on", s.muted);
-    label(".mute", s.muted ? "Unmute" : "Mute", "⇧⌘↓");
+    // A switch keeps its name, its state is pressed or not; what a tap does now is the tooltip's.
+    each(".mute", e => { e.title = (s.muted ? "Unmute" : "Mute") + " · ⇧⌘↓"; });
     // What the speaker takes now: the rest grays out, as the TV input's Pause, Previous and Next; the play mode is the
     // queue's alone. A state without it (an older Deck) leaves every button as it is.
     const can = s.can || {};
@@ -197,8 +198,11 @@
     each(".shuffle", e => e.setAttribute("aria-pressed", s.shuffle));
     flag(".repeat", "on", !!s.repeat);
     flag(".repeat", "one", s.repeat === "one");
-    each(".repeat", e => e.setAttribute("aria-pressed", !!s.repeat));
-    hearts(s.heart);
+    each(".repeat", e => {
+      e.setAttribute("aria-pressed", !!s.repeat);
+      e.title = (s.repeat === "one" ? "Repeat one" : "Repeat") + " · ⌥R";
+    });
+    if (!heartBusy) hearts(s.heart); // a tap's heart stays until its answer
     tick();
   }
 
@@ -297,10 +301,14 @@
     return reading;
   }
 
-  // restRemovals: the queue's ⊖ rest (busy) while a removal is on its way, on a page read again meanwhile too.
+  // restRemovals: the queue's ⊖ rest (busy) while a removal is on its way, on a page read again meanwhile too. A
+  // resting ⊖ can't keep the focus: its row's Play takes it.
   function restRemovals(m, busy) {
     m.classList.toggle("busy-x", busy);
-    for (const x of m.querySelectorAll("form[action='/queue/jump'] .x")) x.disabled = busy;
+    for (const x of m.querySelectorAll("form[action='/queue/jump'] .x")) {
+      if (busy && x === document.activeElement) x.closest(".row").querySelector(".pick")?.focus();
+      x.disabled = busy;
+    }
   }
 
   async function readPage() {
@@ -324,8 +332,9 @@
       cancelSeek();
       const seen = m.querySelectorAll(transientNote);
       const focused = document.activeElement === m; // by Skip to content: the new main takes it, where it is
+      const refocus = keep(m);
       m.replaceWith(document.adoptNode(n));
-      const host = fitNotes(n);
+      const host = n.querySelector(".now-notes") || n;
       for (const x of n.querySelectorAll(transientNote)) fade(x);
       for (const x of [...seen].reverse()) { // keep the old notes' place and time, including a one-shot Spotify error
         const head = x.closest("#spotify") && n.querySelector("#spotify .head");
@@ -333,6 +342,7 @@
         else host.prepend(x);
       }
       if (focused) n.focus({ preventScroll: true });
+      else refocus(n);
       document.querySelector(".bar h1").replaceWith(document.adoptNode(h));
       for (const sel of [".side-body", ".bar .chips", ".bar .actions"]) {
         const o = document.querySelector(sel), x = d.querySelector(sel);
@@ -399,7 +409,9 @@
   const open = () => { // the page's own room, whatever another tab chose since
     const room = document.documentElement.dataset.room;
     if (es || !room || !document.querySelector(".dock, .now-page")) return;
-    const src = es = new EventSource("/events?" + new URLSearchParams({ room }));
+    // since: the page's own reading, which an older one of the stream's would only set back
+    const since = document.documentElement.dataset.read ?? 0;
+    const src = es = new EventSource("/events?" + new URLSearchParams({ room, since }));
     src.onmessage = e => {
       if (es !== src) return;
       let s;
@@ -429,11 +441,6 @@
   const transientNote = ".note:not(.standing)";
   // noteTime is how long a one-shot note stays, as Courant's.
   const noteTime = 10000;
-  function fitNotes(main) {
-    const box = main.querySelector(".now-notes"), cover = main.querySelector(".cover-fit");
-    if (box && cover) cover.prepend(box);
-    return box || main;
-  }
   // fade lets a note go after noteTime: faded first (going), then gone once it has, the fade's length style.css's.
   function fade(n) {
     clearTimeout(n.timer); // either stage of an earlier text's
@@ -486,6 +493,45 @@
     }
   }
 
+  // A control the keyboard reaches; what kind it is (its tag, first class, name and form), and the item it's for: a
+  // link's address, a button's value (a track's place before its id left out: the id stays), in the queue, whose
+  // values are places, its row's text (title, artist, length, format); a field's none (its value is what changes).
+  const stop = "a[href], button:not(:disabled), input:not([type=hidden])";
+  const kind = x => [x.localName, x.classList[0], x.name, x.getAttribute("form")].join(" ");
+  const itemOf = x => x.localName === "input" ? ""
+    : x.name === "n" ? x.closest(".row")?.querySelector(".txt")?.textContent
+    : x.getAttribute("href") ?? x.value.replace(/^\d+ /, "");
+
+  // keep notes the control in main the keyboard is on, for main read anew; what it returns puts the focus there in
+  // the new main (n): on the same kind of control for the same item, the same one of them where there are more (a
+  // track twice in the queue), else on the control now at its place.
+  const keep = m => {
+    const had = document.activeElement;
+    if (had === m || !m.contains(had)) return () => {};
+    const k = kind(had), i = itemOf(had), like = all => all.filter(x => kind(x) === k && itemOf(x) === i);
+    const old = [...m.querySelectorAll(stop)], at = old.indexOf(had), nth = like(old).indexOf(had);
+    return n => {
+      const all = [...n.querySelectorAll(stop)], same = like(all);
+      (same[nth] ?? same.at(-1) ?? all[at])?.focus({ preventScroll: true });
+    };
+  };
+
+  // leave moves the focus off row, about to go, as the keyboard had it there: to the same kind of control in the
+  // next row (the last row's: the one before), else to that row's first; with no row left, to main, as Skip to
+  // content has it. It gives the row back.
+  const leave = row => {
+    const had = document.activeElement;
+    if (row.contains(had)) {
+      let to;
+      for (const r of [row.nextElementSibling, row.previousElementSibling]) {
+        const all = r?.matches(".row") ? [...r.querySelectorAll(stop)] : [];
+        if ((to = all.find(x => kind(x) === kind(had)) ?? all[0])) break;
+      }
+      (to ?? row.closest("main")).focus();
+    }
+    return row;
+  };
+
   // The player's buttons, the heart, a track or favorite, a queue's track: in place. The heart turns at once, then
   // shows the favorites as Deck read them after the save, or as it was when it failed. Other forms (a room,
   // grouping, the view, Settings) still bring a new page.
@@ -501,7 +547,7 @@
       if (queueRemoving) return;
       queueRemoving = true;
       const m = document.querySelector("main");
-      b.closest(".row").remove();
+      leave(b.closest(".row")).remove();
       restRemovals(m, true);
       try {
         await send(b.formAction, fields, null);
@@ -518,7 +564,7 @@
       const id = b.value;
       if (gone.has(id)) return;
       gone.add(id);
-      b.closest(".row").remove();
+      leave(b.closest(".row")).remove();
       await send(f.action, fields, null);
       gone.delete(id);
       reread();
@@ -904,7 +950,5 @@
     }, seekHold);
   });
 
-  const main = document.querySelector("main");
-  if (main) fitNotes(main);
   each(transientNote, fade); // what a form said, as the page came
 })();
