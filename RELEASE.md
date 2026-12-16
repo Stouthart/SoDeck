@@ -1,8 +1,16 @@
-<!-- 4.1 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 4.2 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 4.2 - December 2026
+
+- **Container image:** SoDeck as a Docker image, for `linux/amd64`, `linux/arm64` and `linux/arm/v7`, at `ghcr.io/stouthart/sodeck`. It runs on the host's network, as a user without rights, with its data in a volume; the README's Docker section says how.
+- **A track a SoPlay room couldn't play** no longer looks merely stopped: Now Playing says `Couldn't play that` in the warning color where the format goes; SoPlay's own screen says why, where the error told it.
+- **No focus ring after a tap:** Move to…, a ⋮'s choices and the question before grouping a room open with the focus on their title, which shows no ring, so Tab goes on inside them.
+
+Upgrading from 4.1: nothing to do.
 
 ## 4.1 - December 2026
 

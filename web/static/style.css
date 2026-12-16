@@ -1079,6 +1079,9 @@ input[type="file"]::file-selector-button {
   overflow-wrap: anywhere;
 }
 
+/* The title starts Tab inside the panel without highlighting a choice. */
+.pop-head h2[autofocus]:focus-visible { outline: none; }
+
 .close {
   display: grid;
   flex: none;

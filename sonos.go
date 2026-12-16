@@ -244,6 +244,7 @@ type nowPlaying struct {
 	OutputWarn      bool   // and that it resamples
 	OutputName      string // and the name Android has for what it plays to; "" where it tells none
 	OutputDry       string // and how many times it ran out of sound in this track, "2 underruns"; "" for none (loneDry)
+	PlayFailed      bool   // a room on its own couldn't play its track: Format says so (loneFailed), in the warning color
 	Elapsed, Length int
 	Index           int    // its place in the queue, from 1
 	Key             string // the track in short (trackKeys), by which a list of tracks knows it; "" for none
@@ -391,11 +392,11 @@ func (k *slow) read(ctx context.Context, g room, key string, now *nowPlaying) ma
 // kept, a watcher's, spares it the play mode and the transport actions while they hold; nil: asked with the rest.
 func readNow(ctx context.Context, g room, names map[string]string, model string, full bool, kept *slow) nowPlaying {
 	now := nowPlaying{Room: g.Name, Can: canAll, Sleep: -1}
-	var state string
+	var state, status string
 	var stateErr error
 	var acts map[string]bool
 	var wg sync.WaitGroup
-	wg.Go(func() { state, stateErr = transportState(ctx, g) })
+	wg.Go(func() { state, status, stateErr = transportInfo(ctx, g) })
 	wg.Go(func() { now.Volume = volume(ctx, g) })
 	wg.Go(func() { now.Muted = muted(ctx, g) })
 	if full && kept == nil {
@@ -491,6 +492,9 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 		now.Format = loneFormat(now.Format, pos[5])
 		now.Output, now.OutputName, now.OutputWarn = loneOutput(pos[5], pos[6], pos[7], pos[9])
 		now.OutputDry = loneDry(pos[8])
+		if status == "ERROR_OCCURRED" { // in place of the format, as on its own screen, which also says why
+			now.Format, now.Lossless, now.PlayFailed = loneFailed, false, true
+		}
 	}
 	if acts != nil {
 		seeks := acts["X_DLNA_SeekTime"] && now.Length > 0
@@ -586,6 +590,10 @@ func loneOutput(source, out, direct, name string) (text, to string, warn bool) {
 	}
 	return text, strings.TrimSpace(name), warn
 }
+
+// loneFailed is what Now Playing says, where the format goes, when a room on its own couldn't play its track: its own
+// screen's words, which go on with the reason there. A speaker's status isn't read for it.
+const loneFailed = "Couldn't play that"
 
 // loneDry is how many times a room on its own's output ran out of sound in the track that plays, in the screen's
 // words: "1 underrun", "2 underruns"; "" for none, or where the device doesn't tell.

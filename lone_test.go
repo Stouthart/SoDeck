@@ -641,3 +641,57 @@ func TestLoneDry(t *testing.T) {
 		}
 	}
 }
+
+// A room on its own that couldn't play its track (CurrentTransportStatus ERROR_OCCURRED) says so where the format goes,
+// in the warning color, as its own screen does: in what's read, in the stream's state and on the page. OK, or a device
+// that tells no status, shows the format; a speaker's status isn't read for it.
+func TestLoneTrackFailed(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	const uri = "http://192.168.8.2:9790/a.flac"
+	doc := `<DIDL-Lite><item><title>Song</title><res protocolInfo="http-get:*:audio/flac:*" sampleFrequency="44100" ` +
+		`bitsPerSample="16">` + uri + `</res></item></DIDL-Lite>`
+	var status atomic.Pointer[string]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, action, _ := strings.Cut(strings.Trim(r.Header.Get("SOAPACTION"), `"`), "#")
+		out := map[string]string{
+			"GetTransportInfo": "<CurrentTransportState>STOPPED</CurrentTransportState>" + *status.Load(),
+			"GetPositionInfo": "<Track>1</Track><TrackMetaData>" + esc(doc) + "</TrackMetaData>" +
+				"<TrackURI>" + uri + "</TrackURI>",
+		}[action]
+		w.Write(reply("AVTransport", action, out))
+	}))
+	defer srv.Close()
+	host := srv.Listener.Addr().String()
+	tpl := newWeb(newHousehold(), testStore(t), pollDefault).tpl
+	const failed = `<span class="warn">Couldn&#39;t play that</span></p>`
+	for _, c := range []struct {
+		status string
+		lone   bool
+		failed bool
+	}{
+		{"ERROR_OCCURRED", true, true},
+		{"OK", true, false},
+		{"", true, false},
+		{"ERROR_OCCURRED", false, false}, // a speaker's
+	} {
+		told := ""
+		if c.status != "" {
+			told = "<CurrentTransportStatus>" + c.status + "</CurrentTransportStatus>"
+		}
+		status.Store(&told)
+		n := readNow(t.Context(), room{ID: host, Host: host, Own: host, Lone: c.lone}, nil, "SoPlay", false, nil)
+		want := "FLAC 44.1 kHz 16-bit"
+		if c.failed {
+			want = loneFailed
+		}
+		if n.Failed || n.Title != "Song" || n.Format != want || n.PlayFailed != c.failed || n.Lossless == c.failed ||
+			stateOf(n).PlayFail != c.failed || stateOf(n).Format != want {
+			t.Errorf("%q, lone %t: %+v, %v", c.status, c.lone, n, n.err)
+		}
+		var b strings.Builder
+		v := view{Page: "now", HasRoom: true, RoomID: "LOCAL", Step: 2, Now: n}
+		if err := tpl.ExecuteTemplate(&b, "now", v); err != nil || strings.Contains(b.String(), failed) != c.failed {
+			t.Errorf("%q, lone %t: the page says it failed: %t, want %t (%v)", c.status, c.lone, !c.failed, c.failed, err)
+		}
+	}
+}

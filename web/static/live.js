@@ -147,12 +147,14 @@
     text(".dock .meta", by);
     each(".now-page .by", e => { e.textContent = by; e.hidden = !by; });
     each(".now-page .src", e => {
-      // The source and the format (green when lossless), with a dot between the two.
+      // The source and the format (green when lossless), with a dot between the two; in the format's place, in the
+      // warning color, that a room on a phone couldn't play its track.
       const [src, fmt] = e.children;
       e.hidden = !s.source && !s.format;
       src.textContent = s.source + (s.source && s.format ? " · " : "");
       fmt.textContent = s.format;
       fmt.classList.toggle("good", s.lossless);
+      fmt.classList.toggle("warn", !!s.playFailed);
     });
     each(".now-page .dev", e => {
       // For a room on a phone, on a line of its own: what its output does (green at the track's own rate, in the
@@ -679,7 +681,7 @@
     if (k !== "Escape" && document.querySelector("dialog[open], #clear:popover-open")) return;
     let act = null;
     if (!cmd && !alt && !shift) {
-      if (k === "Space" && !e.target.closest("button, a") && allowed("toggle") &&
+      if (k === "Space" && !e.target.closest("button, a, .pop") && allowed("toggle") &&
           document.querySelector(transport)) act = () => { if (!e.repeat) press("toggle"); };
       else if (k === "Escape") { // an open panel or question closes first; then up a level
         const open = document.querySelector(":popover-open, dialog[open]");

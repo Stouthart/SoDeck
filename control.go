@@ -83,11 +83,18 @@ func avtSlow(ctx context.Context, host, action, args string, names ...string) ([
 }
 
 func transportState(ctx context.Context, g room) (string, error) {
-	out, err := avt(ctx, g.Host, "GetTransportInfo", "", "CurrentTransportState")
+	s, _, err := transportInfo(ctx, g)
+	return s, err
+}
+
+// transportInfo is g's play state, such as PLAYING, and its status: ERROR_OCCURRED where its track couldn't be played,
+// as a room on its own tells it, else OK, or "" from a device that doesn't say. The same request as the state alone.
+func transportInfo(ctx context.Context, g room) (state, status string, err error) {
+	out, err := avt(ctx, g.Host, "GetTransportInfo", "", "CurrentTransportState", "CurrentTransportStatus")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return out[0], nil
+	return out[0], out[1], nil
 }
 
 // toggle pauses what plays, else plays: the state is read right before, never trusted from an earlier page.

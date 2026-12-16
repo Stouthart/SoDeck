@@ -10,7 +10,7 @@
 {{else}}{{with .Now}}<div class="cover-fit"><div class="now-notes">{{template "notes" $}}</div>{{template "cover" .Cover}}</div>
 <h2{{if .Failed}} class="warn"{{end}}>{{if .Failed}}{{.Room}} isn't answering{{else}}{{.Title}}{{end}}</h2>
 <p class="meta by"{{if not (join2 .By .Album)}} hidden{{end}}>{{join2 .By .Album}}</p>
-<p class="meta src"{{if not (or .Source .Format)}} hidden{{end}}><span>{{.Source}}{{if and .Source .Format}} · {{end}}</span><span{{if .Lossless}} class="good"{{end}}>{{.Format}}</span></p>
+<p class="meta src"{{if not (or .Source .Format)}} hidden{{end}}><span>{{.Source}}{{if and .Source .Format}} · {{end}}</span><span{{if .PlayFailed}} class="warn"{{else if .Lossless}} class="good"{{end}}>{{.Format}}</span></p>
 <p class="meta dev"{{if not (or .Output .OutputDry)}} hidden{{end}}><span class="{{if .OutputWarn}}warn{{else}}good{{end}}">{{.Output}}</span><span>{{with .OutputName}} · {{.}}{{end}}</span><span>{{if and .Output .OutputDry}} · {{end}}</span><span class="warn">{{.OutputDry}}</span></p>
 <p class="meta sleep"{{if le .Sleep 0}} hidden{{end}}><a href="{{$.RoomsLink}}#sleep">Stops in <span>{{if gt .Sleep 0}}{{.Sleep}}{{end}}</span> min</a></p>
 <progress value="{{.Elapsed}}" max="{{or .Length 1}}"{{if .Length}} aria-hidden="true"{{else}} hidden{{end}}></progress>

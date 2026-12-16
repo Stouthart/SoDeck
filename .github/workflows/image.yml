@@ -1,0 +1,119 @@
+# The container image: built on a version tag (4.2, 4.3, ...) and pushed to ghcr.io/<owner>/sodeck as 4.2, 4 and
+# latest, for linux/amd64, linux/arm64 and linux/arm/v7. Run by hand it builds only, or with the box ticked pushes the
+# tag "test". Only the runner's own git and Docker are used: no third-party action, so nothing here to pin or to trust.
+
+name: Image
+
+on:
+  push:
+    tags: ["[0-9]*.[0-9]*"]
+  workflow_dispatch:
+    inputs:
+      push:
+        description: Push the image as the tag test, instead of only building it
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    env:
+      PLATFORMS: linux/amd64,linux/arm64,linux/arm/v7
+    steps:
+      - name: Source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q src
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          GIT_AUTH_HEADER="Authorization: basic $auth" \
+            git -C src --config-env=http.https://github.com/.extraHeader=GIT_AUTH_HEADER \
+              fetch --no-tags --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git -C src checkout -q --detach FETCH_HEAD
+
+      - name: Builder
+        run: docker buildx create --name sodeck --driver docker-container --use
+
+      # The image for this runner's platform is started once before anything is pushed, on the host's network as it
+      # is meant to run: it answers with its version, runs as the user it should, keeps its key, sealed settings and a
+      # logo in its volume, readable by that user alone, has the certificates for HTTPS, stops cleanly on SIGTERM, and
+      # a new container on the same volume opens the settings and serves the logo. There are no speakers here.
+      - name: Smoke test
+        working-directory: src
+        run: |
+          set -eu
+          version="$(sed -n 's/^const version = "\(.*\)"$/\1/p' main.go)"
+          docker buildx build --platform linux/amd64 --load -t sodeck:smoke .
+          docker volume create sodeck-smoke >/dev/null
+          docker run -d --name sodeck-smoke --network host -v sodeck-smoke:/data sodeck:smoke
+          up=""
+          for _ in $(seq 1 30); do
+            if curl -fs -o /dev/null http://127.0.0.1:8788/; then up=yes; break; fi
+            sleep 1
+          done
+          [ -n "$up" ] || { docker logs sodeck-smoke; echo "it doesn't answer" >&2; exit 1; }
+          curl -fsS http://127.0.0.1:8788/ | grep -qF "SoDeck $version" || { echo "the page doesn't say SoDeck $version" >&2; exit 1; }
+          [ "$(docker inspect -f '{{.Config.User}}' sodeck-smoke)" = 65532:65532 ] || { echo "not the user it should be" >&2; exit 1; }
+          printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="4" cy="4" r="4"/></svg>' > /tmp/smoke.svg
+          code="$(curl -s -o /dev/null -w '%{http_code}' -H 'Sec-Fetch-Site: same-origin' \
+            -F 'logo=@/tmp/smoke.svg;type=image/svg+xml' http://127.0.0.1:8788/settings/logo)"
+          [ "$code" = 303 ] || { docker logs sodeck-smoke; echo "the logo gave $code, not 303" >&2; exit 1; }
+          # Each file in the volume, its mode and owner: the folder, the key and the settings for user 65532 alone.
+          docker cp sodeck-smoke:/data - | tar -tvf - > /tmp/smoke.list
+          grep -Eq '^drwx------ 65532/65532 .* data/$' /tmp/smoke.list || { cat /tmp/smoke.list; echo "the data folder isn't for user 65532 alone" >&2; exit 1; }
+          for f in seal.key settings.json; do
+            grep -Eq "^-rw------- 65532/65532 .* data/$f\$" /tmp/smoke.list || { cat /tmp/smoke.list; echo "no $f for user 65532 alone" >&2; exit 1; }
+          done
+          grep -Eq ' data/logo-[^ ]*\.svg$' /tmp/smoke.list || { cat /tmp/smoke.list; echo "no logo in the volume" >&2; exit 1; }
+          certs="$(docker cp sodeck-smoke:/etc/ssl/certs/ca-certificates.crt - | tar -xOf - | grep -c 'BEGIN CERTIFICATE')"
+          [ "$certs" -ge 100 ] || { echo "only $certs certificates for HTTPS" >&2; exit 1; }
+          # SIGTERM, then 5 seconds at most for requests: Docker's own 10 would end it with SIGKILL, exit code 137.
+          start="$(date +%s)"
+          docker stop sodeck-smoke >/dev/null
+          took=$(($(date +%s) - start))
+          code="$(docker inspect -f '{{.State.ExitCode}}' sodeck-smoke)"
+          [ "$code" = 0 ] && [ "$took" -le 6 ] || { docker logs sodeck-smoke; echo "stopped in ${took}s with $code" >&2; exit 1; }
+          docker rm sodeck-smoke >/dev/null
+          docker run -d --name sodeck-smoke --network host -v sodeck-smoke:/data sodeck:smoke
+          up=""
+          for _ in $(seq 1 30); do
+            if curl -fs -o /tmp/smoke.logo http://127.0.0.1:8788/logo; then up=yes; break; fi
+            sleep 1
+          done
+          [ -n "$up" ] || { docker logs sodeck-smoke; echo "no logo from the new container" >&2; exit 1; }
+          cmp -s /tmp/smoke.svg /tmp/smoke.logo || { echo "the new container's logo isn't the one uploaded" >&2; exit 1; }
+          if docker logs sodeck-smoke 2>&1 | grep -F 'set aside'; then echo "the new container couldn't open the settings" >&2; exit 1; fi
+          echo "smoke test passed: SoDeck $version as 65532, key, settings and logo kept, $certs certificates, stopped in ${took}s"
+
+      - name: Log in
+        if: github.event_name == 'push' || inputs.push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build
+        working-directory: src
+        run: |
+          set -eu
+          image="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          version="$(sed -n 's/^const version = "\(.*\)"$/\1/p' main.go)"
+          tags=""
+          push=""
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # a tag is a version: it must be the one the program says, or a wrong image would carry the name
+            [ "$GITHUB_REF_NAME" = "$version" ] || { echo "tag $GITHUB_REF_NAME, but main.go says $version" >&2; exit 1; }
+            tags="-t $image:$version -t $image:${version%%.*} -t $image:latest"
+            push=--push
+          elif [ "${{ inputs.push }}" = true ]; then
+            tags="-t $image:test"
+            push=--push
+          fi
+          # shellcheck disable=SC2086 # the tags are words on purpose
+          docker buildx build --platform "$PLATFORMS" $tags $push --provenance=false \
+            --build-arg "VERSION=$version" --build-arg "REVISION=$(git rev-parse HEAD)" \
+            --build-arg "CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" .

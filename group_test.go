@@ -766,3 +766,30 @@ func TestGroupIntent(t *testing.T) {
 		t.Errorf("a room in the group, joined again: %s", took)
 	}
 }
+
+// TestQueueAndGroupFocusTitle: start inside the panel for Tab, without putting the ring on a choice.
+func TestQueueAndGroupFocusTitle(t *testing.T) {
+	tpl := newWeb(newHousehold(), testStore(t), pollDefault).tpl
+	popover := view{Page: "browse", Entries: []entry{{}}}
+	dialog := view{Page: "browse", Entries: []entry{{}}, Act: &entry{}} // without the script
+	for _, v := range []view{popover, dialog} {
+		var b strings.Builder
+		if err := tpl.ExecuteTemplate(&b, "act-panel", v); err != nil {
+			t.Fatal(err)
+		}
+		page := b.String()
+		if !strings.Contains(page, `<h2 id="act-title" tabindex="-1" autofocus>Queue</h2>`) ||
+			strings.Count(page, " autofocus") != 1 {
+			t.Errorf("Queue's title isn't its only initial focus target (script: %t)", v.Act == nil)
+		}
+	}
+	var b strings.Builder
+	v := view{Ask: &ask{ID: "RINCON_K", Name: "Kitchen", Group: "Living Room"}}
+	if err := tpl.ExecuteTemplate(&b, "ask", v); err != nil {
+		t.Fatal(err)
+	}
+	if q := b.String(); !strings.Contains(q, `<h2 id="ask-title" tabindex="-1" autofocus>Group Kitchen?</h2>`) ||
+		strings.Count(q, " autofocus") != 1 {
+		t.Error("the Group question's title isn't its only initial focus target")
+	}
+}

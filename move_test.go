@@ -727,8 +727,10 @@ func TestMoveIcon(t *testing.T) {
 	f.uri, f.track = "x-file-cifs://nas/music/a.flac", 2
 	f.mu.Unlock()
 	page := get()
+	// The title, not a room, starts inside the panel for Tab without a ring after a tap.
 	for _, want := range []string{`popovertarget="move"`, `title="Move to… · ⌥⇧M"`, `id="move"`, `action="/move"`,
-		`<button class="pick" name="to" value="RINCON_K" autofocus>`, `<input type="hidden" name="room" value="RINCON_L">`} {
+		`<h2 id="move-title" tabindex="-1" autofocus>Move to…</h2>`,
+		`<button class="pick" name="to" value="RINCON_K">`, `<input type="hidden" name="room" value="RINCON_L">`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("Now Playing lacks %q", want)
 		}
