@@ -1,4 +1,4 @@
-<!-- 4.2 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 4.3 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # SoDeck, a web player for Sonos rooms
 
@@ -6,7 +6,7 @@ A player in one binary: it finds your **Sonos** rooms and your **UPnP music serv
 
 <p align="center"><img src="docs/screenshot-mac.png" width="800" alt="SoDeck installed in the Dock on a Mac, in dark mode: the sidebar with Rooms, the Kitchen, an Era 300, the Living Room, a Beam Ultra, chosen, and a Legion Tab that runs SoPlay, its owner's name blurred; Sources, with Favorites, MinimServer, chosen, the Music library and Spotify with its account name blurred; Settings, SoDeck 4.2, at the sidebar's foot; then MinimServer's Artist level, with a back arrow, its title and its count, 104, and the view button at the header's end, above covers six across, each with its artist's name below; and at the foot the player, with a small cover and the track that plays, its artists and album, Previous, Pause, Next, a capsule of Mute, minus, the volume at 20 and plus, and the heart, filled in green"></p>
 
-This is **version 4.2**. The [release notes](RELEASE.md) list each version's highlights.
+This is **version 4.3**. The [release notes](RELEASE.md) list each version's highlights.
 
 ## What it does
 
@@ -96,7 +96,7 @@ Then open `http://<the machine>:8788`.
 - **The data** is the settings, the key that seals them, the logo and the cover copies, all in `/data`; the key and the settings are readable by user 65532 alone. A volume Docker makes has the right owner and is for that user alone; a folder of your own needs `chown 65532:65532` first.
 - **HTTPS**, which installing the app needs: mount a folder with the certificate and the key, readable by user 65532, and name them, as in `-v /path/to/certs:/certs:ro … ghcr.io/stouthart/sodeck -cert /certs/home.crt -key /certs/home.key`. Mount the folder rather than the files: a certificate renewed in it is then read by itself (see [Certificate](#certificate)).
 - **The time zone** of the log is UTC unless you give one: `-e TZ=Europe/Amsterdam`.
-- **Updating** is pulling the newer image and starting the container from it; the volume keeps everything. `:4` follows the 4.x versions, a full version such as `:4.2` stays where it is.
+- **Updating** is pulling the newer image and starting the container from it; the volume keeps everything. `:4` follows the 4.x versions, a full version such as `:4.3` stays where it is.
 
 With Docker Compose:
 

@@ -1379,12 +1379,39 @@ p.label { margin: 0 0 8px; }
 }
 
 /* Below four tiles across (597px, a tablet upright), where the header's row is short: the room's pill is its glyph
-   alone, round as the header's icons, its name kept for a screen reader (and shown in the rooms panel it opens).
-   The trail keeps the level above, in the room the pill's name left, but starts without SoDeck (.phone.wide,
-   the name and its ›): it never gives way, and would leave "SoDeck › Ro…" of Room settings. */
+   alone, round as the header's icons, its name kept for a screen reader (and shown in the rooms panel it opens). The
+   trail keeps the level above, in the room the pill's name left. Where none is above, a page its tabs name shows SoDeck
+   alone, in green, with its count where that fits too: the tab says where you are (the page's name is kept for a screen
+   reader). Now Playing and Settings show SoDeck before their own name, as "SoDeck › Settings", where all of it fits,
+   else their own name alone: the trail is then a line of text that breaks only after the ›, one line high, showing its
+   last line, so SoDeck never gives way to "S…". Room settings keeps its own name, which gives way to the room's after
+   it. */
 @container (max-width: 596.98px) {
   .phone.wide { display: none; }
   h1 .sep.phone + .title { margin-left: 0; }
   .where { width: 40px; padding: 0; justify-content: center; }
   .where .rn { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .bar:has(.chips) h1:has(> .brand) {
+    display: block;
+    height: 1lh;
+    overflow: hidden;
+    white-space: normal;
+    text-overflow: ellipsis;
+  }
+  .bar:has(.chips) h1:has(> .brand) > * { white-space: nowrap; }
+  .bar:has(.chips) h1 > .brand { display: inline; }
+  .bar:has(.chips) h1 > .brand::after { content: " "; font-size: 15px; white-space: normal; } /* the count's 4px */
+  .bar:has(.chips) h1 > .brand ~ .count { margin-left: 0; }
+  .bar:has(.chips) h1 > .brand ~ .title { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .bar:not(:has(.chips)) h1:has(> .brand):not(:has(> .count)) {
+    display: block;
+    height: 1lh;
+    overflow: hidden;
+    align-content: unsafe end;
+    white-space: normal;
+    text-overflow: ellipsis;
+  }
+  .bar:not(:has(.chips)) h1:has(> .brand):not(:has(> .count)) > * { white-space: nowrap; }
+  .bar:not(:has(.chips)) h1:not(:has(> .count)) > :is(.brand, .sep.phone) { display: inline; }
+  .bar:not(:has(.chips)) h1:not(:has(> .count)) > .sep.phone::after { content: " "; white-space: normal; } /* .25em */
 }

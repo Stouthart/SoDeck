@@ -1,8 +1,12 @@
-<!-- 4.2 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 4.3 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 4.3 - December 2026
+
+- **SoDeck's name on a phone:** a source's page shows SoDeck in green, with its count where it fits too, as the source's tab says where you are. Now Playing and Settings show SoDeck before their own name, as `SoDeck › Settings`, where all of it fits, else their own name alone. The Queue, Room settings and the levels inside a source are as they were.
 
 ## 4.2 - December 2026
 
