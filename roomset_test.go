@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeSettings is a player's own settings as RenderingControl and DeviceProperties answer them; an EQ type it hasn't
@@ -113,7 +114,7 @@ func TestRoomSettings(t *testing.T) {
 	// Through the form: Speech off is its switch alone; the status light; out of range or unknown, refused.
 	h := newHousehold()
 	close(h.ready)
-	h.setTopo(topology{Groups: []room{x}, Rooms: []room{x}, GroupOf: map[string]string{x.ID: x.ID}})
+	h.setTopo(topology{Groups: []room{x}, Rooms: []room{x}, GroupOf: map[string]string{x.ID: x.ID}}, time.Now())
 	app := newWeb(h, testStore(t), pollDefault).routes()
 	for _, c := range []struct {
 		key, v string

@@ -506,7 +506,7 @@ func TestMoveGrouped(t *testing.T) {
 	h := newHousehold()
 	close(h.ready)
 	h.setTopo(topology{Groups: []room{m.tgt, m.src}, Rooms: []room{m.tgt, m.src, b},
-		GroupOf: map[string]string{m.tgt.ID: m.tgt.ID, m.src.ID: m.src.ID, b.ID: m.src.ID}})
+		GroupOf: map[string]string{m.tgt.ID: m.tgt.ID, m.src.ID: m.src.ID, b.ID: m.src.ID}}, time.Now())
 	m.app = newWeb(h, testStore(t), pollDefault).routes()
 	rec := post(m.app, "/move", b.ID, url.Values{"to": {"RINCON_K"}, "back": {"/now"}})
 	if note, _ := cookie(rec, "note"); note != "" || !m.tr.order("S:Pause", "K:Play", "S:BecomeCoordinatorOfStandaloneGroup") {

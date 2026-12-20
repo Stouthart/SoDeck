@@ -128,9 +128,9 @@
 <dt>⌥S ⌥R</dt><dd>Shuffle, Repeat, on Now Playing</dd>
 <dt>⌥⇧B</dt><dd>Save what plays to Favorites, or remove it</dd>
 <dt>⌥⇧J</dt><dd>Now Playing; again to close it</dd>
-<dt>⌥⇧Q</dt><dd>The queue, from Now Playing; again to close it</dd>
+<dt>⌥⇧Q</dt><dd>The queue; again to close it</dd>
 <dt>⌥⇧R</dt><dd>Rooms</dd>
-<dt>⌥⇧M</dt><dd>Move to…, on Now Playing: the music goes to another room</dd>
+<dt>⌥⇧M</dt><dd>Move to…: the music goes to another room</dd>
 <dt>⌃⌥R</dt><dd>Room settings, with the sidebar; again to close them</dd>
 <dt>⌥⇧H</dt><dd>Favorites, home</dd>
 <dt>⌃⌥P</dt><dd>Play all, on a level of tracks</dd>
@@ -139,6 +139,6 @@
 <dt>Esc</dt><dd>Close a panel, or go up a level or back</dd>
 </dl>
 </section>
-{{/* The version only without the sidebar, which has it at its foot. */}}<p class="copyright"><span class="phone">SoDeck {{version}} · </span>Copyright © 2026 Stouthart</p>
+{{/* The version, or a Sonos update, only without the sidebar, which has it at its foot. */}}<p class="copyright"><span class="phone">{{if .Update}}<span class="good">Sonos update available</span>{{else}}SoDeck {{version}}{{end}} · </span>Copyright © 2026 Stouthart</p>
 </main>
 {{template "bottom" .}}{{end}}

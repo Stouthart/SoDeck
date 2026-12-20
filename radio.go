@@ -109,19 +109,10 @@ func radioPublic(a netip.Addr) bool {
 
 var errNotPublic = errors.New("not a station on the internet")
 
-// ownAddr: a is an address of this machine's own, as its interfaces have them now; all are, while they can't be read.
+// ownAddr: a is an address of this machine's own (ownAddrs); all are, while its interfaces can't be read.
 func ownAddr(a netip.Addr) bool {
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return true
-	}
-	a = a.Unmap()
-	for _, ad := range addrs {
-		if p, err := netip.ParsePrefix(ad.String()); err == nil && p.Addr().Unmap() == a {
-			return true
-		}
-	}
-	return false
+	own, read := ownAddrs(a)
+	return own || !read
 }
 
 // radioClient is the internet's (spotify.go), dialing only what radioPublic allows, following up to five redirects.
@@ -152,23 +143,23 @@ func radioRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-// of is what the station uri plays sends: none while it's read (the first time, in the background), and none for a
-// link that gave none, until radioAgain has passed.
-func (rs *radios) of(uri string) stationAudio {
+// of is what the station uri plays sends: none while it's read (the first time, in the background; reading), and
+// none for a link that gave none, until radioAgain has passed.
+func (rs *radios) of(uri string) (audio stationAudio, reading bool) {
 	link := streamLink(uri)
 	if link == "" {
-		return stationAudio{}
+		return stationAudio{}, false
 	}
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if r, ok := rs.read[link]; ok && (r.audio.codec != "" || time.Since(r.at) < radioAgain) {
-		return r.audio
+		return r.audio, false
 	}
 	if !rs.busy[link] && len(rs.busy) < radioParallel {
 		rs.busy[link] = true
 		go rs.fill(link)
 	}
-	return stationAudio{}
+	return stationAudio{}, rs.busy[link]
 }
 
 func (rs *radios) fill(link string) {

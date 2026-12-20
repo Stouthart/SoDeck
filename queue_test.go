@@ -1,12 +1,15 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -172,7 +175,8 @@ func TestControlRefused(t *testing.T) {
 }
 
 // TestQueueReadFailureStays: a queue that couldn't be read says so in a standing note, which the script lets stay: a
-// note that fades would leave the page empty, and the empty queue's own line isn't there to take its place.
+// note that fades would leave the page empty, and the empty queue's own line isn't there to take its place. The page
+// is the queue's all the same, without a counter, so the stream's next one reads it again.
 func TestQueueReadFailureStays(t *testing.T) {
 	defer swapLAN(func(netip.Addr) bool { return true })() // the test server is on loopback: let it be asked
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
@@ -195,6 +199,82 @@ func TestQueueReadFailureStays(t *testing.T) {
 	}
 	if strings.Contains(body, "The queue is empty.") {
 		t.Error("the empty queue's line beside a queue that couldn't be read")
+	}
+	if !strings.Contains(body, `<main class="rows" id="main" tabindex="-1" data-queue="">`) {
+		t.Error("a queue that couldn't be read isn't marked as the queue's page: the stream's counter can't read it again")
+	}
+}
+
+// TestQueueShorterThanThePage: a page past the queue's end, as an open last page reads itself again after a removal
+// elsewhere took the queue from 101 tracks to 100, shows the queue's last page rather than "The queue is empty"; and
+// so it does when the queue shrinks on between those reads.
+func TestQueueShorterThanThePage(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	var mu sync.Mutex
+	var totals []int // the queue's length at each read, the last one kept
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_, action, _ := strings.Cut(strings.Trim(r.Header.Get("SOAPACTION"), `"`), "#")
+		if action != "Browse" {
+			rw.Write(reply("AVTransport", action, "<CurrentURI></CurrentURI>"))
+			return
+		}
+		_, from, _ := strings.Cut(string(b), "<StartingIndex>")
+		from, _, _ = strings.Cut(from, "<")
+		n, _ := strconv.Atoi(from)
+		mu.Lock()
+		total := totals[0]
+		if len(totals) > 1 {
+			totals = totals[1:]
+		}
+		mu.Unlock()
+		var items strings.Builder
+		for i := n; i < min(n+pageSize, total); i++ {
+			fmt.Fprintf(&items, `<item id="Q:0/%d" parentID="Q:0" restricted="true"><dc:title>Track %d</dc:title>`+
+				`<upnp:class>object.item.audioItem.musicTrack</upnp:class></item>`, i+1, i+1)
+		}
+		rw.Write(reply("ContentDirectory", "Browse", "<Result>"+esc(didlHead+items.String()+"</DIDL-Lite>")+
+			"</Result><NumberReturned>"+strconv.Itoa(max(min(n+pageSize, total)-n, 0))+"</NumberReturned><TotalMatches>"+
+			strconv.Itoa(total)+"</TotalMatches><UpdateID>7</UpdateID>"))
+	}))
+	defer srv.Close()
+	k := room{ID: "RINCON_K", Name: "Living Room", Host: srv.Listener.Addr().String(), Own: srv.Listener.Addr().String()}
+	h := newHousehold()
+	close(h.ready)
+	h.topo, h.topoAt = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}}, time.Now()
+	app := newWeb(h, testStore(t), pollDefault).routes()
+	for _, c := range []struct {
+		totals    []int
+		target    string
+		has, hasn []string
+	}{
+		{[]int{100}, "/queue?start=100", []string{">Track 1<", ">Track 100<"}, []string{"The queue is empty.", `class="pager"`}},
+		{[]int{200, 100}, "/queue?start=200", []string{">Track 1<", ">Track 100<"}, []string{"The queue is empty.", `class="pager"`}},
+		{[]int{150}, "/queue?start=200", []string{">Track 101<", ">Track 150<", `href="/queue" title="Previous page"`},
+			[]string{">Track 100<", "The queue is empty.", `title="Next page"`}},
+		{[]int{150}, "/queue?start=100", []string{">Track 101<", ">Track 150<", `href="/queue" title="Previous page"`},
+			[]string{">Track 100<", "The queue is empty.", `title="Next page"`}},
+		{[]int{0}, "/queue?start=100", []string{"The queue is empty."}, []string{`class="pager"`}},
+	} {
+		mu.Lock()
+		totals = c.totals
+		mu.Unlock()
+		req := httptest.NewRequest(http.MethodGet, c.target, nil)
+		req.AddCookie(&http.Cookie{Name: "room", Value: k.ID})
+		page := httptest.NewRecorder()
+		app.ServeHTTP(page, req)
+		body := page.Body.String()
+		body = body[strings.Index(body, "<main"):]
+		for _, s := range c.has {
+			if !strings.Contains(body, s) {
+				t.Errorf("%v tracks, %s: no %q in\n%.1500s", c.totals, c.target, s, body)
+			}
+		}
+		for _, s := range c.hasn {
+			if strings.Contains(body, s) {
+				t.Errorf("%v tracks, %s: %q in\n%.1500s", c.totals, c.target, s, body)
+			}
+		}
 	}
 }
 

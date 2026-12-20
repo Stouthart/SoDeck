@@ -3,13 +3,16 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/xml"
 	"errors"
+	"io"
 	"log"
 	"net"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,7 +21,8 @@ const (
 	// maxTitles: containers' titles remembered for the trail; past it, all are forgotten and learned anew.
 	maxTitles = 10000
 	rescanAge = 5 * time.Minute  // the rooms and servers are searched for again after this
-	topoAge   = 10 * time.Second // a page reads the grouping again after this, as it may change elsewhere
+	topoAge   = 10 * time.Second // a page reads the grouping again after this, as it may change elsewhere,
+	topoSafe  = time.Minute      // or after this while the household's player tells of each change (events.go)
 	// retryFirst: after a search that found no household, the next comes this soon, then each twice as late as the one
 	// before, up to rescanAge (nextSearch): a router that has only just started is found within seconds.
 	retryFirst = 10 * time.Second
@@ -85,12 +89,17 @@ func (s *server) check() func(string) string {
 
 // household is what Deck knows of the home network: the rooms, the servers, the players' models. A search runs at
 // start, every rescanAge (sooner while none found the household, nextSearch), and on Search again; a page has the
-// grouping read again when it's older than topoAge, and waits for that a while (snapshot).
+// grouping read again when it's older than topoAge, or when the household's player told of a change (regrouped), and
+// waits for that a while (snapshot).
 type household struct {
 	mu        sync.RWMutex
 	topo      topology
 	topoAt    time.Time
 	topoBusy  chan struct{}        // while a read of the grouping is under way: closed when done, which others wait for
+	topoTold  bool                 // the household's player told of a change since the read under way began: read again
+	topoReads uint64               // the reads of the grouping begun (rereadLocked)
+	update    bool                 // Sonos offers a software update a room's player doesn't run yet (readUpdate)
+	updating  atomic.Bool          // while readUpdate asks
 	player    string               // a player's "ip:port", to read the grouping from
 	lone      []room               // the SoPlay players found: rooms beside the household's, never grouped
 	silent    map[string]time.Time // a room on its own, by id → when its reads in a row that went unanswered began (heard)
@@ -107,6 +116,12 @@ type household struct {
 	favs    favs            // what the heart knows of the favorites
 	svc     services        // the music services' names
 	sp      *spotify        // Spotify, a source while linked
+
+	// moved, when set, is told when the household is read from another player (events.go follows it); evented says
+	// whether that player tells of each change to the grouping, so a page needn't read it as often (topoSafe). Both
+	// are called under h.mu.
+	moved   func()
+	evented func(player string) bool
 }
 
 // speakers are the household's rooms' own players, by address: each serves the household's library and its covers.
@@ -338,6 +353,7 @@ func (h *household) search(ctx context.Context, keepWaiting bool) bool {
 	default:
 		close(h.ready)
 	}
+	h.readUpdate(ctx)
 	log.Printf("found %d rooms and %d sources in %v", len(house.topo.Rooms)+len(lone), n,
 		time.Since(start).Round(time.Millisecond))
 	return house.player != ""
@@ -355,7 +371,11 @@ func (h *household) commit(house houseRead, lone []room, servers []*server, mode
 		if keepWaiting && house.favorites == nil {
 			house.favorites = repoint(h.favorites, house.player)
 		}
+		moved := house.player != h.player
 		h.topo, h.topoAt, h.player, h.favorites = house.topo, house.at, house.player, house.favorites
+		if moved {
+			h.tellMoved()
+		}
 	}
 	for _, r := range lone {
 		delete(h.silent, r.ID) // found: it answered, whatever its reads said before
@@ -621,24 +641,34 @@ func (h *household) readModels(ctx context.Context, t topology) map[string]strin
 	return out
 }
 
-// setTopo keeps t, the grouping as just read.
-func (h *household) setTopo(t topology) {
+// setTopo keeps t, the grouping as asked for at asked, unless one asked for later was kept meanwhile.
+func (h *household) setTopo(t topology, asked time.Time) {
 	h.mu.Lock()
-	h.topo, h.topoAt = t, time.Now()
+	if !asked.Before(h.topoAt) {
+		h.topo, h.topoAt = t, asked
+	}
 	h.mu.Unlock()
+}
+
+// tellMoved tells moved, when set, that the household is read from another player. Under h.mu.
+func (h *household) tellMoved() {
+	if h.moved != nil {
+		h.moved()
+	}
 }
 
 // reread reads the grouping from the player it's read from (master) and, when that one hasn't answered within
 // pageWait or gives none, from the other players too: the first that answers is the one it's read from from then on
-// (switchTo). It's kept only over the grouping it started from (from, when that was read): one kept meanwhile, as a
-// regrouping seen through, is newer. Those waiting for it (topoBusy) are let go when it's done.
-func (h *household) reread(master string, from time.Time) {
+// (switchTo). It's kept unless a grouping asked for after it was kept meanwhile, as a search's or a regrouping seen
+// through: each is as old as when it was asked for. Those waiting for it (topoBusy) are let go when it's done.
+func (h *household) reread(master string) {
 	ctx, cancel := context.WithTimeout(context.Background(), lanDeadline)
 	defer cancel()
+	asked := time.Now()
 	t, host, err := fastest(ctx, master, h.speakers(), pageWait)
 	h.mu.Lock()
-	if err == nil && h.topoAt.Equal(from) {
-		h.topo, h.topoAt = t, time.Now()
+	if err == nil && !asked.Before(h.topoAt) {
+		h.topo, h.topoAt = t, asked
 		if host != h.player {
 			h.switchTo(host)
 		}
@@ -646,6 +676,123 @@ func (h *household) reread(master string, from time.Time) {
 	close(h.topoBusy)
 	h.topoBusy = nil
 	h.mu.Unlock()
+}
+
+// rereadLocked starts a read of the grouping, which those asking meanwhile wait for: done when the channel closes.
+// Under h.mu, with no read under way.
+func (h *household) rereadLocked() chan struct{} {
+	h.topoBusy, h.topoTold = make(chan struct{}), false
+	h.topoReads++
+	go h.reread(h.player)
+	return h.topoBusy
+}
+
+// regrouped: the household's player told of a change to the grouping, or to what goes with it (events.go). It's read
+// again at once, and regrouped returns when a read begun after the change is done, or ctx ends: one under way may
+// have begun before it, so another follows (topoTold), unless a page's began meanwhile.
+func (h *household) regrouped(ctx context.Context) {
+	h.mu.Lock()
+	need := h.topoReads + 1 // a read begun from now on sees the change
+	for {
+		if h.player == "" {
+			h.mu.Unlock()
+			return
+		}
+		busy := h.topoBusy
+		switch {
+		case busy == nil && h.topoReads >= need:
+			h.mu.Unlock()
+			return
+		case busy == nil:
+			busy = h.rereadLocked()
+		case h.topoReads < need:
+			h.topoTold = true
+		}
+		h.mu.Unlock()
+		select {
+		case <-busy:
+		case <-ctx.Done():
+			return
+		}
+		h.mu.Lock()
+	}
+}
+
+// groupsKey is the grouping as kept now, in short (topology.groupsKey).
+func (h *household) groupsKey() string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.topo.groupsKey()
+}
+
+// favoritesMoved: the household's player told of a change that may be to the favorites (events.go). Their change
+// counter is asked again, and they're read again when it moved: whether it did, or couldn't be asked.
+func (h *household) favoritesMoved(ctx context.Context) bool {
+	h.mu.RLock()
+	s := h.favorites
+	h.mu.RUnlock()
+	if s == nil {
+		return false
+	}
+	before := h.favs.revision()
+	h.favs.stale()
+	_, rev, ok := h.favs.lookup(ctx, s, false)
+	return !ok || rev != before
+}
+
+// readUpdate asks the household's player whether Sonos offers a software update that a room's player doesn't run
+// yet, from what the player knows already (CachedOnly: it asks Sonos nothing for this): after every search, and when
+// the player tells of a change (events.go). One read at a time; one that fails keeps what was known.
+func (h *household) readUpdate(ctx context.Context) {
+	if !h.updating.CompareAndSwap(false, true) {
+		return
+	}
+	defer h.updating.Store(false)
+	h.mu.RLock()
+	player, rooms := h.player, h.topo.Rooms
+	h.mu.RUnlock()
+	own := "" // the player's own version: the call wants one
+	for _, r := range rooms {
+		if r.Own == player {
+			own = r.Version
+		}
+	}
+	if own == "" {
+		return
+	}
+	out, err := soap(ctx, "http://"+player+"/ZoneGroupTopology/Control", "ZoneGroupTopology", "CheckForUpdate",
+		"<UpdateType>Software</UpdateType><CachedOnly>1</CachedOnly><Version>"+esc(own)+"</Version>", "UpdateItem")
+	if err != nil {
+		return
+	}
+	offered, ok := updateVersion(out[0])
+	if !ok {
+		return
+	}
+	waiting := offered != "" && slices.ContainsFunc(rooms, func(r room) bool { return r.Version != "" && r.Version != offered })
+	h.mu.Lock()
+	h.update = waiting
+	h.mu.Unlock()
+}
+
+// updateVersion is the version an UpdateItem offers, as <UpdateItem … Version="98.1-83231" …/>: "" for none.
+func updateVersion(item string) (string, bool) {
+	if item == "" {
+		return "", true
+	}
+	if !plainText(item) {
+		return "", false
+	}
+	d := newXML(strings.NewReader(item))
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return "", err == io.EOF
+		}
+		if e, ok := tok.(xml.StartElement); ok && e.Name.Local == "UpdateItem" {
+			return attr(e, "Version"), true
+		}
+	}
 }
 
 // switchTo reads the household from the player at host from now on: its favorites and library are that player's,
@@ -656,6 +803,7 @@ func (h *household) switchTo(host string) {
 	servers := slices.Clone(h.servers)
 	repointLibrary(servers, host, h.favorites)
 	h.servers = servers
+	h.tellMoved()
 }
 
 // repointLibrary has the library among servers served by the player the favorites are read from (fav; without them,
@@ -676,8 +824,9 @@ func repointLibrary(servers []*server, host string, fav *server) {
 	}
 }
 
-// snapshot is the household as a page shows it: a grouping older than topoAge is read again, and waited for up to
-// the caller's wait.
+// snapshot is the household as a page shows it: a grouping older than topoAge (topoSafe while the household's player
+// tells of each change to it), or one that player told of a change to, is read again, and waited for up to the
+// caller's wait.
 type snapshot struct {
 	Topo      topology
 	Models    map[string]string
@@ -686,18 +835,22 @@ type snapshot struct {
 	Names     map[string]string // the servers' names by address
 	Scanned   bool
 	Player    string // the household's player, "ip:port": Spotify learns the household's account there
+	Update    bool   // a software update waits (readUpdate)
 }
 
 // Pages asking together share one read: the first starts it, the others wait for it. A read is the household's own,
 // with its own limit (lanDeadline): a caller waits for it up to wait, then goes on with the grouping as it was, and the
 // read ends for the next one. A caller's ctx ending ends its wait alone.
 func (h *household) snapshot(ctx context.Context, wait time.Duration) snapshot {
+	linked := h.sp != nil && h.sp.linked() // before h.mu: its lock is held across a write of the settings
 	h.mu.Lock()
-	stale, player, busy := time.Since(h.topoAt) > topoAge, h.player, h.topoBusy
+	age := topoAge
+	if h.evented != nil && h.player != "" && h.evented(h.player) {
+		age = topoSafe
+	}
+	stale, player, busy := h.topoTold || time.Since(h.topoAt) > age, h.player, h.topoBusy
 	if stale && player != "" && busy == nil {
-		busy = make(chan struct{})
-		h.topoBusy = busy
-		go h.reread(player, h.topoAt)
+		busy = h.rereadLocked()
 	}
 	h.mu.Unlock()
 	if stale && busy != nil {
@@ -712,8 +865,8 @@ func (h *household) snapshot(ctx context.Context, wait time.Duration) snapshot {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	s := snapshot{Topo: h.topo.with(h.lone), Models: h.models, Servers: h.servers, Favorites: h.favorites,
-		Names: map[string]string{}, Scanned: !h.scanned.IsZero(), Player: h.player}
-	if h.sp != nil && h.sp.linked() { // after the servers and the music library
+		Names: map[string]string{}, Scanned: !h.scanned.IsZero(), Player: h.player, Update: h.update}
+	if linked { // after the servers and the music library
 		s.Servers = append(s.Servers[:len(s.Servers):len(s.Servers)], &server{Slug: "spotify", Name: spotifyName, Kind: kindSpotify})
 	}
 	for _, sv := range h.servers {
@@ -787,7 +940,7 @@ func (h *household) remember(s *server, es []entry) {
 	h.titleMu.Lock()
 	defer h.titleMu.Unlock()
 	for _, e := range es {
-		if !e.Container {
+		if !e.Container || len(e.ID)+len(e.Parent) > maxLabel { // one past it is read again as it's needed
 			continue
 		}
 		if h.titles == nil || len(h.titles) >= maxTitles {
@@ -811,4 +964,11 @@ func ipOf(host string) string {
 		return h
 	}
 	return host
+}
+
+// housePlayer is the player the household is read from, "ip:port", or "".
+func (h *household) housePlayer() string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.player
 }

@@ -148,7 +148,7 @@ func newBench(b *testing.B) (http.Handler, func()) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	h.setTopo(t)
+	h.setTopo(t, time.Now())
 	h.mu.Lock()
 	h.favorites = &server{Slug: "", Name: "Favorites", Kind: kindFavorites, Host: host,
 		Control: "http://" + host + "/MediaServer/ContentDirectory/Control"}

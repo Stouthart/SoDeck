@@ -9,6 +9,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // maxHz: Sonos plays nothing above 48 kHz over UPnP.
@@ -383,7 +384,7 @@ func parseDIDL(doc string, check func(string) string) []entry {
 	var first, playable, top *res
 	size, tile := -1, -1
 	var creator string
-	d := xml.NewDecoder(strings.NewReader(doc))
+	d := newXML(strings.NewReader(doc))
 	for {
 		tok, err := d.Token()
 		if err == io.EOF {
@@ -420,17 +421,17 @@ func parseDIDL(doc string, check func(string) string) []entry {
 				}
 				first, playable, top, size, tile, creator = nil, nil, nil, -1, -1, ""
 			case "title":
-				e.Title = text(d)
+				e.Title = label(d)
 			case "class":
 				e.Class = text(d)
 			case "artist": // album artist and composer come with a role; the plain one is the performer
 				if hasRole := attr(t, "role") != ""; !hasRole && e.Artist == "" {
-					e.Artist = text(d)
+					e.Artist = label(d)
 				}
 			case "creator":
-				creator = text(d)
+				creator = label(d)
 			case "album":
-				e.Album = text(d)
+				e.Album = label(d)
 			case "originalTrackNumber":
 				if n, err := strconv.Atoi(strings.TrimSpace(text(d))); err == nil && n >= 1 && n <= 999 {
 					e.Track = n
@@ -504,8 +505,24 @@ var mediaExts = map[string]bool{
 }
 
 // text is the text of the element just entered, or "" for one with elements inside.
-func text(d *xml.Decoder) string {
+func text(d *xmlDoc) string {
 	s, _ := elementText(d)
+	return s
+}
+
+// maxLabel is the most of a title, an artist or an album kept: no real one is a tenth of it.
+const maxLabel = 1 << 10
+
+// label is text cut to maxLabel, at a character's start: what a page shows, and the trail remembers.
+func label(d *xmlDoc) string {
+	s := text(d)
+	if len(s) > maxLabel {
+		i := maxLabel
+		for !utf8.RuneStart(s[i]) {
+			i--
+		}
+		s = s[:i]
+	}
 	return s
 }
 
@@ -547,7 +564,7 @@ func parseFavorites(doc, control string, known func(host string) bool) []entry {
 	var out []entry
 	var e entry
 	var typ, uri, meta string
-	d := xml.NewDecoder(strings.NewReader(doc))
+	d := newXML(strings.NewReader(doc))
 	for {
 		tok, err := d.Token()
 		if err != nil {
@@ -572,11 +589,11 @@ func parseFavorites(doc, control string, known func(host string) bool) []entry {
 				e = entry{ID: attr(t, "id"), Parent: attr(t, "parentID"), Class: "object.item.sonos-favorite", Count: -1}
 				typ, uri, meta = "", "", ""
 			case "title":
-				e.Title = text(d)
+				e.Title = label(d)
 			case "type":
 				typ = text(d)
 			case "description":
-				e.Artist = text(d)
+				e.Artist = label(d)
 			case "res":
 				uri = strings.TrimSpace(text(d))
 			case "resMD": // DIDL-Lite of its own, as text: the speaker takes it back as it is

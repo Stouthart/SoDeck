@@ -1,8 +1,23 @@
-<!-- 4.3 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 5.0 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 5.0 - December 2026
+
+- **Changes show at once:** a speaker tells SoDeck the moment something changes (UPnP events), and every open page shows it: play and pause, the track, a seek, the volume and Mute, shuffle and repeat, the buttons a track allows, the sleep timer, the TV's format, a grouping, a favorite saved or removed, made from SoDeck, the Sonos app or the speaker itself. A room whose speaker tells of its changes is asked what plays once a minute rather than every five seconds, in case an event is lost on the way, and a change is read once, when it settled: not while a speaker opens the next track, nor at every step of a volume dragged in the Sonos app. A speaker that started anew, and forgot what it was to tell, is found within five minutes, and the room read again. A room whose speaker doesn't tell, as a SoPlay room before 2.3, or whose events can't reach SoDeck, is asked as before.
+- **The Queue page follows the queue:** changed elsewhere, as in the Sonos app or by Shuffle, an open Queue page shows the new queue at once.
+- **Events, in About:** Room settings' About says a room's events: `On · live`, or why not and the polling instead, as `Refused · polling every 5 seconds`, `No answer` or `Not arriving`.
+- **⌥⇧Q and ⌥⇧M from any page:** the Queue opens from any page with a room, not from Now Playing alone, and ⌥⇧Q again goes back there; ⌥⇧M opens Move to… where you are.
+- **Back where you were:** going back, or up a level by the header's arrow or ✕, its trail, Esc, or Settings or Room settings closed by their own lit icon, opens a page where you left it rather than at its top.
+- **Sonos update available:** in green, where SoDeck's version is, under Settings at the sidebar's foot, or on a phone at the foot of Settings, when Sonos offers a software update that one of the rooms' speakers doesn't run yet.
+- **Quick skip on a narrow phone:** Now Playing's seven controls fit a phone from 320 px wide, their gaps narrowing, rather than moving the page sideways.
+- **Safer on the home network:** over plain HTTP, SoDeck answers only its IP address or a name of the home network, such as `deck.local` or a name without a dot, so a web page elsewhere can't pass for it by pointing its own name at SoDeck's address. A device that answers with a huge or endlessly nested description, a flood of logo uploads, or a player that holds a file without taking it, can no longer run SoDeck out of memory or connections.
+- **`-events`:** the address and port the speakers send their events to, `:8789` unless given; plain HTTP, as a speaker sends nothing else, and taken only from a speaker SoDeck holds a subscription at.
+- **Smaller fixes:** Now Playing of a room that isn't answering stands in the middle of the page, as any other, no longer at its foot.
+
+Upgrading from 4.3: where a firewall guards SoDeck's machine, let the speakers reach port 8789. Over plain HTTP, open SoDeck by its IP address or a home network name (`.local`, `.lan`, `.home.arpa`, or one without a dot): another name now gets `421`. HTTPS is as it was. With Docker, `:4` stays at the 4.x versions: use `:5`.
 
 ## 4.3 - December 2026
 

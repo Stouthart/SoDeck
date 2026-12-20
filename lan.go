@@ -31,6 +31,8 @@ const (
 	slowWait    = 10 * time.Second // for the headers of a reply that comes once the work is done (lanSlow)
 	lookupWait  = 15 * time.Second // for the headers of a queue call whose tracks the speaker looks up first (lanLookup)
 	maxReply    = 8 << 20          // no sane reply is this big: a search of a whole library is 2.4 MB
+	maxDesc     = 256 << 10        // nor a device's description: a player's is 12 KB
+	maxDepth    = 64               // elements inside each other in an XML document: a device's nest a few deep
 )
 
 var errNotLAN = errors.New("not an address on the home network")
@@ -65,23 +67,45 @@ func within(a netip.Addr, nets []netip.Prefix) bool {
 	return false
 }
 
+// subnets is what this machine's interfaces have, read again every half minute: its home networks (list), and its
+// own addresses, of every kind (own), when they could be read (read).
 var subnets struct {
 	sync.Mutex
 	at   time.Time
 	list []netip.Prefix
+	own  []netip.Addr
+	read bool
 }
 
-// lanSubnets are the private and link-local networks this machine's interfaces are on, read again every half
-// minute: the Mac's Wi-Fi, the router's LAN bridge. Never a public network, such as a router's internet side.
+// interfaces reads subnets again when it's older than half a minute. Under subnets.
+func interfaces() {
+	if time.Since(subnets.at) < 30*time.Second {
+		return
+	}
+	addrs, err := net.InterfaceAddrs()
+	subnets.at, subnets.list, subnets.own, subnets.read = time.Now(), homeNets(addrs), subnets.own[:0], err == nil
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil {
+			subnets.own = append(subnets.own, p.Addr().Unmap())
+		}
+	}
+}
+
+// lanSubnets are the private and link-local networks this machine's interfaces are on: the Mac's Wi-Fi, the router's
+// LAN bridge. Never a public network, such as a router's internet side.
 func lanSubnets() []netip.Prefix {
 	subnets.Lock()
 	defer subnets.Unlock()
-	if time.Since(subnets.at) < 30*time.Second {
-		return subnets.list
-	}
-	addrs, _ := net.InterfaceAddrs()
-	subnets.at, subnets.list = time.Now(), homeNets(addrs)
+	interfaces()
 	return subnets.list
+}
+
+// ownAddrs: a is one of this machine's own addresses; read, whether its interfaces could be read at all.
+func ownAddrs(a netip.Addr) (own, read bool) {
+	subnets.Lock()
+	defer subnets.Unlock()
+	interfaces()
+	return slices.Contains(subnets.own, a.Unmap()), subnets.read
 }
 
 // homeNets are the private and link-local networks among a machine's interface addresses: never loopback, never a
@@ -111,17 +135,20 @@ func homeNets(addrs []net.Addr) []netip.Prefix {
 
 var lanDialer = &net.Dialer{Timeout: lanWait}
 
+// dialLAN connects to addr, an "ip:port" on the home network only, checked here once more, whatever a URL said.
+func dialLAN(ctx context.Context, network, addr string) (net.Conn, error) {
+	ap, err := netip.ParseAddrPort(addr)
+	if err != nil || !onLAN(ap.Addr()) {
+		return nil, errNotLAN
+	}
+	return lanDialer.DialContext(ctx, network, addr)
+}
+
 // lan is the client for every request to a device. Its dialer checks the address once more, whatever the URL said.
 // Connections stay open where a device allows it, as a server does; a speaker closes after every reply anyway.
 var lan = &http.Client{
 	Transport: &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			ap, err := netip.ParseAddrPort(addr)
-			if err != nil || !onLAN(ap.Addr()) {
-				return nil, errNotLAN
-			}
-			return lanDialer.DialContext(ctx, network, addr)
-		},
+		DialContext:           dialLAN,
 		ResponseHeaderTimeout: lanWait,
 		MaxIdleConnsPerHost:   4,
 		IdleConnTimeout:       30 * time.Second,
@@ -190,25 +217,34 @@ func upnpCode(err error) int {
 
 // fetch sends req with c and reads the whole reply, up to maxReply: its status and body.
 func fetch(c *http.Client, req *http.Request) (int, []byte, error) {
+	return fetchUpTo(c, req, maxReply)
+}
+
+// fetchUpTo is fetch up to most bytes.
+func fetchUpTo(c *http.Client, req *http.Request, most int) (int, []byte, error) {
 	resp, err := c.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	if resp.ContentLength > maxReply {
+	if resp.ContentLength > int64(most) {
 		return 0, nil, errors.New("reply too big")
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxReply+1))
-	if err != nil {
+	var buf bytes.Buffer
+	if resp.ContentLength > 0 { // read into one buffer of its size, and room to find the end
+		buf.Grow(int(resp.ContentLength) + bytes.MinRead)
+	}
+	if _, err := buf.ReadFrom(io.LimitReader(resp.Body, int64(most)+1)); err != nil {
 		return 0, nil, err
 	}
-	if len(b) > maxReply {
+	b := buf.Bytes()
+	if len(b) > most {
 		return 0, nil, errors.New("reply too big")
 	}
 	return resp.StatusCode, b, nil
 }
 
-// get fetches a device's file, such as its description.
+// get fetches a device's description, up to maxDesc.
 func get(ctx context.Context, raw string) ([]byte, error) {
 	u, err := lanURL(raw)
 	if err != nil {
@@ -218,7 +254,7 @@ func get(ctx context.Context, raw string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	status, b, err := fetch(lan, req)
+	status, b, err := fetchUpTo(lan, req, maxDesc)
 	if err != nil {
 		return nil, err
 	}
@@ -226,6 +262,30 @@ func get(ctx context.Context, raw string) ([]byte, error) {
 		return nil, &statusError{status: status}
 	}
 	return b, nil
+}
+
+var errTooDeep = errors.New("XML nested too deep")
+
+// xmlDoc reads XML as xml.Decoder does, but refuses elements nested past maxDepth: the decoder keeps every element
+// still open, so a reply of nothing but openings would take some 35 times its size (285 MB for 8 MB).
+type xmlDoc struct {
+	*xml.Decoder
+	depth int
+}
+
+func newXML(r io.Reader) *xmlDoc { return &xmlDoc{Decoder: xml.NewDecoder(r)} }
+
+func (d *xmlDoc) Token() (xml.Token, error) {
+	tok, err := d.Decoder.Token()
+	switch tok.(type) {
+	case xml.StartElement:
+		if d.depth++; d.depth > maxDepth {
+			return nil, errTooDeep
+		}
+	case xml.EndElement:
+		d.depth--
+	}
+	return tok, err
 }
 
 // soap calls action of service (as "AVTransport") at control; args is the arguments' XML, escaped. It gives the
@@ -294,7 +354,7 @@ func readReply(b []byte, action, service string, names []string, long int) ([]st
 	b, cut := cutTexts(b, names, long)
 	out := make([]string, len(names))
 	got := make([]bool, len(names))
-	d := xml.NewDecoder(bytes.NewReader(b))
+	d := newXML(bytes.NewReader(b))
 	depth, roots := 0, 0
 	body, answer := false, false
 	for {
@@ -523,7 +583,7 @@ func serviceNS(ns, service string) bool {
 }
 
 // elementText reads the text of the element the decoder has just entered, up to its end; none of its own inside.
-func elementText(d *xml.Decoder) (string, bool) {
+func elementText(d *xmlDoc) (string, bool) {
 	var sb strings.Builder
 	for {
 		tok, err := d.Token()
@@ -546,7 +606,7 @@ func faultCode(b []byte) int {
 	if !plainXML(b) {
 		return 0
 	}
-	d := xml.NewDecoder(bytes.NewReader(b))
+	d := newXML(bytes.NewReader(b))
 	for {
 		tok, err := d.Token()
 		if err != nil {

@@ -1,6 +1,7 @@
 # The container image: built on a version tag (4.2, 4.3, ...) and pushed to ghcr.io/<owner>/sodeck as 4.2, 4 and
 # latest, for linux/amd64, linux/arm64 and linux/arm/v7. Run by hand it builds only, or with the box ticked pushes the
-# tag "test". Only the runner's own git and Docker are used: no third-party action, so nothing here to pin or to trust.
+# tag "test". Only the runner's own git and Docker are used: no third-party action. The images the build runs, as the
+# Dockerfile's, are pinned by digest.
 
 name: Image
 
@@ -37,7 +38,9 @@ jobs:
           git -C src checkout -q --detach FETCH_HEAD
 
       - name: Builder
-        run: docker buildx create --name sodeck --driver docker-container --use
+        run: |
+          docker buildx create --name sodeck --driver docker-container --use \
+            --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       # The image for this runner's platform is started once before anything is pushed, on the host's network as it
       # is meant to run: it answers with its version, runs as the user it should, keeps its key, sealed settings and a

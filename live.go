@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -11,11 +12,12 @@ import (
 	"time"
 )
 
-// Live: what a room plays, pushed to its open pages as it changes. A room's speaker is asked at the polling interval
-// (-poll, 5 s unless told otherwise), with an earlier read a second after the playing track's estimated end;
-// only while at least one page follows it (one asking for every page on it), and a change made from Deck is
-// asked at once. The pages get it as server-sent events and move the progress themselves, four times a second;
-// with no script, they show what was read when they loaded, as before.
+// Live: what a room plays, pushed to its open pages as it changes, only while at least one page follows it (one asking
+// for every page on it). A change made from Deck is asked at once, and so is one the speaker tells of (events.go), a
+// moment later. A room whose speaker doesn't tell of its changes (evented) is asked at the polling interval (-poll,
+// 5 s unless told otherwise) instead, with an earlier read a second after the playing track's estimated end. The pages
+// get it as server-sent events and move the progress themselves, four times a second; with no script, they show what
+// was read when they loaded.
 
 const (
 	pollDefault     = 5 * time.Second
@@ -27,6 +29,16 @@ const (
 	liveBeat        = 20 * time.Second       // a comment on a quiet stream, so nothing between closes it as idle
 	streamWriteWait = 5 * time.Second        // a write to a stream, so a page that stopped reading can't hold it
 	liveFresh       = 30 * time.Second       // what a watcher read longer ago isn't handed to a page that won't wait (known)
+	eventFloor      = time.Second            // a read after events comes no sooner than this after the last one began
+	laterReads      = 3                      // an evented room's reads for what is still to come (readNow), qualityRetry apart
+	eventSafe       = time.Minute            // an evented room and its queue's counter read this often too (due)
+	// A room is read a moment after its speaker told of a change, one read for the change's events (settle):
+	// eventPause after most, as a room's volume and its group's come 12 ms apart, and a volume dragged in the Sonos
+	// app sends them on and on (read about four times a second then); eventSettle after what plays changed, as a
+	// track change or a seek sends two, 250 to 350 ms apart, while its player opens the new track: one read, once it
+	// plays, rather than two as it starts.
+	eventPause  = 250 * time.Millisecond
+	eventSettle = 500 * time.Millisecond
 )
 
 // liveState is what a page shows of what plays.
@@ -58,6 +70,7 @@ type liveState struct {
 	Repeat   string `json:"repeat"`
 	Heart    string `json:"heart"`
 	Favs     string `json:"favs"`     // the favorites' change counter: their open page reads them again when it moves
+	Queue    string `json:"queue"`    // the queue's, as read after the speaker told of a change: its open page, likewise
 	Groups   string `json:"groups"`   // the grouping in short (groupsKey): open pages read their room lists again when it moves
 	Gone     bool   `json:"gone"`     // the room isn't in the household any more: its pages come anew, with the rooms there are
 	Can      can    `json:"can"`      // what the buttons may do now, as the speaker allows it
@@ -73,16 +86,34 @@ func stateOf(n nowPlaying) liveState {
 		StopOnly: n.StopOnly}
 }
 
-// live follows rooms for their pages: a watcher per room followed.
+// live follows rooms for their pages: a watcher per room followed. moved, when set, is told when the players the
+// watchers read from change: one begins or ends, or its room is grouped anew (the speakers' events follow them).
 type live struct {
-	h        *household
-	every    time.Duration // the polling interval
+	h     *household
+	every time.Duration // the polling interval
+	moved func()
+	// whyPolled says why a room the player at host plays (lone: a room on its own) is polled, "" when it isn't: its
+	// player tells of its changes (events.go). nil: every room is polled.
+	whyPolled func(host string, lone bool) string
+	// probe tries the player at host for a room no page follows: why it would be polled, "" when it wouldn't.
+	probe func(ctx context.Context, host string) string
+	// lost: a read of a room the player at host plays went unanswered; it may have started anew.
+	lost     func(host string)
 	mu       sync.Mutex
-	watchers map[string]*watcher // by the room's id
+	watchers map[string]*watcher      // by the room's id
+	reading  map[[2]string]*groupRead // a group's read under way, by its id and host
 }
 
 func newLive(h *household, every time.Duration) *live {
-	return &live{h: h, every: every, watchers: map[string]*watcher{}}
+	return &live{h: h, every: every, watchers: map[string]*watcher{}, reading: map[[2]string]*groupRead{}}
+}
+
+// groupRead is a read of a group under way: the rooms of a group followed each have a watcher, which an event of
+// the group's player nudges all at once, and they share it.
+type groupRead struct {
+	began time.Time
+	done  chan struct{}
+	n     nowPlaying
 }
 
 // watcher asks one room what plays while pages follow it, and tells them when that changes.
@@ -92,12 +123,31 @@ type watcher struct {
 	was  liveState            // the last state sent, to tell a change from playing on
 	at   time.Time            // when it was read; zero till one is sent
 	kick chan struct{}
+	// nudge has it read a moment later: the speaker told of a change (heard) at heardAt, the burst's first, which asked
+	// for pause, the longest of the burst's (under l.mu).
+	nudge   chan struct{}
+	pause   time.Duration
+	heardAt time.Time
+	// readAt is when the last read began, and asked when the read to come was asked for: a read of the group begun
+	// since, another watcher's, answers it (shared). Only run uses them.
+	readAt, asked time.Time
 	// latest is the last state read, sent or not (a track playing on isn't), and when: a page that starts following
 	// gets it, its place moved on since (under l.mu).
-	latest    liveState
-	latestAt  time.Time
-	latestNow nowPlaying // the same as the reader gave it, for a page that starts without waiting (known)
-	latestFor [2]string  // the group it was read from, its id and host: none when the room wasn't in the household
+	latest     liveState
+	latestAt   time.Time
+	latestNow  nowPlaying // the same as the reader gave it, for a page that starts without waiting (known)
+	latestFor  [2]string  // the group it was read from, its id and host: none when the room wasn't in the household
+	latestLone bool       // and that group is a room on its own (SoPlay), whose player tells of fewer changes
+	// evented: the room's player tells of its changes, so it isn't polled, and its latest stands however old (under
+	// l.mu; written by run alone).
+	evented bool
+	// queueAsked: the speaker told of a change to the queue, whose counter the next read asks (under l.mu); queue is
+	// the counter as last read, for the group read from, asked at queueAt, eventSafe ago at most; queueAgain: the
+	// last ask failed, and the next look asks once more (only run uses these four).
+	queueAsked bool
+	queue      string
+	queueAt    time.Time
+	queueAgain bool
 	// kicks counts the changes made from Deck (kick, under l.mu); told, those the last state sent was read after. A
 	// state read after a kick goes out whatever it is: a seek within the drift (2s) too.
 	kicks, told uint64
@@ -108,6 +158,9 @@ type watcher struct {
 	keptFor uint64
 	anew    int
 	quick   int // the reads in a row of a track that plays and has no length yet; only run uses it
+	// later: the reads in a row that found something still to come, a track's quality or a station's format
+	// (readNow): an evented room is read again for it, up to laterReads times (only run uses it)
+	later int
 }
 
 // follow adds a page to room's followers, with the room's state as it is now if one was read after since (the page's
@@ -118,18 +171,25 @@ func (l *live) follow(room string, since time.Time) (<-chan []byte, func()) {
 	l.mu.Lock()
 	w, ok := l.watchers[room]
 	if !ok {
-		w = &watcher{room: room, subs: map[chan []byte]bool{}, kick: make(chan struct{}, 1)}
+		w = &watcher{room: room, subs: map[chan []byte]bool{}, kick: make(chan struct{}, 1),
+			nudge: make(chan struct{}, 1)}
 		l.watchers[room] = w
 		go l.run(w)
 	}
 	w.subs[ch] = w.latestAt.After(since) // false: it waits for the next reading, sent to it whatever it is (poll)
-	if w.subs[ch] {
+	switch {
+	case w.subs[ch]:
 		s := w.latest
 		if s.Playing {
 			s.Elapsed = moveOn(s.Elapsed, s.Length, time.Since(w.latestAt))
 		}
 		if b, err := json.Marshal(s); err == nil {
 			ch <- b
+		}
+	case w.evented: // an evented room is read on a change alone: this page's reading comes from a read now
+		select {
+		case w.nudge <- struct{}{}:
+		default:
 		}
 	}
 	l.mu.Unlock()
@@ -151,12 +211,14 @@ func moveOn(elapsed, length int, since time.Duration) int {
 
 // known is what room's watcher read last, for a page that won't wait for the speaker: g's name, and the place moved on
 // while it plays. Not when no page follows the room, when it was read from another group than g (the room was grouped
-// anew since), longer ago than liveFresh, or when the room didn't answer then: such a page waits for its own read.
+// anew since), longer ago than liveFresh while the room is polled, or when the room didn't answer then: such a page
+// waits for its own read.
 func (l *live) known(id string, g room) (nowPlaying, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	w := l.watchers[id]
-	if w == nil || w.latestFor != [2]string{g.ID, g.Host} || w.latest.Failed || time.Since(w.latestAt) > liveFresh {
+	if w == nil || w.latestFor != [2]string{g.ID, g.Host} || w.latest.Failed ||
+		!w.evented && time.Since(w.latestAt) > liveFresh {
 		return nowPlaying{}, false
 	}
 	n := w.latestNow
@@ -165,6 +227,62 @@ func (l *live) known(id string, g room) (nowPlaying, bool) {
 		n.Elapsed = moveOn(n.Elapsed, n.Length, time.Since(w.latestAt))
 	}
 	return n, true
+}
+
+// heard: the player at host told of a change (events.go). Each room read from it is read pause later (settle), to
+// answer every event of the change at once: played, what plays changed (its play state, its track, its play mode),
+// which is read as one made from Deck is, the play mode and the buttons anew, and sent whatever it is (kick); queue,
+// its queue, whose counter that read asks. A room on its own (SoPlay) has no queue's event: its event of what plays
+// tells of a change to its queue too, as a track taken out or the queue cleared there, so that read asks the counter.
+func (l *live) heard(host string, played, queue bool, pause time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, w := range l.watchers {
+		if w.latestFor[1] != host {
+			continue
+		}
+		if played {
+			w.kicks++
+		}
+		w.queueAsked, w.pause = w.queueAsked || queue || played && w.latestLone, max(w.pause, pause)
+		if w.heardAt.IsZero() {
+			w.heardAt = time.Now()
+		}
+		select {
+		case w.nudge <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// heardAll has every room followed read pause later: the household's player told of a change that may be any
+// room's, as to the grouping or the favorites.
+func (l *live) heardAll(pause time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, w := range l.watchers {
+		w.pause = max(w.pause, pause)
+		if w.heardAt.IsZero() {
+			w.heardAt = time.Now()
+		}
+		select {
+		case w.nudge <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// players are the players the rooms followed are read from, each with whether it's a room on its own's.
+func (l *live) players() map[string]bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make(map[string]bool, len(l.watchers))
+	for _, w := range l.watchers {
+		if host := w.latestFor[1]; host != "" {
+			out[host] = w.latestLone
+		}
+	}
+	return out
 }
 
 // kick asks room at once, after a change made from Deck: its pages hear of it without waiting for the next second,
@@ -188,33 +306,167 @@ func (l *live) kick(room string) {
 // which never has one: the reads for it are few, see quickReads).
 func loading(s liveState) bool { return s.Playing && s.Length == 0 && !s.Failed && !s.Gone }
 
-// run asks w's room at the polling interval, sooner at a track's end (next), or when kicked, until no page follows it.
+// run asks w's room when kicked or nudged, and while its player doesn't tell of its changes (evented), at the
+// polling interval too, sooner at a track's end (next), until no page follows it. For an evented room the interval is
+// a look without a read (due): whether it's still evented, and still followed.
 func (l *live) run(w *watcher) {
 	t := time.NewTimer(l.every)
 	defer t.Stop()
+	read := true
+	w.asked = time.Now()
 	for {
 		started := time.Now()
-		l.poll(w)
+		if read {
+			w.readAt = started
+			l.poll(w)
+		}
 		t.Reset(l.next(w, started, time.Now()))
+		ticked := false
 		select {
 		case <-t.C:
+			ticked = true
+			w.asked = time.Now()
 		case <-w.kick:
+			w.asked = time.Now()
+		case <-w.nudge:
+			w.asked = l.settle(w)
 		}
+		evented := l.evented(w)
+		read = due(w, ticked, evented, time.Now())
 		l.mu.Lock()
+		w.evented, w.pause, w.heardAt = evented, 0, time.Time{}
 		if len(w.subs) == 0 {
 			delete(l.watchers, w.room)
 			l.mu.Unlock()
+			l.told()
 			return
 		}
 		l.mu.Unlock()
 	}
 }
 
+// due tells whether run reads w's room after a wait its timer ended (ticked) or not: after a kick or a nudge always;
+// at the interval, a room that isn't evented, and an evented one for what's still to come (later), or once its last
+// read or its queue's counter is eventSafe old, as an event lost on the way would leave it stale till the next: each
+// on its own, as a read for an event asks no counter. (An evented room's last read found its group, so it asked the
+// counter if it was due: queueAt is set.) A counter that couldn't be read is asked once more at the next look.
+func due(w *watcher, ticked, evented bool, now time.Time) bool {
+	return !ticked || !evented || w.later > 0 && w.later <= laterReads || w.queueAgain ||
+		now.Sub(w.readAt) >= eventSafe || now.Sub(w.queueAt) >= eventSafe
+}
+
+// settle waits for the change a nudge told of to settle before w's room is read: one read for a burst of events, the
+// longest pause one of them asked for after the first came (the burst's later events can raise it, not put it off),
+// and no sooner than eventFloor after the last read began, so a volume dragged elsewhere is read once a second; a
+// change made from Deck (kick) ends the wait at once, and a nudge without an event (a page joining) waits for
+// nothing. When the read was asked for: as the first event came, or the kick. Only run calls it.
+func (l *live) settle(w *watcher) time.Time {
+	asked := time.Now()
+	var t *time.Timer
+wait:
+	for {
+		l.mu.Lock()
+		first := w.heardAt
+		due := first.Add(w.pause)
+		if !first.IsZero() {
+			asked = first
+			if floor := w.readAt.Add(eventFloor); floor.After(due) {
+				due = floor
+			}
+		}
+		l.mu.Unlock()
+		rest := time.Until(due)
+		if rest <= 0 {
+			break
+		}
+		if t == nil {
+			t = time.NewTimer(rest)
+			defer t.Stop()
+		} else {
+			t.Reset(rest)
+		}
+		select {
+		case <-t.C:
+		case <-w.kick:
+			asked = time.Now()
+			break wait
+		}
+	}
+	for _, c := range [...]chan struct{}{w.kick, w.nudge} { // what came meanwhile, this read answers (kicks)
+		select {
+		case <-c:
+			if c == w.kick {
+				asked = time.Now()
+			}
+		default:
+		}
+	}
+	return asked
+}
+
+// evented: w's room's player tells of its changes (whyPolled), and answered the last read. Only run calls it.
+func (l *live) evented(w *watcher) bool {
+	host := w.latestFor[1]
+	return l.whyPolled != nil && host != "" && !w.latest.Failed && l.whyPolled(host, w.latestLone) == ""
+}
+
+// eventState is room x's events, as its About card says them: "On · live" when its player tells of its changes,
+// else why not and the polling instead, as "Refused · polling every 5 seconds". A room a page follows, as its watcher
+// has them; another, as its group's player answers a probe.
+func (l *live) eventState(ctx context.Context, x room) string {
+	l.mu.Lock()
+	var host string
+	var lone, failed bool
+	w := l.watchers[x.ID]
+	for _, o := range l.watchers { // another room's, of the group this one leads: its player is followed already
+		if w == nil && o.latestFor[1] == x.Host {
+			w = o
+		}
+	}
+	if w != nil {
+		host, lone, failed = w.latestFor[1], w.latestLone, w.latest.Failed
+	}
+	l.mu.Unlock()
+	var why string
+	switch {
+	case l.whyPolled == nil:
+		why = "Off"
+	case host == "":
+		why = l.probe(ctx, x.Host)
+	case failed:
+		why = "No answer" // the room's own, at its last read
+	default:
+		why = l.whyPolled(host, lone)
+	}
+	if why == "" {
+		return "On · live"
+	}
+	every := "every second"
+	if l.every != time.Second {
+		every = "every " + strconv.FormatFloat(l.every.Seconds(), 'f', -1, 64) + " seconds"
+	}
+	return why + " · polling " + every
+}
+
+// told tells moved, when set, that the players followed changed.
+func (l *live) told() {
+	if l.moved != nil {
+		l.moved()
+	}
+}
+
 // next waits until the next poll is due, counting the read itself in the interval. Slow reads never overlap.
 // A playing track's estimated end brings the next read forward by up to an interval; once that deadline has
-// passed, polling returns to its normal cadence. Only run reads w.was and w.at.
+// passed, polling returns to its normal cadence. An evented room has the interval alone: its player tells of a
+// track's end, and of a length found, too. Only run reads w.was, w.at and w.evented.
 func (l *live) next(w *watcher, started, now time.Time) time.Duration {
 	d := max(time.Duration(0), l.every-now.Sub(started))
+	if w.evented {
+		if w.later > 0 && w.later <= laterReads { // read again for what's still to come, as nothing tells of it
+			return max(0, qualityRetry-now.Sub(started))
+		}
+		return d
+	}
 	if w.quick > 0 && w.quick <= quickReads {
 		d = min(d, max(time.Duration(0), quickEvery-now.Sub(started)))
 	}
@@ -233,13 +485,18 @@ func (l *live) next(w *watcher, started, now time.Time) time.Duration {
 func (l *live) poll(w *watcher) {
 	l.mu.Lock()
 	kicks := w.kicks // the kicks before this read: it answers them
+	queue := w.queueAsked
+	w.queueAsked = false
 	l.mu.Unlock()
+	again := w.queueAgain // this read is the one more ask after a failed one
+	w.queueAgain = false
 	ctx, cancel := context.WithTimeout(context.Background(), lanDeadline)
 	defer cancel()
 	snap := l.h.snapshot(ctx, pageWait)
 	var s liveState
 	var read nowPlaying
 	var from [2]string
+	var lone bool
 	if g, ok := snap.Topo.group(w.room); ok {
 		if kicks != w.keptFor {
 			w.keptFor, w.anew, w.quick = kicks, 2, 0
@@ -248,13 +505,34 @@ func (l *live) poll(w *watcher) {
 			w.anew--
 			w.kept = slow{}
 		}
-		n := readNow(ctx, g, snap.Names, snap.Models[g.ID], true, &w.kept)
+		from, lone = [2]string{g.ID, g.Host}, g.Lone
+		if from != w.latestFor {
+			w.queue, w.queueAt, again = "", time.Time{}, false // another group's queue: its counter asked now
+		}
+		var rev uint64
+		var revErr error
+		var wg sync.WaitGroup
+		if queue = queue || again || time.Since(w.queueAt) >= eventSafe; queue {
+			w.queueAt = time.Now()
+			wg.Go(func() { rev, revErr = queueRev(ctx, g) })
+		}
+		n := l.shared(from, w.asked, func() nowPlaying { return readNow(ctx, g, snap.Names, snap.Models[g.ID], true, &w.kept) })
+		wg.Wait()
+		switch {
+		case queue && revErr == nil:
+			w.queue = strconv.FormatUint(rev, 10)
+		case queue:
+			w.queueAgain = !again // once more, not on and on: then eventSafe, as before
+		}
 		l.h.heard(g, n.err)
+		if _, answered := errors.AsType[*statusError](n.err); n.Failed && !answered && l.lost != nil {
+			l.lost(g.Host)
+		}
 		var favs string
 		n.Heart, favs = l.h.favState(ctx, snap.Favorites, n.item)
 		s = stateOf(n)
-		s.Favs = favs
-		read, from = n, [2]string{g.ID, g.Host}
+		s.Favs, s.Queue = favs, w.queue
+		read = n
 	} else {
 		s.Gone = true
 	}
@@ -266,10 +544,19 @@ func (l *live) poll(w *watcher) {
 	} else {
 		w.quick = 0
 	}
+	if read.pending {
+		w.later++
+	} else {
+		w.later = 0
+	}
 	now := time.Now()
 	l.mu.Lock()
-	w.latest, w.latestAt, w.latestNow, w.latestFor = s, now, read, from
+	repointed := from[1] != w.latestFor[1]
+	w.latest, w.latestAt, w.latestNow, w.latestFor, w.latestLone = s, now, read, from, lone
 	l.mu.Unlock()
+	if repointed {
+		l.told()
+	}
 	moved := s.Elapsed - w.was.Elapsed
 	if w.was.Playing {
 		moved -= int(now.Sub(w.at).Round(time.Second) / time.Second)
@@ -304,6 +591,28 @@ func (l *live) poll(w *watcher) {
 		ch <- b
 		w.subs[ch] = true
 	}
+}
+
+// shared is a read of the group from (its id and host) by read, or the one of another watcher of the group's rooms
+// under way that began after this one was asked for (asked), and so answers it too.
+func (l *live) shared(from [2]string, asked time.Time, read func() nowPlaying) nowPlaying {
+	l.mu.Lock()
+	if r := l.reading[from]; r != nil && !r.began.Before(asked) {
+		l.mu.Unlock()
+		<-r.done
+		return r.n
+	}
+	r := &groupRead{began: time.Now(), done: make(chan struct{})}
+	l.reading[from] = r
+	l.mu.Unlock()
+	defer close(r.done)
+	r.n = read()
+	l.mu.Lock()
+	if l.reading[from] == r {
+		delete(l.reading, from)
+	}
+	l.mu.Unlock()
+	return r.n
 }
 
 // events streams what a room plays to its page, as it changes (server-sent events): the page's own room (?room=),

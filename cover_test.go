@@ -147,6 +147,30 @@ func TestCoverCache(t *testing.T) {
 	}
 }
 
+// TestCoverOldCopyGoesFirst: a copy past coverAge is dropped, file and all, before its cover is fetched again, so no
+// trim or sweep meanwhile can remove the file the new copy is written to; fetched, it's kept anew.
+func TestCoverOldCopyGoesFirst(t *testing.T) {
+	d, srv, w, get := coverSetup(t)
+	get("/c1.jpg")
+	age := func() {
+		for k, cp := range w.covers.have {
+			cp.made = cp.made.Add(-coverAge)
+			w.covers.have[k] = cp
+		}
+	}
+	age()
+	if rec := get("/c1.jpg"); rec.Code != 200 || d.count("/c1.jpg") != 2 || len(w.covers.have) != 1 {
+		t.Fatalf("an old copy fetched anew: %d, asked %d times, %d copies", rec.Code, d.count("/c1.jpg"), len(w.covers.have))
+	}
+	age()
+	srv.Close() // the device gone: the old copy is dropped all the same
+	get("/c1.jpg")
+	if files, _ := filepath.Glob(filepath.Join(w.covers.dir, "*.jpg")); len(files) != 0 || len(w.covers.have) != 0 ||
+		w.covers.bytes != 0 {
+		t.Errorf("the old copy stays: %v, %d copies, %d bytes", files, len(w.covers.have), w.covers.bytes)
+	}
+}
+
 // TestCoverSoon: a cover its device didn't answer for isn't asked for again at once, by the next request for it or
 // those waiting; it's a blank no browser keeps, and asked for again once coverSoon has passed.
 func TestCoverSoon(t *testing.T) {

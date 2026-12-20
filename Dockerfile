@@ -1,7 +1,8 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 # The Go stage runs on the builder's own platform and cross-compiles, so no emulation is needed for any of the images.
-FROM --platform=$BUILDPLATFORM golang:1.27.4 AS build
+# Each image by its digest as well as its tag: a tag can be moved to other contents, a digest can't.
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS build
 WORKDIR /src
 COPY . .
 ARG TARGETOS TARGETARCH TARGETVARIANT
@@ -31,6 +32,7 @@ COPY --from=build /out/sodeck /sodeck
 USER 65532:65532
 WORKDIR /data
 VOLUME /data
-EXPOSE 8788
+# The pages, and the speakers' events (-events).
+EXPOSE 8788 8789
 # The data folder is the volume; options after the image's name come after these, and a later -data wins.
 ENTRYPOINT ["/sodeck", "-data", "/data"]

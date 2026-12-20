@@ -79,20 +79,21 @@ var trackQuality = newQualities()
 
 // of is the quality at g's coordinator of uri, the link it plays (see qualityIDs); none for another link, while it
 // has none, as before the track streams, while the reply is about another track, as at a skip, and for any failure,
-// after which that speaker is left alone for a minute, or an hour once the key is refused.
-func (qs *qualities) of(ctx context.Context, g room, uri string) (quality, bool) {
+// after which that speaker is left alone for a minute, or an hour once the key is refused. soon: none yet, as the
+// speaker answered without it; asked again after qualityRetry.
+func (qs *qualities) of(ctx context.Context, g room, uri string) (q quality, ok, soon bool) {
 	ids := qualityIDs(uri)
 	if len(ids) == 0 {
-		return quality{}, false
+		return quality{}, false, false
 	}
 	qs.mu.Lock()
 	if r, ok := qs.last[g.ID]; ok && r.uri == uri && (r.ok || time.Since(r.at) < qualityRetry) {
 		qs.mu.Unlock()
-		return r.q, r.ok
+		return r.q, r.ok, !r.ok
 	}
 	if time.Now().Before(qs.again[g.Host]) {
 		qs.mu.Unlock()
-		return quality{}, false
+		return quality{}, false, false
 	}
 	group := qs.groups[g.Host]
 	qs.mu.Unlock()
@@ -108,7 +109,7 @@ func (qs *qualities) of(ctx context.Context, g room, uri string) (quality, bool)
 		qs.groups[g.Host] = group
 		qs.last[g.ID] = qualityRead{uri, q, ok, time.Now()}
 	}
-	return q, ok && err == nil
+	return q, ok && err == nil, err == nil && !ok
 }
 
 // readQuality asks the coordinator at host, by its group's id (read when not known, and again once when the reply

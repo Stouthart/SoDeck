@@ -123,11 +123,12 @@ func (h *household) settle(ctx context.Context, host, leader string, want []stri
 			return
 		case <-time.After(settleEvery):
 		}
+		asked := time.Now()
 		t, err := readTopology(ctx, host)
 		if err != nil || len(t.Groups) == 0 {
 			continue
 		}
-		h.setTopo(t)
+		h.setTopo(t, asked)
 		if slices.Equal(t.members(leader), want) {
 			return
 		}

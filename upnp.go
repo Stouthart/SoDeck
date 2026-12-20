@@ -23,7 +23,8 @@ var playerPort = "1400"
 // room is a Sonos room or group: playback and the queue go to its coordinator, at host ("ip:port"). members: the
 // other players grouped with it. own: the room's own player, where it joins or leaves a group. players: a group's
 // players, coordinator included. sub: the room has a bonded Sub. lone: a SoPlay player, which takes a speaker's
-// commands for playing and its queue, and is a room on its own: it never groups, and has no sound settings.
+// commands for playing and its queue, and is a room on its own: it never groups, and has no sound settings. version:
+// the software its own player runs, as the household tells it (a room in the rooms' list only).
 type room struct {
 	ID, Name, Host string
 	Members        int
@@ -31,6 +32,7 @@ type room struct {
 	Players        []string
 	Sub            bool
 	Lone           bool
+	Version        string
 }
 
 // topology is the household: its groups (a room on its own is a group of one), every room, and the group each
@@ -151,12 +153,12 @@ func parseTopology(state string) (topology, error) {
 		return t, errors.New("topology with a DTD")
 	}
 	type member struct {
-		id, name, host string
-		sub            bool
+		id, name, host, version string
+		sub                     bool
 	}
 	var members []member
 	var coordinator string
-	d := xml.NewDecoder(strings.NewReader(state))
+	d := newXML(strings.NewReader(state))
 	for {
 		tok, err := d.Token()
 		if err == io.EOF {
@@ -178,7 +180,7 @@ func parseTopology(state string) (topology, error) {
 				if h == "" || !isPlayer(h) {
 					continue
 				}
-				members = append(members, member{attr(e, "UUID"), attr(e, "ZoneName"), h,
+				members = append(members, member{attr(e, "UUID"), attr(e, "ZoneName"), h, attr(e, "SoftwareVersion"),
 					hasSub(attr(e, "HTSatChanMapSet") + ";" + attr(e, "ChannelMapSet"))})
 			}
 		case xml.EndElement:
@@ -197,7 +199,7 @@ func parseTopology(state string) (topology, error) {
 			for _, m := range members {
 				g.Players = append(g.Players, m.host)
 				t.Rooms = append(t.Rooms, room{ID: m.id, Name: m.name, Host: lead.host, Own: m.host,
-					Players: []string{m.host}, Sub: m.sub})
+					Players: []string{m.host}, Sub: m.sub, Version: m.version})
 				t.GroupOf[m.id] = coordinator
 			}
 			t.Groups = append(t.Groups, g)
@@ -243,7 +245,7 @@ func readDevice(ctx context.Context, location string) (device, bool, error) {
 	var dv device
 	var service, control, mime, iconURL, icon string
 	width, best := 0, 0
-	d := xml.NewDecoder(bytes.NewReader(b))
+	d := newXML(bytes.NewReader(b))
 	for {
 		tok, err := d.Token()
 		if err == io.EOF {
@@ -322,7 +324,7 @@ func readModel(ctx context.Context, host string) (string, error) {
 		return "", errors.New("description with a DTD")
 	}
 	var model string
-	d := xml.NewDecoder(bytes.NewReader(b))
+	d := newXML(bytes.NewReader(b))
 	for {
 		tok, err := d.Token()
 		if err != nil {
@@ -395,6 +397,9 @@ func browse(ctx context.Context, control, id, filter string, start, count int, p
 	returned, _ := strconv.Atoi(out[1])
 	total, _ := strconv.Atoi(out[2])
 	es := parse(out[0])
+	if count > 0 && len(es) > count { // no more than asked for, whatever the server sends
+		es = es[:count]
+	}
 	anyRate(ctx, es)
 	ownFiles(ctx, es)
 	return page{es, returned, total, out[3]}, nil

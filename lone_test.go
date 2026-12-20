@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -347,12 +348,17 @@ func TestSingleVolumeConcurrent(t *testing.T) {
 	var level atomic.Int32
 	level.Store(25)
 	hold, reads := make(chan struct{}), make(chan struct{}, 2)
+	named := regexp.MustCompile(`<s:Body><u:(\w+) xmlns:u="([^"]+)">`) // the action and its service, as the body says
 	lan = &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			return nil, err
 		}
-		service, action, _ := strings.Cut(strings.Trim(r.Header["SOAPACTION"][0], `"`), "#")
+		m := named.FindSubmatch(body)
+		if m == nil {
+			return nil, errors.New("no action in the request")
+		}
+		action, service := string(m[1]), string(m[2])
 		out := ""
 		switch action {
 		case "GetVolume":

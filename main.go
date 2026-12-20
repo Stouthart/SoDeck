@@ -10,6 +10,7 @@ import (
 	"flag"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -19,10 +20,11 @@ import (
 )
 
 // version is Deck's version, shown in Settings.
-const version = "4.3"
+const version = "5.0"
 
 func main() {
 	addr := flag.String("addr", ":8788", "listen `address`")
+	eventsAt := flag.String("events", eventsDefault, "`address` the speakers send their events to: plain HTTP, on the home network")
 	data := flag.String("data", "data.nosync", "`folder` for SoDeck's own data: the settings and the logo")
 	poll := flag.Duration("poll", pollDefault, "how often a room open in a page is asked what plays: the polling `interval`, 1s to 10s")
 	coverSize := flag.String("covers", coverLimit, "what the covers' copies may take in the data folder: a `size` such as 1GB or 500MB, or 0 for none")
@@ -46,6 +48,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	evLn, err := net.Listen("tcp", *eventsAt) // taken, it says so now, as -addr does
+	if err != nil {
+		log.Fatalf("-events: %v", err)
+	}
+	_, evPort, _ := net.SplitHostPort(evLn.Addr().String())
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -54,13 +61,20 @@ func main() {
 	go h.run(ctx)
 	w := newWeb(h, st, *poll)
 	w.stopping = ctx.Done() // at shutdown, open streams end; other requests get up to 5 seconds to finish
+	// The speakers' events (events.go), hooked to the rooms' watchers before a page can follow one; at shutdown, the
+	// subscriptions are ended before main returns (evDone).
+	ev, evDone := newEvents(h, w.live, evPort), make(chan struct{})
+	go func() {
+		ev.serve(ctx, evLn)
+		close(evDone)
+	}()
 	w.shareFrom = shareSettings
 	w.sharing()
 	go w.covers.run(ctx)
 
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           w.routes(),
+		Handler:           ownHost(w.routes()),
 		MaxHeaderBytes:    16 << 10, // a page repeats its address in every ⋮ and form: a long one is refused, not grown
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       time.Minute,
@@ -74,7 +88,7 @@ func main() {
 		defer cancel()
 		shutdown <- srv.Shutdown(sctx)
 	}()
-	log.Printf("upnp-deck listening on %s", *addr)
+	log.Printf("upnp-deck listening on %s, events on %s", *addr, *eventsAt)
 	if *quiet {
 		log.SetOutput(io.Discard) // the start above, and a reason to stop below, still show
 	}
@@ -97,4 +111,5 @@ func main() {
 			log.Printf("closing HTTP server: %v", err)
 		}
 	}
+	<-evDone
 }

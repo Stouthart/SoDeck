@@ -146,7 +146,7 @@ func parseTrack(didl string) (track, bool) {
 	var t track
 	var stream, info, quality string
 	var hz, bits, rate int
-	d := xml.NewDecoder(strings.NewReader(didl))
+	d := newXML(strings.NewReader(didl))
 	for {
 		tok, err := d.Token()
 		if err == io.EOF {
@@ -161,11 +161,11 @@ func parseTrack(didl string) (track, bool) {
 		}
 		switch e.Name.Local {
 		case "title":
-			t.Title = text(d)
+			t.Title = label(d)
 		case "creator":
-			t.Artist = text(d)
+			t.Artist = label(d)
 		case "album":
-			t.Album = text(d)
+			t.Album = label(d)
 		case "albumArtURI":
 			t.Art = strings.TrimSpace(text(d))
 		case "streamContent": // a station's "Artist - Title"; the speaker's own state while it connects is none
@@ -257,6 +257,7 @@ type nowPlaying struct {
 	StopOnly        bool    // what plays stops rather than pauses: it takes Stop but not Pause (full)
 	Heart           string  // "on" for a favorite, "off" for what could be one, "" for neither (see heart)
 	item            playing // to save it as a favorite
+	pending         bool    // the track's quality or the station's format is still to come: a later read has it
 }
 
 // can is what the player's buttons may do now, as the speaker allows it (GetCurrentTransportActions): Play/Pause,
@@ -387,6 +388,9 @@ func (k *slow) read(ctx context.Context, g room, key string, now *nowPlaying) ma
 	return k.acts
 }
 
+// spotifyColons spells out the colons of a Spotify link, as spotify%3atrack%3a….
+var spotifyColons = strings.NewReplacer("%3a", ":", "%3A", ":")
+
 // readNow asks g's coordinator what plays: the play state and the position side by side, then a radio stream's
 // station once per stream. names are the servers' names by address, for the source line; model is the room's.
 // kept, a watcher's, spares it the play mode and the transport actions while they hold; nil: asked with the rest.
@@ -430,15 +434,19 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 	// A track from a service's queue (Spotify's, Qobuz's) or the music library has no rate in its details: Now Playing
 	// asks the speaker for its quality (see quality.go), once per track.
 	if full && hasTrack && t.Hz == 0 {
-		if q, ok := trackQuality.of(ctx, g, uri); ok {
+		if q, ok, soon := trackQuality.of(ctx, g, uri); ok {
 			t.Format, t.Lossless = q.format(t.Protocol, t.Kbps), q.lossless
+		} else {
+			now.pending = soon
 		}
 	}
 	if full && strings.HasPrefix(uri, "x-sonos-htastream:") { // the TV's: what it sends, as Dolby Atmos (MAT)
 		t.Format = tvFormat(ctx, g.Host)
 	}
 	if full && kind == srcRadio && !t.Told { // a station's, the speaker saying none: what its stream says (radio.go)
-		if f := stationFormats.of(uri); f.codec != "" {
+		if f, reading := stationFormats.of(uri); f.codec == "" {
+			now.pending = reading
+		} else {
 			if !f.lossless() {
 				f.kbps = cmp.Or(t.Kbps, f.kbps) // the track's own bit rate, where its details have one
 			}
@@ -535,7 +543,7 @@ func trackKeys(uri, title, artist, album string) string {
 	if uri != "" {
 		if rest, ok := strings.CutPrefix(uri, "x-sonos-spotify:"); ok {
 			uri, _, _ = strings.Cut(rest, "?")
-			uri = strings.NewReplacer("%3a", ":", "%3A", ":").Replace(uri)
+			uri = spotifyColons.Replace(uri)
 		}
 		addr = short(strings.ReplaceAll(uri, "%20", " "))
 	}

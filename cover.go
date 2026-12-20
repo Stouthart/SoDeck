@@ -161,7 +161,7 @@ func openCovers(dir string, limit int64) (*covers, error) {
 		cv.bytes += cp.size
 	}
 	cv.mu.Lock()
-	cv.trim()
+	dropFiles(cv.trim())
 	cv.mu.Unlock()
 	return cv, nil
 }
@@ -193,7 +193,12 @@ func (cv *covers) serve(rw http.ResponseWriter, r *http.Request, u string, c *ht
 				cv.mu.Unlock()
 				continue
 			}
-			cv.forget(key) // gone from the folder: fetched again
+			dropFile(cv.forget(key)) // gone from the folder, or unreadable: fetched again
+		}
+		// An old copy goes before another is fetched: from then on, only the copy that comes is kept under its name, and
+		// no trim or sweep can remove the new file for the old one.
+		if _, old := cv.have[key]; old {
+			dropFile(cv.forget(key))
 		}
 		if m, bad := cv.failed[missKey]; bad && time.Now().Before(m.until) {
 			cv.mu.Unlock()
@@ -224,22 +229,30 @@ func (cv *covers) serve(rw http.ResponseWriter, r *http.Request, u string, c *ht
 			cv.mu.Unlock()
 			return
 		}
+		// The pages waiting have it at once; the job stays, done, for those that come while its copy is written.
 		cv.mu.Lock()
 		switch {
 		case err == nil:
 			job.b, job.ext = b, ext
-			cv.keep(key, ext, b)
 		case errors.Is(err, errNoCover):
 			cv.failed[missKey] = coverMiss{time.Now().Add(coverRetry), true}
 		default:
 			cv.failed[missKey] = coverMiss{time.Now().Add(coverSoon), false}
 		}
-		delete(cv.busy, key)
 		close(job.done)
+		if err != nil {
+			delete(cv.busy, key)
+		}
 		cv.mu.Unlock()
 		switch {
 		case err == nil:
 			sendCover(rw, b, ext)
+			cv.keep(key, ext, b)
+			cv.mu.Lock()
+			if cv.busy[key] == job {
+				delete(cv.busy, key)
+			}
+			cv.mu.Unlock()
 		case errors.Is(err, errNoCover):
 			noArt(rw, true)
 		default:
@@ -434,7 +447,8 @@ func sendCover(rw http.ResponseWriter, b []byte, ext string) {
 }
 
 // keep writes a copy of cover key, whole or not at all, while there's room on the drive; then trims the copies to the
-// limit. Under mu.
+// limit. The file is written outside mu, so no cover waits for that; files are removed under mu, so none can be one a
+// fetch has just written anew.
 func (cv *covers) keep(key, ext string, b []byte) {
 	if cv.limit <= 0 || int64(len(b)) > cv.limit || !cv.room() {
 		return
@@ -444,43 +458,64 @@ func (cv *covers) keep(key, ext string, b []byte) {
 		log.Printf("cover copy: %v", err)
 		return
 	}
+	var drop []string
+	cv.mu.Lock()
 	if old, ok := cv.have[key]; ok {
 		cv.bytes -= old.size
 		if old.ext != ext {
-			dropFile(filepath.Join(cv.dir, key+"."+old.ext))
+			drop = append(drop, filepath.Join(cv.dir, key+"."+old.ext))
 		}
 	}
 	cv.have[key] = coverFile{ext, int64(len(b)), time.Now()}
 	cv.bytes += int64(len(b))
-	cv.trim()
+	drop = append(drop, cv.trim()...)
+	dropFiles(drop)
+	cv.mu.Unlock()
 }
 
-// forget drops copy key, file and all. Under mu.
-func (cv *covers) forget(key string) {
-	if cp, ok := cv.have[key]; ok {
-		dropFile(filepath.Join(cv.dir, key+"."+cp.ext))
-		cv.bytes -= cp.size
-		delete(cv.have, key)
+// forget drops copy key, and gives its file, for the caller to remove before it lets go of mu ("" for none). Under mu.
+func (cv *covers) forget(key string) string {
+	cp, ok := cv.have[key]
+	if !ok {
+		return ""
 	}
+	cv.bytes -= cp.size
+	delete(cv.have, key)
+	return filepath.Join(cv.dir, key+"."+cp.ext)
 }
 
 // trim drops the oldest copies while they take more than the limit: down to nine tenths of it, so the next covers
-// fit without a sort each. Under mu.
-func (cv *covers) trim() {
+// fit without a sort each. Their files, for the caller to remove before it lets go of mu. Under mu.
+func (cv *covers) trim() []string {
 	if cv.bytes <= cv.limit {
-		return
+		return nil
 	}
 	goal := cv.limit / 10 * 9
-	keys := make([]string, 0, len(cv.have))
-	for k := range cv.have {
-		keys = append(keys, k)
+	type aged struct {
+		key  string
+		made time.Time
 	}
-	slices.SortFunc(keys, func(a, b string) int { return cv.have[a].made.Compare(cv.have[b].made) })
-	for _, k := range keys {
+	all := make([]aged, 0, len(cv.have))
+	for k, cp := range cv.have {
+		all = append(all, aged{k, cp.made})
+	}
+	slices.SortFunc(all, func(a, b aged) int { return a.made.Compare(b.made) })
+	var drop []string
+	for _, a := range all {
 		if cv.bytes <= goal {
-			return
+			break
 		}
-		cv.forget(k)
+		drop = append(drop, cv.forget(a.key))
+	}
+	return drop
+}
+
+// dropFiles removes files, as forget and trim gave them.
+func dropFiles(names []string) {
+	for _, n := range names {
+		if n != "" {
+			dropFile(n)
+		}
 	}
 }
 
@@ -502,10 +537,11 @@ func (cv *covers) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
+			var drop []string
 			cv.mu.Lock()
 			for k, cp := range cv.have {
 				if now.Sub(cp.made) >= coverAge {
-					cv.forget(k)
+					drop = append(drop, cv.forget(k))
 				}
 			}
 			for k, m := range cv.failed {
@@ -513,6 +549,7 @@ func (cv *covers) run(ctx context.Context) {
 					delete(cv.failed, k)
 				}
 			}
+			dropFiles(drop)
 			cv.mu.Unlock()
 		}
 	}

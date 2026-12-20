@@ -2,15 +2,16 @@ package main
 
 import (
 	"bytes"
-	"encoding/xml"
+	"io"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // decoded is raw as encoding/xml reads it inside an element: what xmlText must give.
 func decoded(raw []byte) (string, bool) {
-	d := xml.NewDecoder(bytes.NewReader(append(append([]byte("<a>"), raw...), "</a>"...)))
+	d := newXML(bytes.NewReader(append(append([]byte("<a>"), raw...), "</a>"...)))
 	if _, err := d.Token(); err != nil {
 		return "", false
 	}
@@ -144,6 +145,34 @@ func TestPlainMarkup(t *testing.T) {
 	} {
 		if got := plainMarkup([]byte(b)); got != want {
 			t.Errorf("%q: %v, want %v", b, got, want)
+		}
+	}
+}
+
+// TestXMLDepth: a document reads to maxDepth elements inside each other, and stops at the first past it.
+func TestXMLDepth(t *testing.T) {
+	for depth, want := range map[int]error{maxDepth: io.EOF, maxDepth + 1: errTooDeep} {
+		d := newXML(strings.NewReader(strings.Repeat("<a>", depth) + strings.Repeat("</a>", depth)))
+		var err error
+		for err == nil {
+			_, err = d.Token()
+		}
+		if err != want {
+			t.Errorf("%d deep: %v, want %v", depth, err, want)
+		}
+	}
+}
+
+// TestLabel: a title past maxLabel is cut at a character's start; a shorter one is kept whole.
+func TestLabel(t *testing.T) {
+	for _, s := range []string{"Kind of Blue", strings.Repeat("a", maxLabel), "a" + strings.Repeat("é", maxLabel)} {
+		d := newXML(strings.NewReader("<t>" + s + "</t>"))
+		if _, err := d.Token(); err != nil {
+			t.Fatal(err)
+		}
+		got := label(d)
+		if len(got) > maxLabel || !utf8.ValidString(got) || !strings.HasPrefix(s, got) || len(s) <= maxLabel && got != s {
+			t.Errorf("%d bytes: %d bytes back", len(s), len(got))
 		}
 	}
 }

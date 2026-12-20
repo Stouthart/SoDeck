@@ -113,7 +113,7 @@ func TestSleepTimer(t *testing.T) {
 	h := newHousehold()
 	close(h.ready)
 	h.setTopo(topology{Groups: []room{lead, study}, Rooms: []room{l, k, study},
-		GroupOf: map[string]string{l.ID: l.ID, k.ID: l.ID, study.ID: study.ID}})
+		GroupOf: map[string]string{l.ID: l.ID, k.ID: l.ID, study.ID: study.ID}}, time.Now())
 	app := newWeb(h, testStore(t), pollDefault).routes()
 	page := func(path string) string {
 		t.Helper()

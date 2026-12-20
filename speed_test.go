@@ -530,27 +530,35 @@ func TestNoOlderGrouping(t *testing.T) {
 		return ""
 	}
 
+	reread := func(h *household, during func()) { // a read for a page, the players a moment slow, and during it
+		a.setPause(100 * time.Millisecond)
+		defer a.setPause(0)
+		h.topoBusy = make(chan struct{})
+		done := make(chan struct{})
+		go func() { h.reread(ha); close(done) }()
+		time.Sleep(30 * time.Millisecond)
+		during()
+		<-done
+	}
 	h := newHousehold()
 	h.topo, h.topoAt, h.player = topo("Old"), time.Now().Add(-time.Minute), ha
-	from := h.topoAt
-	h.topoBusy = make(chan struct{})
-	h.setTopo(topo("Regrouped")) // kept while the read was under way
-	h.reread(ha, from)           // the players say "Kitchen", read before
+	reread(h, func() { h.setTopo(topo("Regrouped"), time.Now()) }) // asked after the read: newer, whenever kept
 	if k := kitchen(h); k != "Regrouped" {
 		t.Errorf("a read for a page replaced a newer grouping: %q", k)
 	}
 	if h.topoBusy != nil {
 		t.Error("those waiting for the read weren't let go")
 	}
-	h.topoBusy = make(chan struct{})
-	h.reread(ha, h.topoAt) // nothing kept meanwhile: kept
+	// A search asked before the read, and kept while it was under way: the read, newer, is kept after it.
+	searched := time.Now().Add(-time.Second)
+	reread(h, func() { h.commit(houseRead{at: searched, topo: topo("Searched"), player: ha}, nil, nil, nil, true) })
 	if k := kitchen(h); k != "Kitchen" {
-		t.Errorf("a read over the grouping it started from: %q", k)
+		t.Errorf("a read asked after a search, kept after it: %q", k)
 	}
 
 	h = newHousehold()
 	read := time.Now()
-	h.setTopo(topo("Regrouped")) // after the search read its grouping
+	h.setTopo(topo("Regrouped"), time.Now()) // after the search read its grouping
 	h.commit(houseRead{at: read, topo: topo("Searched"), player: hb}, nil, nil, nil, true)
 	if k := kitchen(h); k != "Regrouped" || h.player != "" {
 		t.Errorf("a search's older grouping: %q from %q", k, h.player)
@@ -567,7 +575,7 @@ func TestNoOlderGrouping(t *testing.T) {
 	got := make(chan houseRead, 1)
 	go func() { got <- h.readHouse(t.Context(), nil) }()
 	time.Sleep(50 * time.Millisecond)
-	h.setTopo(topo("Regrouped"))
+	h.setTopo(topo("Regrouped"), time.Now())
 	h.commit(<-got, nil, nil, nil, true)
 	if k := kitchen(h); k != "Regrouped" {
 		t.Errorf("a search's answer from before a regrouping: %q", k)

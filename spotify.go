@@ -122,7 +122,7 @@ func fields(b []byte, names ...string) map[string]string {
 	if !plainXML(b) {
 		return out
 	}
-	d := xml.NewDecoder(bytes.NewReader(b))
+	d := newXML(bytes.NewReader(b))
 	for {
 		tok, err := d.Token()
 		if err != nil {
@@ -297,7 +297,7 @@ func spotifyService(list string) (int, string, bool) {
 	if !plainText(list) {
 		return 0, "", false
 	}
-	d := xml.NewDecoder(strings.NewReader(list))
+	d := newXML(strings.NewReader(list))
 	for {
 		tok, err := d.Token()
 		if err != nil {
@@ -384,11 +384,11 @@ func (sp *spotify) wait(ctx context.Context, l *spotifyLink) {
 		}
 		reply, err := smapi(ctx, l.uri, "getDeviceAuthToken", spotifyCredentials(l.serial, nil), "<householdId>"+
 			esc(l.household)+"</householdId><linkCode>"+esc(l.code)+"</linkCode>"+dev+"<callbackPath></callbackPath>")
-		var f *smapiFault
+		f, fault := errors.AsType[*smapiFault](err)
 		switch {
-		case errors.As(err, &f) && (f.info == "NOT_LINKED_RETRY" || strings.HasSuffix(f.code, "NOT_LINKED_RETRY")):
+		case fault && (f.info == "NOT_LINKED_RETRY" || strings.HasSuffix(f.code, "NOT_LINKED_RETRY")):
 			continue
-		case err != nil && ctx.Err() == nil && !errors.As(err, &f):
+		case err != nil && ctx.Err() == nil && !fault:
 			continue // the network, for a moment: ask again
 		case err != nil:
 			if ctx.Err() == nil {
@@ -469,11 +469,11 @@ func (sp *spotify) call(ctx context.Context, action, args string) ([]byte, spoti
 	}
 	for try := 0; ; try++ {
 		b, err := smapi(ctx, l.URI, action, spotifyCredentials(l.Device, &l), args)
-		var f *smapiFault
+		f, fault := errors.AsType[*smapiFault](err)
 		switch {
 		case err == nil:
 			return b, l, nil
-		case !errors.As(err, &f):
+		case !fault:
 			return nil, l, err
 		case try == 0 && strings.HasSuffix(f.code, "TokenRefreshRequired") && f.token != "" && f.key != "":
 			l.Token, l.Key = f.token, f.key
@@ -683,7 +683,7 @@ func spotifyPage(b []byte, parent string, service, account int) page {
 	if !plainXML(b) {
 		return p
 	}
-	d := xml.NewDecoder(bytes.NewReader(b))
+	d := newXML(bytes.NewReader(b))
 	f := map[string]string{}
 	kind, depth, level := "", 0, 0
 	for {
@@ -771,9 +771,7 @@ func spotifyEntry(collection bool, f map[string]string, parent string, service, 
 // The Settings card's forms: link (a sign-in from the household's player), cancel one under way, unlink.
 
 func (w *web) spotifyLink(rw http.ResponseWriter, r *http.Request) {
-	w.h.mu.RLock()
-	host := w.h.player
-	w.h.mu.RUnlock()
+	host := w.h.housePlayer()
 	if host == "" {
 		fail(rw, r, "No Sonos player found to link Spotify through.")
 		return

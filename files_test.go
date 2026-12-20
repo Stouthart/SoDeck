@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -221,6 +223,56 @@ func TestFile(t *testing.T) {
 	w.files = nil
 	if rec := ask(link, fileSign(link), ""); rec.Code != http.StatusNotFound {
 		t.Errorf("no shares: %d", rec.Code)
+	}
+}
+
+// TestFileIdle: a player that takes nothing for fileIdle is let go, its place freed; past fileStreams, a file waits.
+func TestFileIdle(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "big.flac"), make([]byte, 64<<20), 0o644); err != nil { // past any buffer
+		t.Fatal(err)
+	}
+	defer func(was time.Duration) { fileIdle = was }(fileIdle)
+	fileIdle = 200 * time.Millisecond
+	h := newHousehold()
+	close(h.ready)
+	w := newWeb(h, testStore(t), pollDefault)
+	w.files = &shares{folders: map[string]string{"music": dir}, own: func(string) bool { return true }}
+	srv := httptest.NewServer(w.routes())
+	defer srv.Close()
+	link := "x-file-cifs://192.168.1.2/music/big.flac"
+	path := "/file?u=" + url.QueryEscape(link) + "&s=" + fileSign(link)
+
+	for range fileStreams { // all places taken: the next waits
+		fileSlots <- struct{}{}
+	}
+	resp, err := http.Get(srv.URL + path)
+	for range fileStreams {
+		<-fileSlots
+	}
+	if err != nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("past the places: %v %v", resp, err)
+	}
+	resp.Body.Close()
+
+	c, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", path) // and then takes nothing
+	deadline := time.Now().Add(10 * time.Second)
+	for len(fileSlots) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(fileSlots) != 1 {
+		t.Fatalf("the file isn't on its way: %d", len(fileSlots))
+	}
+	for len(fileSlots) > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(fileSlots) != 0 {
+		t.Error("a player that takes nothing is held on to")
 	}
 }
 

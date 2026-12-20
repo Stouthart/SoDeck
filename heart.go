@@ -85,9 +85,21 @@ type playing struct {
 
 // saveable is what plays as a favorite: its key and the DIDL-Lite to save; "" for what can't be one.
 func (h *household) saveable(ctx context.Context, p playing) (key, didl string) {
+	return h.favorite(p, func() string { return h.serviceName(ctx, p.host, serviceID(p.st.URI)) })
+}
+
+// favoriteKey is what plays as a favorite's key alone (saveable), for the heart of every read: a station's service
+// isn't asked its name for it.
+func (h *household) favoriteKey(p playing) string {
+	key, _ := h.favorite(p, func() string { return "" })
+	return key
+}
+
+// favorite is what plays as a favorite (saveable), with service, a station's service's name.
+func (h *household) favorite(p playing, service func() string) (key, didl string) {
 	switch p.kind {
 	case srcRadio:
-		key, didl = p.st.URI, stationFav(p.st, h.serviceName(ctx, p.host, serviceID(p.st.URI)))
+		key, didl = p.st.URI, stationFav(p.st, service())
 	case srcLibrary:
 		key, didl = p.uri, libraryFav(p.uri, p.t.Title, p.host, p.t.Protocol)
 	case srcServer:
@@ -193,6 +205,8 @@ type favs struct {
 	ids     map[string]string // nil: to be read
 	at      time.Time         // when the counter was read last
 	account string            // the household's Spotify account, as a Spotify favorite the Sonos app made names it
+	busy    chan struct{}     // while a read is under way: closed when it's done
+	gen     uint64            // counts what makes a read under way out of date: a change told of, another player
 }
 
 // spotifyAccount is the household's Spotify account as a saved Spotify favorite names it, learned as the favorites
@@ -205,46 +219,96 @@ func (f *favs) spotifyAccount() string {
 
 // lookup is the favorites' ids by key at s, and their change counter: as known when the counter was read less than
 // favAge ago, else read again when it moved; read anew when fresh. false when they can't be read: no heart rather
-// than a wrong one.
+// than a wrong one. One read at a time: while one is under way, the others take what was known, or wait for it
+// when nothing is, or a change was told of (a fresh one, or one after a change, then reads again).
 func (f *favs) lookup(ctx context.Context, s *server, fresh bool) (map[string]string, string, bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if s.Control != f.control {
-		f.control, f.ids = s.Control, nil
-	}
-	if !fresh && f.ids != nil {
-		if time.Since(f.at) < favAge {
-			return f.ids, f.rev, true
+	for {
+		f.mu.Lock()
+		if s.Control != f.control {
+			f.control, f.ids = s.Control, nil
+			f.gen++
 		}
-		out, err := soap(ctx, s.Control, "ContentDirectory", "Browse", favBrowse(0, 1), "UpdateID")
-		if err != nil {
-			if ctx.Err() == nil { // a read let go (a page that went on without it) learned nothing
-				f.ids = nil
+		if !fresh && f.ids != nil && time.Since(f.at) < favAge {
+			ids, rev := f.ids, f.rev
+			f.mu.Unlock()
+			return ids, rev, true
+		}
+		if busy := f.busy; busy != nil {
+			ids, rev, told := f.ids, f.rev, f.at.IsZero()
+			f.mu.Unlock()
+			if !fresh && !told && ids != nil {
+				return ids, rev, true
 			}
+			select {
+			case <-busy:
+				continue
+			case <-ctx.Done():
+				return nil, "", false
+			}
+		}
+		busy, gen, ids, rev := make(chan struct{}), f.gen, f.ids, f.rev
+		f.busy = busy
+		if fresh {
+			ids = nil
+		}
+		f.mu.Unlock()
+		ids, rev, account, err := readFavsSince(ctx, s.Control, ids, rev)
+		f.mu.Lock()
+		f.busy = nil
+		close(busy)
+		current := gen == f.gen // nothing told of meanwhile that this read may not have seen
+		switch {
+		case err != nil && ctx.Err() == nil && current: // a read let go (a page that went on without it) learned nothing
+			f.ids = nil
+		case err == nil && current:
+			f.ids, f.rev, f.at = ids, rev, time.Now()
+			if account != "" {
+				f.account = account
+			}
+		}
+		f.mu.Unlock()
+		if err != nil {
 			return nil, "", false
 		}
-		if f.at = time.Now(); out[0] != "" && out[0] == f.rev {
-			return f.ids, f.rev, true
+		return ids, rev, true
+	}
+}
+
+// readFavsSince reads the favorites at control, unless their change counter is still rev, as when known were read.
+func readFavsSince(ctx context.Context, control string, known map[string]string, rev string) (map[string]string, string, string, error) {
+	if known != nil {
+		out, err := soap(ctx, control, "ContentDirectory", "Browse", favBrowse(0, 1), "UpdateID")
+		if err != nil {
+			return nil, "", "", err
+		}
+		if out[0] != "" && out[0] == rev {
+			return known, rev, "", nil
 		}
 	}
-	ids, rev, account, err := readFavs(ctx, s.Control)
-	if err != nil {
-		if ctx.Err() == nil {
-			f.ids = nil
-		}
-		return nil, "", false
-	}
-	f.ids, f.rev, f.at = ids, rev, time.Now()
-	if account != "" {
-		f.account = account
-	}
-	return ids, rev, true
+	return readFavs(ctx, control)
+}
+
+// revision is the favorites' change counter as last read.
+func (f *favs) revision() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.rev
 }
 
 // forget has the favorites read again next time: one was saved or removed.
 func (f *favs) forget() {
 	f.mu.Lock()
 	f.ids = nil
+	f.gen++
+	f.mu.Unlock()
+}
+
+// stale has the change counter asked again next time, whatever its age: the player told of a change (events.go),
+// which may be to the favorites. They're read again only when it moved.
+func (f *favs) stale() {
+	f.mu.Lock()
+	f.at = time.Time{}
+	f.gen++
 	f.mu.Unlock()
 }
 
@@ -306,8 +370,7 @@ func (h *household) favState(ctx context.Context, fav *server, p playing) (heart
 	if !ok {
 		return "", ""
 	}
-	key, _ := h.saveable(ctx, p)
-	switch {
+	switch key := h.favoriteKey(p); {
 	case key == "":
 		return "", rev
 	case ids[key] != "":
@@ -352,7 +415,7 @@ func serviceNames(list string) map[string]string {
 	if !plainText(list) {
 		return out
 	}
-	d := xml.NewDecoder(strings.NewReader(list))
+	d := newXML(strings.NewReader(list))
 	for {
 		tok, err := d.Token()
 		if err != nil {
@@ -380,7 +443,7 @@ func (w *web) unfavorite(rw http.ResponseWriter, r *http.Request) {
 	_, err := soap(r.Context(), fav.Control, "ContentDirectory", "DestroyObject", "<ObjectID>"+esc(id)+"</ObjectID>")
 	w.h.favs.forget()
 	if err != nil && upnpCode(err) != noObject {
-		log.Printf("remove favorite %s: %v", id, err)
+		log.Printf("remove favorite %q: %v", id, err)
 		fail(rw, r, "Favorites didn't answer: "+err.Error()+".")
 		return
 	}
@@ -414,7 +477,7 @@ func (w *web) favorite(rw http.ResponseWriter, r *http.Request) {
 	if now.item.kind == srcSpotify && do == "save" {
 		// Its cover on Spotify's servers, as the Sonos app saves one: from the speaker (quality.go), which has it only
 		// for some queues, as the Sonos app's; else from the service, as for one Deck queued.
-		if q, ok := trackQuality.of(ctx, g, now.item.uri); ok {
+		if q, ok, _ := trackQuality.of(ctx, g, now.item.uri); ok {
 			now.item.cover = q.cover
 		}
 		if ids := qualityIDs(now.item.uri); now.item.cover == "" && len(ids) > 0 {

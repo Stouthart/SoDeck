@@ -5,8 +5,8 @@ import (
 	"crypto/hmac"
 	"log"
 	"maps"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -86,22 +86,14 @@ func parseShares(text string) map[string]string {
 	return out
 }
 
-// ownAddress: host, an address, is one of this machine's.
+// ownAddress: host, an address, is one of this machine's; none is, while its interfaces can't be read.
 func ownAddress(host string) bool {
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return false
-	}
-	addrs, err := net.InterfaceAddrs()
+	a, err := netip.ParseAddr(host)
 	if err != nil {
 		return false
 	}
-	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
-			return true
-		}
-	}
-	return false
+	own, _ := ownAddrs(a)
+	return own
 }
 
 // file is the file a track's link names, when it is in one of this machine's shared folders: the share's folder and
@@ -227,12 +219,28 @@ func ownFiles(ctx context.Context, es []entry) {
 var audioTypes = map[string]string{".mp3": "audio/mpeg", ".flac": "audio/flac", ".m4a": "audio/mp4", ".aac": "audio/aac",
 	".wav": "audio/wav", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".aiff": "audio/aiff", ".aif": "audio/aiff", ".wma": "audio/x-ms-wma"}
 
+// fileStreams is the most files handed out at once: a room takes one, and the next as the first ends.
+const fileStreams = 16
+
+var (
+	fileIdle  = time.Minute                      // a player that takes nothing of a file this long is let go: paused, it asks again
+	fileSlots = make(chan struct{}, fileStreams) // a place for each file being handed out
+)
+
 // file hands out a file of this machine's shared folders, by an address Deck itself made (fileLinks): whole or from
 // a place in it, as a player asks. A link that leads out of its folder, as over a link in it, isn't followed (root).
+// At most fileStreams at once (503 past them), each let go once the player has taken nothing for fileIdle.
 func (w *web) file(rw http.ResponseWriter, r *http.Request) {
 	link := r.URL.Query().Get("u")
 	if !hmac.Equal([]byte(r.URL.Query().Get("s")), []byte(fileSign(link))) { // an address Deck didn't hand out
 		http.NotFound(rw, r)
+		return
+	}
+	select {
+	case fileSlots <- struct{}{}:
+		defer func() { <-fileSlots }()
+	default:
+		http.Error(rw, "Too many files on their way: try again in a moment.", http.StatusServiceUnavailable)
 		return
 	}
 	root, rel, ok := w.sharing().root(link)
@@ -256,9 +264,19 @@ func (w *web) file(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Content-Type", t)
 	}
 	rw.Header().Set("Cache-Control", "no-store")
-	// A player takes a file as it plays it, an hour for an hour's worth: no deadline on the answer.
-	http.NewResponseController(rw).SetWriteDeadline(time.Time{})
-	http.ServeContent(rw, r, "", st.ModTime(), f)
+	// A player takes a file as it plays it, an hour for an hour's worth: the deadline moves on with each part.
+	http.ServeContent(idleWriter{rw, http.NewResponseController(rw)}, r, "", st.ModTime(), f)
+}
+
+// idleWriter writes an answer with its deadline pushed fileIdle on before each part.
+type idleWriter struct {
+	http.ResponseWriter
+	rc *http.ResponseController
+}
+
+func (w idleWriter) Write(b []byte) (int, error) {
+	w.rc.SetWriteDeadline(time.Now().Add(fileIdle)) // a connection gone says so in the write
+	return w.ResponseWriter.Write(b)
 }
 
 // root is the share's folder of the file link names, opened, and where below it the file really is (rel), links in

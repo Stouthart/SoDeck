@@ -102,14 +102,13 @@ func seal(key []byte, purpose string, plain []byte) ([]byte, error) {
 		return nil, err
 	}
 	enc := base64.StdEncoding.EncodeToString(gcm.Seal(nonce, nonce, plain, []byte(sealedMagic+purpose)))
-	var b strings.Builder
-	b.WriteString(sealedMagic + "\n")
+	out := make([]byte, 0, len(sealedMagic)+len(enc)+len(enc)/76+2)
+	out = append(out, sealedMagic+"\n"...)
 	for len(enc) > 76 {
-		b.WriteString(enc[:76] + "\n")
+		out = append(append(out, enc[:76]...), '\n')
 		enc = enc[76:]
 	}
-	b.WriteString(enc + "\n")
-	return []byte(b.String()), nil
+	return append(append(out, enc...), '\n'), nil
 }
 
 // unseal opens what seal made. A wrong key, another purpose and a changed file all give the same answer.

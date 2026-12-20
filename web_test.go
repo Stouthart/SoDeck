@@ -299,8 +299,8 @@ func TestLogo(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(st.dir, pngName)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the PNG stayed: %v", err)
 	}
-	if csp := send(http.MethodGet, "/logo", nil, "").Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") {
-		t.Errorf("an SVG's CSP %q has no sandbox", csp)
+	if csp := send(http.MethodGet, "/logo", nil, "").Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") || !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Errorf("an SVG's CSP %q has no sandbox, or lets a page frame it", csp)
 	}
 
 	// Compressed on the way, the SVG has a weak ETag: a download resumed with If-Range gets the whole logo again,
@@ -682,6 +682,33 @@ func TestHSTS(t *testing.T) {
 			if got := rec.Header().Get(name); got != "same-origin" {
 				t.Errorf("TLS %v: %s %q, want same-origin", secure, name, got)
 			}
+		}
+	}
+}
+
+// TestOwnHost: over plain HTTP, Deck answers its IP address and names of the home network's own; a name from
+// outside, as another site would point at Deck's address, gets 421. Over HTTPS the certificate already says.
+func TestOwnHost(t *testing.T) {
+	h := ownHost(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	for host, want := range map[string]int{
+		"192.168.8.2:8788": 200, "192.168.8.2": 200, "[fd00::2]:8788": 200, "[fe80::1%25en0]:8788": 200,
+		"localhost:8788": 200, "deck:8788": 200, "Deck.local:8788": 200, "deck.lan": 200, "deck.home.arpa.": 200,
+		"router.home:8788": 200, "deck.internal": 200,
+		"rebind.evil.example:8788": 421, "deck.home.stouthart.com:8788": 421, "192.168.8.2.nip.io:8788": 421,
+		"evil.lan.example:8788": 421, "": 421,
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Host = host
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if rec.Code != want {
+			t.Errorf("%q: %d, want %d", host, rec.Code, want)
+		}
+		r.TLS = &tls.ConnectionState{}
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if rec.Code != 200 {
+			t.Errorf("%q over HTTPS: %d, want 200", host, rec.Code)
 		}
 	}
 }

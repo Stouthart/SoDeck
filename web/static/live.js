@@ -15,6 +15,30 @@
   // sided: the sidebar shows, as on a desktop: it has the rooms, so there's no rooms panel.
   const sided = () => { const s = document.querySelector(".side"); return !!s && s.getClientRects().length > 0; };
 
+  // A page's place, kept as it's left (per address, in this window), is found again on coming back to it: by Back or
+  // Forward, a reload, or the way back up (marked by upward): a link of class up (the header's arrow or ✕, its trail's
+  // parent, a close that's lit, as Settings' row on Settings), or Esc. Any other way in opens a page at its top, as a
+  // link does; so does a way back opened elsewhere, with ⌘, Ctrl or Shift.
+  const here = location.pathname + location.search;
+  const upLinks = "a.up";
+  const upward = a => { const u = new URL(a.href); try { sessionStorage.setItem("up", u.pathname + u.search); } catch {} };
+  const scroller = () => document.querySelector(".now-page") ?? document.scrollingElement; // Now Playing scrolls in itself
+  history.scrollRestoration = "manual";
+  addEventListener("pagehide", () => {
+    try { const y = Math.round(scroller().scrollTop); y ? sessionStorage.setItem("y " + here, y) : sessionStorage.removeItem("y " + here); } catch {}
+  });
+  try { // storage the browser keeps from the page throws, here as where it's written: the page opens at its top
+    const nav = performance.getEntriesByType("navigation")[0]?.type;
+    const back = nav === "back_forward" || nav === "reload" || sessionStorage.getItem("up") === here;
+    sessionStorage.removeItem("up");
+    const y = back && +sessionStorage.getItem("y " + here);
+    if (y) scroller().scrollTop = y;
+  } catch {}
+  document.addEventListener("click", e => {
+    const a = e.target.closest(upLinks);
+    if (a && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) upward(a);
+  });
+
   let st = null;     // the room's last state, as /events sent it
   let at = 0;        // when it came, to move the position on from
   let seeking = -1;  // the position the seek bar is dragged to, or -1
@@ -129,7 +153,7 @@
     paintPlayer(s);
     if (!was || was.index !== s.index) markQueue(s.index);
     if (!was || was.key !== s.key) markTracks(s.key);
-    if (!regroup(s.groups)) favs(s.favs);
+    if (!regroup(s.groups)) { favs(s.favs); queue(s.queue); }
   }
 
   // paintPlayer puts the state s on the player and Now Playing: show's, and again on a page read in place.
@@ -137,10 +161,12 @@
     text(".dock .t, .now-page h2", s.failed ? s.room + " isn't answering" : s.title);
     flag(".dock .t, .now-page h2", "warn", s.failed);
     each(".dock .ctl, .now-page .controls", e => { e.hidden = s.failed; });
-    each(".bar button[popovertarget='move']", e => {
-      e.hidden = s.failed || !(s.index > 0);
-      if (e.hidden) document.querySelector("#move:popover-open")?.hidePopover();
-    });
+    // Move to…, its button (Now Playing) and its panel (⌥⇧M, any page): off while there's nothing to move, the room
+    // playing no queue (the TV, a station) or not answering.
+    const still = s.failed || !(s.index > 0);
+    each(".bar button[popovertarget='move']", e => { e.hidden = still; });
+    document.getElementById("move")?.toggleAttribute("data-off", still);
+    if (still) document.querySelector("#move:popover-open")?.hidePopover();
     each(".shuffle, .repeat", e => { e.hidden = !s.hasMode; });
     text(".where .rn", s.room);
     const by = [s.by, s.album].filter(Boolean).join(" · ");
@@ -346,9 +372,14 @@
       if (focused) n.focus({ preventScroll: true });
       else refocus(n);
       document.querySelector(".bar h1").replaceWith(document.adoptNode(h));
-      for (const sel of [".side-body", ".bar .chips", ".bar .actions"]) {
+      // As they are, a turning icon turning on, and the keyboard's place in them kept; the sidebar's foot by its text
+      // alone (Settings' line, or an update), so Search again keeps the focus it has.
+      for (const sel of [".side-body", ".side-foot .txt", ".bar .chips", ".bar .actions"]) {
         const o = document.querySelector(sel), x = d.querySelector(sel);
-        if (o && x && !o.isEqualNode(x)) o.replaceWith(document.adoptNode(x)); // as it is: a turning icon turns on
+        if (!o || !x || o.isEqualNode(x)) continue;
+        const back = keep(o);
+        o.replaceWith(document.adoptNode(x));
+        back(x);
       }
       // The rooms panel's rows, in place: it stays open, if it is, and its head (a focused ✕) as it is.
       const ro = document.querySelector("#rooms > form"), rx = d.querySelector("#rooms > form");
@@ -394,6 +425,20 @@
   // and count are read again; while a read is under way, after it (reread), as the stream sends a change once.
   function favs(rev) {
     if (rev && document.getElementById("unfav") && document.querySelector("main")?.dataset.favs !== rev) reread();
+  }
+
+  // The queue's page, open while the queue changes elsewhere (the Sonos app, another device, Shuffle): read again, as
+  // the favorites' page is. The speaker tells of the change (its event), the stream sends its new counter, once: a read
+  // that failed is tried once more a second later, one for all that failed meanwhile.
+  let queueAgain = 0;
+  function queue(rev, again = true) {
+    const q = document.querySelector("main")?.dataset.queue;
+    if (rev && q !== undefined && q !== rev) reread().then(ok => {
+      if (!ok && again && !queueAgain) queueAgain = setTimeout(() => {
+        queueAgain = 0;
+        if (!document.hidden) queue(st?.queue, false);
+      }, 1000);
+    });
   }
 
   // The rooms, grouped anew here or elsewhere (another device, the Sonos app): the page's room lists and the parts
@@ -664,10 +709,16 @@
     const b = document.querySelector(
       ":is(" + transport + ") button[value='" + name + "']:not([hidden])");
     if (b) { if (!b.disabled) b.click(); return; }
-    send("/control", { do: name, back: location.pathname + location.search });
+    send("/control", { do: name });
   }
 
-  const go = sel => { const a = document.querySelector(sel); if (a) location.href = a.href; return !!a; };
+  const go = sel => {
+    const a = document.querySelector(sel);
+    if (!a) return false;
+    if (a.matches(upLinks)) upward(a);
+    location.href = a.href;
+    return true;
+  };
 
   // The player's keys, anywhere but in a field: ⌘ is Ctrl but on a Mac. Space
   // on a button or link is the browser's own, to press it. A slider is no field:
@@ -700,18 +751,19 @@
       if ((k === "ArrowRight" || k === "ArrowLeft") && st && st.length) act = () => press(k === "ArrowRight" ? "forward" : "back");
       else if (k === "ArrowDown") act = () => press("mute");
     } else if (alt && shift && !cmd) {
-      // ⌥⇧J and ⌥⇧Q open Now Playing and the Queue; on them, again, back where they were opened from, as Esc
-      // goes.
+      // ⌥⇧J and ⌥⇧Q open Now Playing and the Queue, from any page with a room; on them, again, back where they
+      // were opened from, as Esc goes.
       const on = p => location.pathname === p && document.querySelector(".bar .lead > a.icon");
       if (k === "KeyJ" && on("/now")) act = () => go(".bar .lead > a.icon");
       else if (k === "KeyJ" && document.querySelector(".dock a.now")) act = () => go(".dock a.now");
       else if (k === "KeyQ" && on("/queue")) act = () => go(".bar .lead > a.icon");
       else if (k === "KeyQ" && document.querySelector(".now-foot a[href^='/queue']")) act = () => go(".now-foot a[href^='/queue']");
+      else if (k === "KeyQ" && document.querySelector(".dock")) act = () => { location.href = "/queue?back=" + encodeURIComponent(here); };
       else if (k === "KeyR" && sided()) { // the sidebar's rooms: the room in use takes the keyboard, to pick or group
         const b = document.querySelector(".side .room.on .pick") || document.querySelector(".side .room .pick");
         if (b) act = () => b.focus();
       } else if (k === "KeyR" && document.getElementById("rooms")) act = () => document.getElementById("rooms").togglePopover();
-      else if (k === "KeyM" && document.querySelector(".bar button[popovertarget='move']:not([hidden])"))
+      else if (k === "KeyM" && document.querySelector("#move:not([data-off])"))
         act = () => document.getElementById("move").togglePopover();
       else if (k === "KeyB") { // the heart, where it shows
         const h = [...all(".fave")].find(e => !e.hidden && e.offsetParent);
@@ -878,7 +930,7 @@
       let ok;
       for (let v; (v = volTo) !== null;) {
         volTo = null;
-        ok = await send("/control", { do: "volume", to: v, back: location.pathname }) !== null;
+        ok = await send("/control", { do: "volume", to: v }) !== null;
       }
       volBusy = false;
       if (ok) volTimer = setTimeout(() => { volTimer = 0; paintVolume(); }, 1500);
@@ -903,7 +955,8 @@
   });
   // The keys on the bar, made here and not by the browser's steps, which for a bar that takes any place are a percent
   // of the track (a second on a short one, half a minute on a long one): ← → one second, with ⇧, or Page, ten; Home and
-  // End the track's ends. ⌘⇧← → are Deck's own, 15 seconds. A run of keys is one seek, a moment after the last.
+  // End the track's ends. ⌘⇧← → are Deck's own: Quick skip's step, or 5 seconds while it's off. A run of keys is one
+  // seek, a moment after the last.
   document.addEventListener("keydown", e => {
     if (!e.target.matches(".seek") || e.metaKey || e.ctrlKey || e.altKey || !allowed("seek") || !st?.length) return;
     const by = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 10, PageDown: -10 }[e.key];
@@ -938,7 +991,7 @@
     const from = place(), preview = seekPreview = { to, from, at: performance.now() };
     seeking = -1;
     tick();
-    const ok = await send("/control", { do: "seek", to: String(preview.to), back: location.pathname }) !== null;
+    const ok = await send("/control", { do: "seek", to: String(preview.to) }) !== null;
     if (seekPreview !== preview) return;
     if (!ok) { seekPreview = null; tick(); return; }
     setTimeout(() => {

@@ -115,12 +115,13 @@ func TestStationRead(t *testing.T) {
 	defer srv.Close()
 	rs := newRadios(srv.Client()) // the test's own server is on this machine, which the real client refuses
 	uri := "x-rincon-mp3radio://" + srv.URL + "/live"
-	if a := rs.of(uri); a.codec != "" {
-		t.Fatalf("a first ask has nothing yet: %q", a.format())
+	if a, reading := rs.of(uri); a.codec != "" || !reading {
+		t.Fatalf("a first ask has nothing yet, and reads it: %q %v", a.format(), reading)
 	}
 	var f string
 	for range 100 {
-		if f = rs.of(uri).format(); f != "" {
+		if a, _ := rs.of(uri); a.format() != "" {
+			f = a.format()
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -132,7 +133,7 @@ func TestStationRead(t *testing.T) {
 	if n := asked.Load(); n != 1 {
 		t.Errorf("asked %d times, want once", n)
 	}
-	if a := rs.of("x-sonosapi-hls:abc?sid=254"); a.codec != "" {
+	if a, reading := rs.of("x-sonosapi-hls:abc?sid=254"); a.codec != "" || reading {
 		t.Errorf("an HLS station: %q", a.format())
 	}
 }

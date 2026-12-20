@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // The forms that change what plays: each acts on the group the device controls, then goes back to the page it came
@@ -451,13 +452,32 @@ func (w *web) queue(rw http.ResponseWriter, r *http.Request) {
 		ctx := w.forRoom(r.Context(), r, g)
 		control := "http://" + g.Host + "/MediaServer/ContentDirectory/Control"
 		check := queueCheck(g, w.h.known)
+		var wg sync.WaitGroup
+		wg.Go(func() { isQueued, _ = queued(ctx, g) }) // beside the page: the one doesn't need the other
 		p, err = browse(ctx, control, "Q:0", browseFilter, start, pageSize,
 			func(doc string) []entry { return parseDIDL(doc, check) })
-		isQueued, _ = queued(ctx, g)
+		wg.Wait()
+		// The queue got shorter than where the page was (a removal elsewhere, from 101 tracks to 100): its last
+		// page, rather than "The queue is empty"; read again while it shrinks on between reads, three times at most.
+		for range 3 {
+			if err != nil || start == 0 || start < p.Total {
+				break
+			}
+			if start = max(p.Total-1, 0) / pageSize * pageSize; p.Total == 0 {
+				break
+			}
+			p, err = browse(ctx, control, "Q:0", browseFilter, start, pageSize,
+				func(doc string) []entry { return parseDIDL(doc, check) })
+		}
 	})
-	v.Title, v.Parent, v.Up = "Queue", "Now Playing", "/now" // Now Playing, with its own way back if it had one
-	if b := r.URL.Query().Get("back"); strings.HasPrefix(b, "/now") {
+	// Up a level, Now Playing, with its own way back if it had one; opened from another page (⌥⇧Q), back to that,
+	// as Now Playing and Settings go.
+	v.Title, v.Parent, v.Up = "Queue", "Now Playing", "/now"
+	switch b := r.URL.Query().Get("back"); {
+	case strings.HasPrefix(b, "/now"):
 		v.Up = back(r)
+	case b != "" && !strings.HasPrefix(b, "/queue"): // never back to itself
+		v.Parent, v.Up, v.UpLabel = "", back(r), "Back"
 	}
 	v.Entries, v.Start, v.Count, v.Total, v.Rev = p.Entries, start, p.Total, p.Total, p.Update
 	if err != nil {
@@ -640,11 +660,17 @@ func (w *web) jumpTo(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
 		return
 	}
-	if !w.queueAsShown(rw, r, g) {
+	ctx := r.Context()
+	var isQueued bool
+	var queuedErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { isQueued, queuedErr = queued(ctx, g) }) // beside the check: the one doesn't need the other
+	shown := w.queueAsShown(rw, r, g)
+	wg.Wait()
+	if !shown {
 		return
 	}
-	ctx := r.Context()
-	isQueued, err := queued(ctx, g)
+	err = queuedErr
 	if err == nil {
 		err = jump(ctx, g, n, isQueued)
 	}

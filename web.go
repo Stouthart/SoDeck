@@ -16,8 +16,9 @@ import (
 	"io"
 	"io/fs"
 	"log"
-	"maps"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -54,6 +55,7 @@ type web struct {
 	static    http.Handler
 	assetHash string
 	stopping  <-chan struct{}
+	uploading sync.Mutex // one logo upload at a time, from its first byte: each holds up to 2 MB twice
 
 	// sharing rereads the settings (shareFrom) on demand. shareMu guards shareRead and files.
 	shareFrom []string
@@ -71,8 +73,9 @@ type view struct {
 	Theme     string
 	Here      string // this page's address, for the forms on it to come back to
 	Searching bool   // the first search isn't done yet
+	Update    bool   // Sonos offers a software update a room's player doesn't run yet: said in place of the version
 	Rooms     []roomRow
-	Move      []roomRow // Now Playing: rooms outside the group to move playback to
+	Move      []roomRow // rooms outside the group to move playback to: Move to…'s panel, on every page with a room (⌥⇧M)
 	Sources   []sourceRow
 	HasRoom   bool
 	Now       nowPlaying
@@ -198,7 +201,15 @@ func (v view) items(class string) []item {
 	if err != nil {
 		here = &url.URL{Path: "/"}
 	}
+	// A row's ⋮ is this page's address with act=: the rest of it made once (act sorts first, as Encode puts it).
 	query := here.Query()
+	query.Del("act")
+	actAt, rest := *here, query.Encode()
+	actAt.RawQuery = ""
+	actPrefix := actAt.RequestURI() + "?act="
+	if rest != "" {
+		rest = "&" + rest
+	}
 	covers := 0
 	for i, e := range v.Entries {
 		at := v.Start + i
@@ -216,11 +227,7 @@ func (v view) items(class string) []item {
 			it.Before, it.Format = a.Before, a.Format
 		}
 		if it.Acts {
-			q := maps.Clone(query)
-			q.Set("act", e.ID)
-			u := *here
-			u.RawQuery = q.Encode()
-			it.Act = u.RequestURI()
+			it.Act = actPrefix + url.QueryEscape(e.ID) + rest
 		}
 		if !e.Container && v.album {
 			it.No = e.Track
@@ -418,9 +425,9 @@ func smallForms(h http.Handler, uploads ...string) http.Handler {
 			if err == nil {
 				_, err = io.Copy(io.Discard, r.Body)
 			}
-			var tooLarge *http.MaxBytesError
+			_, tooLarge := errors.AsType[*http.MaxBytesError](err)
 			switch {
-			case errors.As(err, &tooLarge):
+			case tooLarge:
 				http.Error(rw, "That form is too large.", http.StatusRequestEntityTooLarge)
 				return
 			case err != nil:
@@ -454,13 +461,53 @@ func headers(h http.Handler) http.Handler {
 	})
 }
 
+// ownHost answers only a request for one of Deck's own addresses (421 for any other): over HTTPS, the name its
+// certificate covers, which the browser checked; over plain HTTP, an IP address or a name of the home network's
+// own, which no one outside it can point anywhere. Another site can't so make itself Deck's own by pointing its
+// name at Deck's address (DNS rebinding), and the file addresses a room is given (forRoom) are made from a name
+// that's Deck's.
+func ownHost(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil && !homeName(r.Host) {
+			http.Error(rw, "Not an address of SoDeck's: open it by its IP address or its name on the home network.",
+				http.StatusMisdirectedRequest)
+			return
+		}
+		h.ServeHTTP(rw, r)
+	})
+}
+
+// homeNames are the domains no one outside a home network can give an address for.
+var homeNames = []string{".local", ".lan", ".home", ".home.arpa", ".internal", ".localhost"}
+
+// homeName says whether host (a Host header, port and all) is an IP address, a name without a dot, or one in
+// homeNames.
+func homeName(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "" {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil || !strings.Contains(host, ".") {
+		return true
+	}
+	for _, d := range homeNames {
+		if strings.HasSuffix(host, d) {
+			return true
+		}
+	}
+	return false
+}
+
 // start is the part of every page that the household gives: the rooms and sources, the chosen room's group, and
 // what it plays, read side by side with the page's own work (work, which may be nil).
 func (w *web) start(r *http.Request, page string, work func(snapshot)) (view, snapshot) {
 	ctx := r.Context()
 	w.h.wait(ctx, firstWait)
 	snap := w.h.snapshot(ctx, pageWait)
-	v := view{Page: page, Here: r.URL.RequestURI(), Searching: !snap.Scanned, Skip: skipOf(r)}
+	v := view{Page: page, Here: r.URL.RequestURI(), Searching: !snap.Scanned, Update: snap.Update, Skip: skipOf(r)}
 	if lg, _ := w.st.logo(); lg.File != "" { // the logo, unless this device hides it
 		v.LogoV, v.LogoOn, v.LogoIs = "/logo?v="+lg.V, !logoHidden(r), logoKind(lg)
 		if v.LogoOn {
@@ -486,6 +533,13 @@ func (w *web) start(r *http.Request, page string, work func(snapshot)) (view, sn
 			Chosen: rm.ID == chosen, In: slices.Contains(members, rm.ID), Only: len(members) == 1, Plus: leads[rm.ID],
 			// The circle groups a room with the chosen one: not for a room that plays on its own, nor with one.
 			Circle: groupable > 1 && !rm.Lone && !g.Lone})
+	}
+	if ok {
+		for _, rr := range v.Rooms {
+			if !rr.In {
+				v.Move = append(v.Move, rr)
+			}
+		}
 	}
 	if page != "rooms" { // Room settings makes its own, back to where they were opened from
 		v.roomSetLinks("", v.Here)
@@ -813,13 +867,6 @@ func (w *web) setView(rw http.ResponseWriter, r *http.Request) {
 // now shows what plays, with a way back to the page it was opened from (?back=).
 func (w *web) now(rw http.ResponseWriter, r *http.Request) {
 	v, _ := w.start(r, "now", nil)
-	if v.HasRoom {
-		for _, rr := range v.Rooms {
-			if !rr.In {
-				v.Move = append(v.Move, rr)
-			}
-		}
-	}
 	v.Title, v.Up, v.UpLabel = "Now Playing", back(r), "Back"
 	if strings.HasPrefix(v.Up, "/now") { // never back to itself
 		v.Up = "/"

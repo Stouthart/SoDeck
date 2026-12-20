@@ -426,7 +426,7 @@ func logoType(b []byte) string {
 	if !plainXML(b) {
 		return ""
 	}
-	d := xml.NewDecoder(bytes.NewReader(b))
+	d := newXML(bytes.NewReader(b))
 	depth, root := 0, false
 	for {
 		tok, err := d.Token()
@@ -565,6 +565,11 @@ func wholeImage(t string, b []byte) bool {
 
 // uploadLogo takes the logo sent with Settings' form, shows it on this device, and goes back.
 func (w *web) uploadLogo(rw http.ResponseWriter, r *http.Request) {
+	if !w.uploading.TryLock() {
+		fail(rw, r, "Another logo is on its way: try again in a moment.")
+		return
+	}
+	defer w.uploading.Unlock()
 	r.Body = http.MaxBytesReader(rw, r.Body, maxLogo+64<<10) // the form around it
 	f, _, err := r.FormFile("logo")
 	if err != nil {
@@ -631,7 +636,7 @@ func (w *web) logo(rw http.ResponseWriter, r *http.Request) {
 		// Weak: an SVG is gzipped on the way, and a range is of the plain bytes, so a download resumed with If-Range
 		// gets the whole logo rather than plain bytes after compressed ones. A 304 takes a weak ETag as well.
 		etag = "W/" + etag
-		hd.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+		hd.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'")
 	}
 	hd.Set("ETag", etag)
 	if r.URL.Query().Get("v") == s.V {

@@ -180,15 +180,15 @@ type rsFact struct{ Name, Value string }
 
 // aboutCard is the last card of a room's settings: what its player says of itself. A speaker: its model, its
 // software's version and build, its hardware's version, its serial number (which holds its network address, the
-// MAC) and its address. A room on its own, a SoPlay: the app's version and the address.
+// MAC) and its address. A room on its own, a SoPlay: the app's version and the address. Its events, on or why not
+// and the polling instead (live.eventState), follow as its last line.
 func aboutCard(ctx context.Context, x room, model string) (rsCard, error) {
 	out, err := own(ctx, x.Own, "DeviceProperties", "GetZoneInfo", "", "DisplaySoftwareVersion", "SoftwareVersion",
 		"HardwareVersion", "SerialNumber", "IPAddress")
 	if err != nil {
 		return rsCard{}, err
 	}
-	facts := aboutFacts(x, model, out[0], out[1], out[2], out[3], out[4])
-	return rsCard{ID: "about", Title: "About", Facts: facts}, nil
+	return rsCard{ID: "about", Title: "About", Facts: aboutFacts(x, model, out[0], out[1], out[2], out[3], out[4])}, nil
 }
 
 // aboutFacts are the About card's lines, each only with something to tell; the address the player gives, else the
@@ -339,7 +339,14 @@ func (w *web) roomSettings(rw http.ResponseWriter, r *http.Request) {
 		}
 		open = snap.Topo.Rooms[i]
 		var wg sync.WaitGroup
+		var events string
+		wg.Go(func() { events = w.live.eventState(r.Context(), open) }) // beside the rest: it may try the player
 		wg.Go(func() { about, aboutErr = aboutCard(r.Context(), open, snap.Models[open.ID]) })
+		defer func() {
+			if aboutErr == nil && events != "" {
+				about.Facts = append(about.Facts, rsFact{"Events", events})
+			}
+		}()
 		if open.Lone { // a room on its own has no settings and no sleep timer: its About alone
 			wg.Wait()
 			return

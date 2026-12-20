@@ -143,7 +143,7 @@ func newFakeHouse(t *testing.T) (*fakeHouse, http.Handler, *household) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.setTopo(topo)
+	h.setTopo(topo, time.Now())
 	return f, newWeb(h, testStore(t), pollDefault).routes(), h
 }
 
@@ -250,7 +250,7 @@ func TestGroupNamed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.setTopo(topo)
+	h.setTopo(topo, time.Now())
 	r := httptest.NewRequest(http.MethodGet, "http://192.168.8.147:8788/settings", nil)
 	r.AddCookie(&http.Cookie{Name: "room", Value: "RINCON_L"})
 	rec := httptest.NewRecorder()
@@ -343,6 +343,26 @@ func TestRoomsButtonNotInSettings(t *testing.T) {
 	}
 }
 
+// TestMoveEverywhere: Move to…'s panel is on every page with a room, for ⌥⇧M; its button, on Now Playing's header
+// alone. Off (data-off) while there's nothing to move: the fake room plays no queue.
+func TestMoveEverywhere(t *testing.T) {
+	_, app, _ := newFakeHouse(t)
+	for _, target := range []string{"/", "/queue", "/now", "/settings", "/rooms?room=RINCON_K&back=%2F"} {
+		r := httptest.NewRequest(http.MethodGet, "http://192.168.8.147:8788"+target, nil)
+		r.AddCookie(&http.Cookie{Name: "room", Value: "RINCON_L"})
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, r)
+		b := rec.Body.String()
+		if !strings.Contains(b, `<div class="pop" id="move" popover role="dialog" aria-labelledby="move-title" data-off>`) ||
+			!strings.Contains(b, `<button class="pick" name="to" value="RINCON_K">`) {
+			t.Errorf("%s: no Move to… panel, off, with the Kitchen to move to", target)
+		}
+		if got := strings.Contains(b, `<button class="icon" popovertarget="move"`); got != (target == "/now") {
+			t.Errorf("%s: Move to…'s button there: %v", target, got)
+		}
+	}
+}
+
 // TestMiniPlayerVolumeIsACapsule: Mute, −, the level and + are one capsule in the mini player, as the buttons that sit together
 // in a header are, and no margin "by what's drawn" is left to set them apart from the buttons beside it.
 func TestMiniPlayerVolumeIsACapsule(t *testing.T) {
@@ -393,7 +413,7 @@ func TestRoomPanel(t *testing.T) {
 	page := get("/settings")
 	_, panel, _ := strings.Cut(page, `id="rooms"`)
 	for _, want := range []string{
-		`<div class="pop-head"><h2 id="rooms-title">Rooms</h2><button class="close" popovertarget="rooms" popovertargetaction="hide"`,
+		`<div class="pop-head"><h2 id="rooms-title" tabindex="-1" autofocus>Rooms</h2><button class="close" popovertarget="rooms" popovertargetaction="hide"`,
 		`<a class="opts" href="/rooms?room=RINCON_K&amp;back=%2Fsettings" title="Room settings" aria-label="Room settings of Kitchen">`,
 	} {
 		if !strings.Contains(panel, want) {
@@ -406,7 +426,7 @@ func TestRoomPanel(t *testing.T) {
 		t.Error("Room settings with ?room=RINCON_K aren't the Kitchen's")
 	}
 	_, panel, _ = strings.Cut(page, `id="rooms"`)
-	if !strings.Contains(panel, `<a class="opts on" href="/settings" title="Close Room settings"`) ||
+	if !strings.Contains(panel, `<a class="opts on up" href="/settings" title="Close Room settings"`) ||
 		!strings.Contains(panel, `href="/rooms?room=RINCON_L&amp;back=%2Fsettings"`) {
 		t.Error("on the Kitchen's settings, its tune doesn't close them, or the Living Room's doesn't go back to /settings")
 	}
@@ -438,9 +458,10 @@ func TestNowCloses(t *testing.T) {
 		return h
 	}
 	for target, back := range map[string]string{"/now?back=%2Fminimserver": "/minimserver", "/queue": "/now",
+		"/queue?back=%2Fnow%3Fback%3D%252Fminimserver": "/now?back=%2Fminimserver", "/queue?back=%2Fminimserver": "/minimserver",
 		"/rooms?back=%2Fminimserver": "/minimserver"} {
 		h := header(target)
-		if !strings.Contains(h, `<a class="icon phone" href="`+back+`" title="Close · Esc" aria-label="Close">`) ||
+		if !strings.Contains(h, `<a class="icon phone up" href="`+back+`" title="Close · Esc" aria-label="Close" aria-keyshortcuts="Escape">`) ||
 			strings.Contains(h, `title="Settings`) || strings.Contains(h, `class="chips`) {
 			t.Errorf("%s: no ✕ back to %s, or still Settings' gear or the chips", target, back)
 		}
@@ -450,7 +471,7 @@ func TestNowCloses(t *testing.T) {
 		}
 	}
 	if h := header("/settings?back=%2Fminimserver"); !strings.Contains(h,
-		`<a class="icon phone" href="/minimserver" accesskey="," title="Close Settings · ⌃⌥," aria-label="Close Settings">`) {
+		`<a class="icon phone up" href="/minimserver" accesskey="," title="Close Settings · ⌃⌥," aria-label="Close Settings">`) {
 		t.Error("Settings has no ✕ back, with its key")
 	}
 	// The chips, with a source to show (the fake house has none): the browse pages' alone.

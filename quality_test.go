@@ -167,26 +167,26 @@ func TestQuality(t *testing.T) {
 	g := room{ID: "RINCON_K1400", Name: "Kitchen", Host: srv.Listener.Addr().String()}
 	qs := newQualities()
 	for range 3 {
-		if q, ok := qs.of(t.Context(), g, link); !ok || q != (quality{bits: 16, hz: 44100, lossless: true}) {
+		if q, ok, _ := qs.of(t.Context(), g, link); !ok || q != (quality{bits: 16, hz: 44100, lossless: true}) {
 			t.Fatalf("quality %+v %v", q, ok)
 		}
 	}
 	if gr, m := s.count(); gr != 1 || m != 1 {
 		t.Errorf("asked the group %d and the quality %d times, want once each", gr, m)
 	}
-	if _, ok := qs.of(t.Context(), g, "x-rincon-mp3radio://radio.example/a"); ok {
-		t.Error("a stream has a quality")
+	if _, ok, soon := qs.of(t.Context(), g, "x-rincon-mp3radio://radio.example/a"); ok || soon {
+		t.Error("a stream has a quality, or will")
 	}
 
 	// About another track, as around a skip: none, and asked again later.
 	s.set(func() { s.reply = reply("spotify:track:BBB") })
-	if _, ok := qs.of(t.Context(), g, strings.Replace(link, "AAA", "CCC", 1)); ok {
-		t.Error("another track's quality taken")
+	if _, ok, soon := qs.of(t.Context(), g, strings.Replace(link, "AAA", "CCC", 1)); ok || !soon {
+		t.Errorf("another track's quality taken, or none said to come (%v)", soon)
 	}
 
 	// Regrouped: the old group's id is a 404, so it's read again, once.
 	s.set(func() { s.group, s.reply = "RINCON_K1400:6", reply("spotify:track:DDD") })
-	if q, ok := qs.of(t.Context(), g, strings.Replace(link, "AAA", "DDD", 1)); !ok || q.hz != 44100 {
+	if q, ok, _ := qs.of(t.Context(), g, strings.Replace(link, "AAA", "DDD", 1)); !ok || q.hz != 44100 {
 		t.Errorf("after a regroup: %+v %v", q, ok)
 	}
 	if gr, _ := s.count(); gr != 2 {
@@ -197,8 +197,8 @@ func TestQuality(t *testing.T) {
 	s.set(func() { s.status = http.StatusBadRequest })
 	_, before := s.count()
 	for _, id := range []string{"EEE", "FFF"} {
-		if _, ok := qs.of(t.Context(), g, strings.Replace(link, "AAA", id, 1)); ok {
-			t.Error("a quality with the key refused")
+		if _, ok, soon := qs.of(t.Context(), g, strings.Replace(link, "AAA", id, 1)); ok || soon {
+			t.Error("a quality with the key refused, or one to come")
 		}
 	}
 	if _, after := s.count(); after != before+1 {

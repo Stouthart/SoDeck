@@ -109,7 +109,9 @@ func (f *fakePlayer) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		var items strings.Builder
 		returned := 0
 		for i := start; i < len(f.queue) && returned < count; i++ {
-			items.WriteString("<item><res>" + esc(f.queue[i]) + "</res></item>")
+			items.WriteString("<item><res>")
+			items.WriteString(esc(f.queue[i]))
+			items.WriteString("</res></item>")
 			returned++
 		}
 		rw.Write(reply("ContentDirectory", "Browse", "<Result>"+esc(didlHead+items.String()+"</DIDL-Lite>")+

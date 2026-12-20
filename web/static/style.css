@@ -813,7 +813,8 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 
 .now-page > :nth-child(1 of :not(.now-notes)) { margin-top: auto; }
 
-.now-page > :last-child { margin-bottom: auto; }
+/* The last shown: the controls, or the title of a room that isn't answering, which has them hidden. */
+.now-page > :nth-last-child(1 of :not([hidden])) { margin-bottom: auto; }
 
 /* The cover's room: as tall as the column is wide, less when the screen is shorter; the cover the largest square in
    it. Then the 8 and 16px rhythm, but for 20 under the cover, a little more room before its title, 2 between the
@@ -852,10 +853,12 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 .now-page .times[hidden] + .controls { margin-top: 21px; }
 
 /* Now Playing's controls: 32px (4 × the player's 8) between all of them by what's drawn, a circle's edge or a
-   glyph's (Shuffle's and Quick skip's 4 of 24 units in, Repeat's 3); with Quick skip's seven on a phone, below three
-   tiles across (431px), 24 (3 × 8): at 32 they take 389px. Now Playing is their container: 399px inside its margins
-   there (below). */
-.transport { --tg: 32px; gap: var(--tg); }
+   glyph's (Shuffle's and Quick skip's 4 of 24 units in, Repeat's 3). Narrower than that takes, the gaps share what
+   the row leaves past the controls' own width, 8px at least, so the row stays within Now Playing, their container:
+   five controls draw 167px (295 at 32), Quick skip's seven 197 (389). */
+.transport { --tg: clamp(8px, (100cqw - 167px) / 4, 32px); gap: var(--tg); }
+
+.transport:has(.quick) { --tg: clamp(8px, (100cqw - 197px) / 6, 32px); }
 
 .transport .flat { --in: 4; margin: 0 calc((22px - 40px) / 2 - 22px * var(--in) / 24); }
 
@@ -1302,8 +1305,7 @@ p.label { margin: 0 0 8px; }
 .facts dd { user-select: text; overflow-wrap: anywhere; }
 
 /* Quick skip's buttons: the replay arrow (mirrored for on), as every icon, with the step in its circle, as in the
-   apps; grayed where there's nothing to skip in, as a stream or the TV. Seven controls in the row then stand 8px
-   apart: 344px, a phone's width. */
+   apps; grayed where there's nothing to skip in, as a stream or the TV. */
 .quick { position: relative; }
 
 .quick.fwd .i { scale: -1 1; }
@@ -1317,10 +1319,6 @@ p.label { margin: 0 0 8px; }
   font-size: 7px;   /* two digits within the 22px arrow's circle */
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-}
-
-@container (max-width: 398.98px) {
-  .transport:has(.quick) { --tg: 24px; }
 }
 
 /* With the sidebar: the name and Settings are there, so the trail starts with the source, and the phone's parts go. */
