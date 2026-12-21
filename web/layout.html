@@ -45,7 +45,7 @@
 {{else}}<p class="empty">{{if .Searching}}Searching…{{else}}No music servers found.{{end}}</p>
 {{end}}{{with .Logo}}<div class="side-logo"><img src="{{.}}" alt="Logo"></div>
 {{end}}</div>
-<div class="side-foot"><a class="row{{if eq .Page "settings"}} on up{{end}}" href="{{.SettingsLink}}" accesskey="," title="{{if eq .Page "settings"}}Close Settings{{else}}Settings{{end}} · ⌃⌥,"{{if eq .Page "settings"}} aria-label="Close Settings"{{end}}><span class="art">{{icon "settings"}}</span><span class="txt"><span class="t">Settings</span>{{if .Update}}<span class="meta good">Sonos update available</span>{{else}}<span class="meta">SoDeck {{version}}</span>{{end}}</span></a><form class="again" method="post" action="/refresh"><input type="hidden" name="back" value="{{.Here}}"><button class="icon" title="Search again" aria-label="Search again">{{icon "refresh"}}</button></form></div>
+<div class="side-foot"><a class="row{{if eq .Page "settings"}} on up{{end}}" href="{{.SettingsLink}}" accesskey="," title="{{if eq .Page "settings"}}Close Settings{{else}}Settings{{end}} · ⌃⌥,"{{if eq .Page "settings"}} aria-label="Close Settings"{{end}}><span class="art">{{icon "settings"}}</span><span class="txt"><span class="t">Settings</span>{{if .Update}}<span class="meta good">Sonos update available</span>{{else}}<span class="meta">SoDeck {{version}}</span>{{end}}</span></a></div>
 </aside>{{end}}
 
 {{/* A pop-up's ✕, at the end of its head: the browser closes it, no script needed. */}}

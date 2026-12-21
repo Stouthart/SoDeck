@@ -20,7 +20,7 @@ import (
 )
 
 // version is Deck's version, shown in Settings.
-const version = "5.0"
+const version = "5.1"
 
 func main() {
 	addr := flag.String("addr", ":8788", "listen `address`")
@@ -68,6 +68,7 @@ func main() {
 		ev.serve(ctx, evLn)
 		close(evDone)
 	}()
+	go hearAnnouncements(ctx, h, w.live) // SoPlay rooms that come up or go, at once
 	w.shareFrom = shareSettings
 	w.sharing()
 	go w.covers.run(ctx)

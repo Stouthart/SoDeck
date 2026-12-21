@@ -410,7 +410,7 @@ func (l *live) evented(w *watcher) bool {
 	return l.whyPolled != nil && host != "" && !w.latest.Failed && l.whyPolled(host, w.latestLone) == ""
 }
 
-// eventState is room x's events, as its About card says them: "On · live" when its player tells of its changes,
+// eventState is room x's events, as its About card says them: "Enabled · live" when its player tells of its changes,
 // else why not and the polling instead, as "Refused · polling every 5 seconds". A room a page follows, as its watcher
 // has them; another, as its group's player answers a probe.
 func (l *live) eventState(ctx context.Context, x room) string {
@@ -430,7 +430,7 @@ func (l *live) eventState(ctx context.Context, x room) string {
 	var why string
 	switch {
 	case l.whyPolled == nil:
-		why = "Off"
+		why = "Disabled" // no events hooked up, as in a test: SoDeck itself doesn't start without its event port
 	case host == "":
 		why = l.probe(ctx, x.Host)
 	case failed:
@@ -439,7 +439,7 @@ func (l *live) eventState(ctx context.Context, x room) string {
 		why = l.whyPolled(host, lone)
 	}
 	if why == "" {
-		return "On · live"
+		return "Enabled · live"
 	}
 	every := "every second"
 	if l.every != time.Second {

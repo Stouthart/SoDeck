@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/url"
 	"slices"
@@ -18,6 +19,7 @@ import (
 
 const (
 	maxDevices = 32 // per search: a device answering with endless addresses can't start endless reads
+	maxRoomID  = 100
 	// maxTitles: containers' titles remembered for the trail; past it, all are forgotten and learned anew.
 	maxTitles = 10000
 	rescanAge = 5 * time.Minute  // the rooms and servers are searched for again after this
@@ -108,6 +110,7 @@ type household struct {
 	missed    map[string]time.Time // a source a search didn't find, by key → when the searches in a row that missed it began
 	favorites *server              // nil without a player
 	scanned   time.Time
+	scanStart time.Time     // when the last search began, even if it is still running
 	ready     chan struct{} // closed once the first search is done
 
 	scanMu  sync.Mutex // one search at a time
@@ -160,6 +163,9 @@ func (h *household) heard(g room, err error) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if !slices.ContainsFunc(h.lone, func(r room) bool { return r.ID == g.ID && r.Own == g.Own }) {
+		return // A read from before the room moved or left says nothing about the room now.
+	}
 	if _, answered := errors.AsType[*statusError](err); err == nil || answered {
 		delete(h.silent, g.ID)
 		return
@@ -192,7 +198,8 @@ func (h *household) heard(g room, err error) {
 func withWaiting(found, held []room, silent map[string]time.Time) []room {
 	out := found
 	for _, r := range held {
-		if slices.ContainsFunc(found, func(f room) bool { return f.ID == r.ID }) {
+		if slices.ContainsFunc(found, func(f room) bool { return f.ID == r.ID || r.Own != "" && f.Own == r.Own }) {
+			delete(silent, r.ID)
 			continue
 		}
 		since, waiting := silent[r.ID]
@@ -223,6 +230,127 @@ func (h *household) run(ctx context.Context) {
 		case <-time.After(nextSearch(missed)):
 		}
 	}
+}
+
+// hearAnnouncements lists SoPlay rooms as they announce themselves (ssdpListen), coming up or going (announced), and
+// has the pages that follow a room read it then, so a page's rooms show the change at once, not at the next search.
+// One announcement at a time; a few more rooms wait, the last notice for each address alone. A search still finds
+// a room whose announcements didn't get through.
+func hearAnnouncements(ctx context.Context, h *household, l *live) {
+	notes := newNoticeInbox(8)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case key := <-notes.ready:
+				if h.announced(ctx, notes.take(key)) {
+					l.heardAll(eventPause)
+				}
+			}
+		}
+	}()
+	ssdpListen(ctx, []string{stSoLite}, func(n ssdpNotice) {
+		if n.player() != "" {
+			notes.offer(n)
+		}
+	})
+}
+
+// announced checks an arrival against the room at its own address, then applies it after any search under way.
+// A goodbye applies only to that room at that address. Neither holds up a search with network reads.
+func (h *household) announced(ctx context.Context, n ssdpNotice) bool {
+	host := n.player()
+	if host == "" || n.id == "" || ctx.Err() != nil {
+		return false
+	}
+	var r room
+	var models map[string]string
+	probeAt := time.Now()
+	if n.alive {
+		h.mu.RLock()
+		admit := h.admitRoom(n.id, host, false)
+		h.mu.RUnlock()
+		if !admit {
+			return false
+		}
+		rctx, cancel := context.WithTimeout(ctx, lanDeadline)
+		defer cancel()
+		var err error
+		r, err = readLone(rctx, host)
+		if err != nil {
+			log.Printf("no room from %s: %v", host, err)
+			return false
+		}
+		if r.ID != n.id {
+			return false
+		}
+		models = h.readModels(rctx, topology{Rooms: []room{r}})
+	}
+	h.scanMu.Lock()
+	defer h.scanMu.Unlock()
+	if ctx.Err() != nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !n.alive {
+		i := slices.IndexFunc(h.lone, func(r room) bool { return r.ID == n.id && r.Own == host })
+		if i < 0 {
+			return false
+		}
+		log.Printf("%s is off: it said so", h.lone[i].Name)
+		h.keepAnnounced(slices.Delete(slices.Clone(h.lone), i, i+1), nil)
+		return true
+	}
+	if !h.admitRoom(n.id, host, h.scanStart.After(probeAt)) {
+		return false
+	}
+	lone := make([]room, 0, len(h.lone)+1)
+	for _, o := range h.lone {
+		if o.ID != r.ID && o.Own != r.Own {
+			lone = append(lone, o)
+		}
+	}
+	lone = append(lone, r)
+	slices.SortFunc(lone, func(a, b room) int { return cmp.Compare(a.Own, b.Own) }) // as a search orders them
+	h.keepAnnounced(lone, models)
+	delete(h.silent, r.ID)
+	log.Printf("%s is on: it said so", r.Name)
+	return true
+}
+
+// Under h.mu. A change can replace a room at capacity, but must not displace a healthy room found by a search
+// that began after the announcement's probe began.
+func (h *household) admitRoom(id, host string, newerSearch bool) bool {
+	replaces := false
+	for _, r := range h.lone {
+		if r.ID != id && r.Own != host {
+			continue
+		}
+		replaces = true
+		if _, waiting := h.silent[r.ID]; !waiting && (newerSearch || r.ID == id && r.Own == host) {
+			return false
+		}
+	}
+	return replaces || len(h.lone) < maxDevices
+}
+
+// keepAnnounced puts the new room list and models in place without changing what a page may still hold. Under h.mu.
+func (h *household) keepAnnounced(lone []room, learned map[string]string) {
+	models := make(map[string]string, len(h.models))
+	maps.Copy(models, h.models)
+	for _, r := range h.lone {
+		if slices.ContainsFunc(lone, func(o room) bool { return o.ID == r.ID }) {
+			continue
+		}
+		delete(h.silent, r.ID)
+		if _, inHouse := h.topo.GroupOf[r.ID]; !inHouse {
+			delete(models, r.ID)
+		}
+	}
+	maps.Copy(models, learned)
+	h.lone, h.models = lone, models
 }
 
 // nextSearch is how long to wait after a search, when missed searches in a row found no household: rescanAge after one
@@ -279,6 +407,9 @@ func (h *household) search(ctx context.Context, keepWaiting bool) bool {
 	h.scanMu.Lock()
 	defer h.scanMu.Unlock()
 	start := time.Now()
+	h.mu.Lock()
+	h.scanStart = start
+	h.mu.Unlock()
 	var mu sync.Mutex
 	seen := map[string]bool{}
 	var players []string
@@ -585,7 +716,7 @@ func readLone(ctx context.Context, host string) (room, error) {
 		return room{}, err
 	}
 	if len(t.Groups) != 1 || len(t.Rooms) != 1 || t.Rooms[0].Own != host ||
-		t.Rooms[0].ID == "" || len(t.Rooms[0].ID) > 100 {
+		t.Rooms[0].ID == "" || len(t.Rooms[0].ID) > maxRoomID {
 		return room{}, errors.New("expected one room with an id at its own address")
 	}
 	return t.Rooms[0], nil
@@ -897,7 +1028,7 @@ func (h *household) known(host string) bool {
 }
 
 // ownCover: u is the cover of a file on the device of a room on its own, at that room's address: all the cover proxy
-// fetches from such a room, which is found by its answer to a search alone.
+// fetches from such a room, found by a search or checked after an announcement.
 func (h *household) ownCover(u *url.URL) bool {
 	if !deviceFile(u) {
 		return false

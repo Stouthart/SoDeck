@@ -44,7 +44,7 @@
 {{template "bar" .}}
 <main class="rows" id="main" tabindex="-1" data-queue="{{.Rev}}">
 {{template "notes" .}}{{if .Entries}}<form class="list" method="post" action="/queue/jump"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="rev" value="{{.Rev}}">
-{{range .Items}}<div class="row split{{if .On}} on{{end}}"><button class="pick" name="n" value="{{.Pos}}"{{if .On}} aria-current="true"{{end}}>{{template "entry-art" .}}<span class="txt"><span class="t">{{.E.Title}}</span>{{with .Detail}}<span class="meta">{{.}}</span>{{end}}</span></button>{{if $.Rev}}<button class="x" name="n" value="{{.Pos}}" formaction="/queue/remove" title="Remove from the queue" aria-label="Remove {{.E.Title}} from the queue">{{icon "remove-circle"}}</button>{{end}}</div>
+{{range .Items}}<div class="row split{{if .On}} on{{end}}"{{if .On}} id="now"{{end}}><button class="pick" name="n" value="{{.Pos}}"{{if .On}} aria-current="true"{{end}}>{{template "entry-art" .}}<span class="txt"><span class="t">{{.E.Title}}</span>{{with .Detail}}<span class="meta">{{.}}</span>{{end}}</span></button>{{if $.Rev}}<button class="x" name="n" value="{{.Pos}}" formaction="/queue/remove" title="Remove from the queue" aria-label="Remove {{.E.Title}} from the queue">{{icon "remove-circle"}}</button>{{end}}</div>
 {{end}}</form>
 {{else if not .Problem}}<p class="empty">{{if .HasRoom}}The queue is empty.{{else}}No rooms found.{{end}}</p>
 {{end}}</main>

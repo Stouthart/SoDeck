@@ -1,8 +1,16 @@
-<!-- 5.0 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 5.1 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 5.1 - December 2026
+
+- **A SoPlay room shows the moment it's on:** SoPlay 3.1 tells the network that its room is here as it comes up, and as the device's address changes, and that it goes as it's turned off. SoDeck listens, and lists the room or drops it at once, rather than at its next search, or 60 seconds after it stopped answering; every open page shows it. A room that went without a word, as the device dropping off the network, is kept for 60 seconds as before; an older SoPlay, or a room whose announcement didn't get through, is found at the next search.
+- **Search again is in Settings alone:** the sidebar's foot is Settings' row, with no button at its end; Settings' Network card searches as before. Room settings' About says a room's events are `Enabled · live`, where it said `On`.
+- **The track that plays stays in view:** the Queue opens on the page that has it, scrolled to it, rather than at the top of the first. While it shows, the Queue and a list of tracks follow it as it moves on or back, the Queue onto its next page or the one before too; a list you scrolled away from it stays where it is.
+
+Upgrading from 5.0: nothing to do.
 
 ## 5.0 - December 2026
 

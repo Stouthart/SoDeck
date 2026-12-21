@@ -438,12 +438,28 @@ func (w *web) setStep(rw http.ResponseWriter, r *http.Request) {
 }
 
 // queue shows the room's queue, a page of pageSize from ?start=, with the track that plays marked; a tap plays one.
+// Without ?start=, the page that holds the track that plays (its row is #now, which the links here go to), else the
+// first; the pager names the first page's start, 0, so it stays the first.
 func (w *web) queue(rw http.ResponseWriter, r *http.Request) {
 	start, _ := strconv.Atoi(r.URL.Query().Get("start"))
 	start = max(start, 0)
 	var p page
 	var err error
 	var isQueued bool
+	var read func(int) // a page of the queue from the given start, into p and err
+	// settle: the queue got shorter than where the page was (a removal elsewhere, from 101 tracks to 100): its last
+	// page, rather than "The queue is empty"; read again while it shrinks on between reads, three times at most.
+	settle := func() {
+		for range 3 {
+			if err != nil || start == 0 || start < p.Total {
+				break
+			}
+			if start = max(p.Total-1, 0) / pageSize * pageSize; p.Total == 0 {
+				break
+			}
+			read(start)
+		}
+	}
 	v, _ := w.start(r, "queue", func(snap snapshot) {
 		g, _, ok := chosenGroup(r, snap)
 		if !ok {
@@ -452,24 +468,25 @@ func (w *web) queue(rw http.ResponseWriter, r *http.Request) {
 		ctx := w.forRoom(r.Context(), r, g)
 		control := "http://" + g.Host + "/MediaServer/ContentDirectory/Control"
 		check := queueCheck(g, w.h.known)
-		var wg sync.WaitGroup
-		wg.Go(func() { isQueued, _ = queued(ctx, g) }) // beside the page: the one doesn't need the other
-		p, err = browse(ctx, control, "Q:0", browseFilter, start, pageSize,
-			func(doc string) []entry { return parseDIDL(doc, check) })
-		wg.Wait()
-		// The queue got shorter than where the page was (a removal elsewhere, from 101 tracks to 100): its last
-		// page, rather than "The queue is empty"; read again while it shrinks on between reads, three times at most.
-		for range 3 {
-			if err != nil || start == 0 || start < p.Total {
-				break
-			}
-			if start = max(p.Total-1, 0) / pageSize * pageSize; p.Total == 0 {
-				break
-			}
-			p, err = browse(ctx, control, "Q:0", browseFilter, start, pageSize,
+		read = func(from int) {
+			p, err = browse(ctx, control, "Q:0", browseFilter, from, pageSize,
 				func(doc string) []entry { return parseDIDL(doc, check) })
 		}
+		var wg sync.WaitGroup
+		wg.Go(func() { isQueued, _ = queued(ctx, g) }) // beside the page: the one doesn't need the other
+		read(start)
+		wg.Wait()
+		settle()
 	})
+	// The track that plays past the first page: its page, read once the room's reading told where it is, as that
+	// reading goes beside the page's own. A read that fails says so, as the first page's would; one that finds the
+	// queue shorter by then, its last page (settle).
+	if at := (v.Now.Index - 1) / pageSize * pageSize; read != nil && !r.URL.Query().Has("start") && isQueued &&
+		err == nil && v.Now.Index > pageSize && at < p.Total {
+		start = at
+		read(start)
+		settle()
+	}
 	// Up a level, Now Playing, with its own way back if it had one; opened from another page (⌥⇧Q), back to that,
 	// as Now Playing and Settings go.
 	v.Title, v.Parent, v.Up = "Queue", "Now Playing", "/now"

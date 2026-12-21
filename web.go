@@ -810,7 +810,7 @@ func (w *web) pager(v *view, r *http.Request, start int, p page) {
 	at := func(n int) string {
 		u := *r.URL
 		q := u.Query()
-		if n > 0 {
+		if n > 0 || v.Page == "queue" { // the queue's first page by its start: without one, the track that plays
 			q.Set("start", strconv.Itoa(n))
 		} else {
 			q.Del("start")

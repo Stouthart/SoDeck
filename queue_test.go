@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -250,9 +251,9 @@ func TestQueueShorterThanThePage(t *testing.T) {
 	}{
 		{[]int{100}, "/queue?start=100", []string{">Track 1<", ">Track 100<"}, []string{"The queue is empty.", `class="pager"`}},
 		{[]int{200, 100}, "/queue?start=200", []string{">Track 1<", ">Track 100<"}, []string{"The queue is empty.", `class="pager"`}},
-		{[]int{150}, "/queue?start=200", []string{">Track 101<", ">Track 150<", `href="/queue" title="Previous page"`},
+		{[]int{150}, "/queue?start=200", []string{">Track 101<", ">Track 150<", `href="/queue?start=0" title="Previous page"`},
 			[]string{">Track 100<", "The queue is empty.", `title="Next page"`}},
-		{[]int{150}, "/queue?start=100", []string{">Track 101<", ">Track 150<", `href="/queue" title="Previous page"`},
+		{[]int{150}, "/queue?start=100", []string{">Track 101<", ">Track 150<", `href="/queue?start=0" title="Previous page"`},
 			[]string{">Track 100<", "The queue is empty.", `title="Next page"`}},
 		{[]int{0}, "/queue?start=100", []string{"The queue is empty."}, []string{`class="pager"`}},
 	} {
@@ -297,5 +298,100 @@ func TestToggleStops(t *testing.T) {
 	g := room{ID: "RINCON_K", Name: "Kitchen", Host: srv.Listener.Addr().String()}
 	if err := toggle(t.Context(), g); err != nil || sent[len(sent)-1] != "Stop" {
 		t.Errorf("toggle: %v, sent %v", err, sent)
+	}
+}
+
+// TestQueueOpensWhereItPlays: the queue's address without a start opens the page that has the track that plays, its
+// row #now, as the Queue link and ⌥⇧Q go to it; a page asked for by its start, 0 too, is that page; the pager names
+// the first page's start; and a queue that doesn't play opens at its start.
+func TestQueueOpensWhereItPlays(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	var mu sync.Mutex
+	var totals []int // the queue's length at each read, the last one kept
+	var plays atomic.Bool
+	plays.Store(true)
+	k := room{ID: "RINCON_K", Name: "Living Room"}
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_, action, _ := strings.Cut(strings.Trim(r.Header.Get("SOAPACTION"), `"`), "#")
+		svc := strings.Split(r.URL.Path, "/")[2]
+		switch action {
+		case "Browse":
+			_, from, _ := strings.Cut(string(b), "<StartingIndex>")
+			from, _, _ = strings.Cut(from, "<")
+			n, _ := strconv.Atoi(from)
+			mu.Lock()
+			total := totals[0]
+			if len(totals) > 1 {
+				totals = totals[1:]
+			}
+			mu.Unlock()
+			var items strings.Builder
+			for i := n; i < min(n+pageSize, total); i++ {
+				fmt.Fprintf(&items, `<item id="Q:0/%d" parentID="Q:0" restricted="true"><dc:title>Track %d</dc:title>`+
+					`<upnp:class>object.item.audioItem.musicTrack</upnp:class></item>`, i+1, i+1)
+			}
+			rw.Write(reply(svc, action, "<Result>"+esc(didlHead+items.String()+"</DIDL-Lite>")+"</Result><NumberReturned>"+
+				strconv.Itoa(max(min(n+pageSize, total)-n, 0))+"</NumberReturned><TotalMatches>"+strconv.Itoa(total)+
+				"</TotalMatches><UpdateID>7</UpdateID>"))
+		case "GetMediaInfo":
+			uri := "x-sonos-http:station.mp3"
+			if plays.Load() {
+				uri = queueURI(k)
+			}
+			rw.Write(reply(svc, action, "<CurrentURI>"+esc(uri)+"</CurrentURI>"))
+		case "GetPositionInfo":
+			rw.Write(reply(svc, action, "<Track>150</Track><TrackMetaData></TrackMetaData><TrackDuration>0:03:00</TrackDuration>"+
+				"<RelTime>0:00:10</RelTime><TrackURI>x-file-cifs://nas/Music/a.flac</TrackURI>"))
+		case "GetTransportInfo":
+			rw.Write(reply(svc, action, "<CurrentTransportState>PLAYING</CurrentTransportState>"+
+				"<CurrentTransportStatus>OK</CurrentTransportStatus>"))
+		default:
+			rw.Write(reply(svc, action, ""))
+		}
+	}))
+	defer srv.Close()
+	k.Host, k.Own = srv.Listener.Addr().String(), srv.Listener.Addr().String()
+	h := newHousehold()
+	close(h.ready)
+	h.topo, h.topoAt = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}}, time.Now()
+	app := newWeb(h, testStore(t), pollDefault).routes()
+	now := `id="now"><button class="pick" name="n" value="150"`
+	for _, c := range []struct {
+		target    string
+		plays     bool
+		totals    []int
+		has, hasn []string
+	}{
+		{"/queue", true, []int{250}, []string{">Track 101<", ">Track 200<", now, `href="/queue?start=0" title="Previous page"`,
+			`href="/queue?start=200" title="Next page"`}, []string{">Track 100<", ">Track 201<"}},
+		{"/queue?start=0", true, []int{250}, []string{">Track 1<", ">Track 100<", `href="/queue?start=100" title="Next page"`},
+			[]string{">Track 101<", `id="now"`}},
+		{"/queue?start=200", true, []int{250}, []string{">Track 201<", ">Track 250<", `href="/queue?start=100" title="Previous page"`},
+			[]string{">Track 200<", `id="now"`}},
+		{"/queue", false, []int{250}, []string{">Track 1<", ">Track 100<"}, []string{">Track 101<", `id="now"`}},
+		// Shorter by the second read (150 tracks, then 90): its last page, not "The queue is empty."
+		{"/queue", true, []int{150, 90}, []string{">Track 1<", ">Track 90<"}, []string{"The queue is empty.", `id="now"`}},
+	} {
+		plays.Store(c.plays)
+		mu.Lock()
+		totals = c.totals
+		mu.Unlock()
+		req := httptest.NewRequest(http.MethodGet, c.target, nil)
+		req.AddCookie(&http.Cookie{Name: "room", Value: k.ID})
+		page := httptest.NewRecorder()
+		app.ServeHTTP(page, req)
+		body := page.Body.String()
+		body = body[strings.Index(body, "<main"):]
+		for _, s := range c.has {
+			if !strings.Contains(body, s) {
+				t.Errorf("%s (plays %v, %v tracks): no %q in\n%.1500s", c.target, c.plays, c.totals, s, body)
+			}
+		}
+		for _, s := range c.hasn {
+			if strings.Contains(body, s) {
+				t.Errorf("%s (plays %v, %v tracks): %q in\n%.1500s", c.target, c.plays, c.totals, s, body)
+			}
+		}
 	}
 }

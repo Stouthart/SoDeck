@@ -162,25 +162,9 @@ form { margin: 0; }
 /* The player and Settings at the sidebar's foot: a gap above and below the 48px picture, so the pictures line up. */
 .side-foot, .dock, .now-foot { padding: var(--gap) var(--r) var(--foot) var(--pl); }
 
-.side-foot { flex: none; position: relative; padding-left: var(--l); padding-right: var(--gap); }
+.side-foot { flex: none; padding-left: var(--l); padding-right: var(--gap); }
 
 .side-foot .row { padding: 0; }
-
-/* Search again, at the end of Settings' row in the sidebar's foot: the scan's icon in its circle, as the header's
-   and the player's (.icon), shown as a room's settings icon is: under the pointer or the keyboard, on a touch
-   screen always, and while it searches, turning (.spin, from live.js). It lies over the row's end, in line with
-   the rooms' circles; the rest stays Settings. */
-.again { position: absolute; top: var(--gap); right: calc(var(--gap) + 3px); height: 48px; display: flex; align-items: center; }
-
-/* Under the pointer and turning, it's green: blue is for what's chosen or on, and a search is neither. */
-.again .spin .i { color: var(--green); }
-
-@media (hover: hover) {
-  .again .icon { transition-property: color, background-color, opacity, visibility; }
-  .again .icon:not(.spin) { visibility: hidden; opacity: 0; }
-  .side-foot:is(:hover, :focus-within) .again .icon { visibility: visible; opacity: 1; }
-  .again .icon:not(:disabled):hover { color: var(--green); } /* over the shared hover's blue, which has less weight */
-}
 
 /* The header stays on screen: a way up, the trail, the icons, and on a phone the source tabs below them. */
 .bar { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom-color: var(--head-line); }
@@ -671,8 +655,9 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
 
 .chev { color: var(--text2); }
 
-/* What a play comes back to (a cover, e<n>) lands below the header, above the player. */
-.app :is(.row, .tile) .art { scroll-margin: calc(var(--head) + var(--gap)) 0 calc(3 * var(--gap) + 49px); }
+/* What a play comes back to (a cover, e<n>), and the queue's track that plays (#now, as it opens and follows it), land
+   below the header, above the player. */
+.app :is(.row, .tile) .art, #now { scroll-margin: calc(var(--head) + var(--gap)) 0 calc(3 * var(--gap) + 49px); }
 
 .pager { display: flex; align-items: center; justify-content: center; gap: var(--gap); padding: 0 0 var(--gap); }
 

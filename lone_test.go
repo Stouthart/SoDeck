@@ -530,6 +530,12 @@ func TestHeard(t *testing.T) {
 	}
 	h.heard(phone, silence)
 	h.silent["P"] = time.Now().Add(-loneGrace - time.Second)
+	beforeMove := phone
+	beforeMove.Own = "192.168.1.19:1400"
+	h.heard(beforeMove, silence)
+	if len(h.lone) != 2 {
+		t.Fatal("a late read at the old address removed the room at its new one")
+	}
 	h.heard(room{ID: "P", Name: "Beam"}, silence) // a speaker's room of the same id: not counted
 	h.heard(phone, context.Canceled)              // a read the page gave up
 	if len(h.lone) != 2 {
@@ -557,13 +563,15 @@ func TestHeard(t *testing.T) {
 // by a search; one that has waited longer it lets go; a room it finds is its own, wherever it was.
 func TestWithWaiting(t *testing.T) {
 	a, b, c, d := room{ID: "A"}, room{ID: "B"}, room{ID: "C"}, room{ID: "D"}
-	moved := room{ID: "A", Host: "192.168.1.30:1400"}
+	moved := room{ID: "A", Host: "192.168.1.30:1400", Own: "192.168.1.30:1400"}
+	replaced := room{ID: "E", Own: moved.Own}
 	silent := map[string]time.Time{
 		"A": time.Now(),                               // found, at another address: the found one stands
 		"B": time.Now().Add(-10 * time.Second),        // waiting: stays
 		"C": time.Now().Add(-loneGrace - time.Second), // waited too long: goes
+		"E": time.Now(),                               // another room now answers at this address
 	}
-	got := withWaiting([]room{moved}, []room{a, b, c, d}, silent)
+	got := withWaiting([]room{moved}, []room{a, b, c, d, replaced}, silent)
 	if len(got) != 3 || got[0].Host != moved.Host || got[1].ID != "B" || got[2].ID != "D" {
 		t.Fatalf("rooms after a search: %+v", got)
 	}
@@ -572,6 +580,9 @@ func TestWithWaiting(t *testing.T) {
 	}
 	if _, waiting := silent["C"]; waiting {
 		t.Error("a room let go kept its wait")
+	}
+	if _, waiting := silent["E"]; waiting {
+		t.Error("a room replaced at the same address kept its wait")
 	}
 	// Missed again a search later, after the wait: gone.
 	silent["D"] = time.Now().Add(-loneGrace - time.Second)

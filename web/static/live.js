@@ -19,7 +19,7 @@
   // Forward, a reload, or the way back up (marked by upward): a link of class up (the header's arrow or ✕, its trail's
   // parent, a close that's lit, as Settings' row on Settings), or Esc. Any other way in opens a page at its top, as a
   // link does; so does a way back opened elsewhere, with ⌘, Ctrl or Shift.
-  const here = location.pathname + location.search;
+  let here = location.pathname + location.search; // the queue's, as it follows its track onto another page too
   const upLinks = "a.up";
   const upward = a => { const u = new URL(a.href); try { sessionStorage.setItem("up", u.pathname + u.search); } catch {} };
   const scroller = () => document.querySelector(".now-page") ?? document.scrollingElement; // Now Playing scrolls in itself
@@ -272,22 +272,54 @@
     }
   }), 5000);
 
-  // The queue's page: the track playing marked, as the page marks it (index, from 1; 0 for one not from the queue).
+  // Following the track that plays: as it moves on or back, its row comes into view, the least way up or down, when
+  // the one before showed (in part, between the header and the player); a list scrolled away from it stays where it
+  // is. At once where motion is reduced. The row's margins (style.css) keep it clear of the header and the player.
+  const shows = e => {
+    if (!e) return false;
+    const r = e.getBoundingClientRect(), top = document.querySelector(".bar")?.getBoundingClientRect().bottom ?? 0;
+    const end = Math.min(document.querySelector(".dock, .now-foot")?.getBoundingClientRect().top ?? innerHeight, innerHeight);
+    return r.bottom > top && r.top < end;
+  };
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  const bring = e => e.scrollIntoView({ block: "nearest", behavior: still.matches ? "instant" : "smooth" });
+
+  // The queue's page: the track playing marked, as the page marks it (index, from 1; 0 for one not from the queue),
+  // and followed (above). One on another page of the queue: the page that has it, read in place, as the queue's
+  // address without a start opens (the address follows).
+  let followPage = false; // that page is being read, to bring its track into view
   function markQueue(index) {
-    each("form[action='/queue/jump'] .row", row => {
-      const p = row.querySelector(".pick"), on = !!p && +p.value === index;
-      row.classList.toggle("on", on);
+    const rows = [...all("form[action='/queue/jump'] .row")], was = rows.find(r => r.classList.contains("on"));
+    const read = followPage, follow = read || shows(was);
+    followPage = false;
+    let row = null;
+    for (const r of rows) {
+      const p = r.querySelector(".pick"), on = !!p && +p.value === index;
+      r.classList.toggle("on", on);
+      on ? r.id = "now" : r.removeAttribute("id");
       if (p) on ? p.setAttribute("aria-current", "true") : p.removeAttribute("aria-current");
-    });
+      if (on) row = r;
+    }
+    // A page read to follow the track comes with its row marked already: brought into view all the same.
+    if (!follow || !index || row === was && !read) return;
+    if (row) { bring(row); return; }
+    if (read) return; // read in place, and not there either: the queue changed meanwhile
+    const u = new URL(location.href);
+    u.searchParams.delete("start");
+    here = u.pathname + u.search;
+    history.replaceState(history.state, "", here);
+    followPage = true;
+    reread().then(ok => { if (!ok) followPage = false; });
   }
 
   // A list of tracks: the one that plays in the room marked, as the page marks it (markPlaying) and as the queue's is,
-  // on its row or tile. A track goes by two short keys with a dot between, its address's and its names' (data-k; key
+  // on its row or tile, and followed as the queue's is, within the page. A track goes by two short keys with a dot between, its address's and its names' (data-k; key
   // is the room's, "" for none): every row with the address is the one; with none, the row with the names, when one
   // row alone has them.
   function markTracks(key) {
     const [addr, names] = (key || "").split(".");
     const rows = [...all("[data-k]")], part = (e, i) => e.dataset.k.split(".")[i];
+    const was = rows.find(e => e.classList.contains("on")), follow = shows(was);
     let on = addr ? rows.filter(e => part(e, 0) === addr) : [];
     if (!on.length && names) {
       const named = rows.filter(e => part(e, 1) === names);
@@ -298,6 +330,7 @@
       e.classList.toggle("on", is);
       if (p) is ? p.setAttribute("aria-current", "true") : p.removeAttribute("aria-current");
     }
+    if (follow && on.length && !on.includes(was)) bring(on[0].querySelector(".art") ?? on[0]); // followed (above)
   }
 
   // paintVolume: the level and Now Playing's volume slider as the room has it, unless the slider is being moved here
@@ -373,7 +406,7 @@
       else refocus(n);
       document.querySelector(".bar h1").replaceWith(document.adoptNode(h));
       // As they are, a turning icon turning on, and the keyboard's place in them kept; the sidebar's foot by its text
-      // alone (Settings' line, or an update), so Search again keeps the focus it has.
+      // alone (Settings' line, or an update), so its link keeps the focus it has.
       for (const sel of [".side-body", ".side-foot .txt", ".bar .chips", ".bar .actions"]) {
         const o = document.querySelector(sel), x = d.querySelector(sel);
         if (!o || !x || o.isEqualNode(x)) continue;
@@ -584,7 +617,7 @@
   // grouping, the view, Settings) still bring a new page.
   document.addEventListener("submit", async e => {
     const f = e.target, b = e.submitter;
-    if (!f.matches(".ctl, .controls, #play, #fav, #save, #unfav, .set, .acts, .again, form[action='/queue/jump'], " +
+    if (!f.matches(".ctl, .controls, #play, #fav, #save, #unfav, .set, .acts, form[action='/queue/jump'], " +
       "form[action='/library/scan']")) return;
     e.preventDefault();
     const fields = new FormData(f, b); // as tapped, before the heart turns
@@ -638,16 +671,6 @@
         if (!ok || choosing.get(id) === next) choosing.delete(id);
       }
       if (!ok || again || reading || !f.isConnected) reread();
-      return;
-    }
-    // Search again, from the sidebar's foot: in place, its icon turning till the search is done; then the page read
-    // again, with the rooms and sources there are.
-    if (f.matches(".again")) {
-      if (!b || b.classList.contains("spin")) return;
-      b.classList.add("spin");
-      const found = await send(f.action, fields, null);
-      b.classList.remove("spin");
-      if (found !== null) reread();
       return;
     }
     // The Music library's scan: started in place, so a phone's panel stays open, and the page read again shows it
@@ -758,7 +781,7 @@
       else if (k === "KeyJ" && document.querySelector(".dock a.now")) act = () => go(".dock a.now");
       else if (k === "KeyQ" && on("/queue")) act = () => go(".bar .lead > a.icon");
       else if (k === "KeyQ" && document.querySelector(".now-foot a[href^='/queue']")) act = () => go(".now-foot a[href^='/queue']");
-      else if (k === "KeyQ" && document.querySelector(".dock")) act = () => { location.href = "/queue?back=" + encodeURIComponent(here); };
+      else if (k === "KeyQ" && document.querySelector(".dock")) act = () => { location.href = "/queue?back=" + encodeURIComponent(here) + "#now"; };
       else if (k === "KeyR" && sided()) { // the sidebar's rooms: the room in use takes the keyboard, to pick or group
         const b = document.querySelector(".side .room.on .pick") || document.querySelector(".side .room .pick");
         if (b) act = () => b.focus();

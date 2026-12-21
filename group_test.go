@@ -306,23 +306,6 @@ func TestClearButtonLitWhilePanelOpen(t *testing.T) {
 	}
 }
 
-// TestSearchAgainGreen: the sidebar's Search again is green under the pointer and while it turns, not the blue of what is chosen
-// or on; the shared hover rule is the blue one, so the green one names the .again button too to outweigh it.
-func TestSearchAgainGreen(t *testing.T) {
-	css, err := webFS.ReadFile("web/static/style.css")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		".again .spin .i { color: var(--green); }",
-		".again .icon:not(:disabled):hover { color: var(--green); }",
-	} {
-		if !strings.Contains(string(css), want) {
-			t.Errorf("the style sheet lacks %q", want)
-		}
-	}
-}
-
 // TestRoomsButtonNotInSettings: the rooms button of a phone's header is on the pages that are about the rooms and what plays
 // (the list, the Queue, Now Playing, Room settings) and not on Settings, which is the device's own.
 func TestRoomsButtonNotInSettings(t *testing.T) {

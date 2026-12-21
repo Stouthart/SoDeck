@@ -313,7 +313,7 @@ func TestEvents(t *testing.T) {
 	if s := next(); s.Volume != 35 {
 		t.Errorf("after the volume's event: %+v", s)
 	}
-	if got := e.l.eventState(t.Context(), room{ID: "RINCON_K"}); got != "On · live" {
+	if got := e.l.eventState(t.Context(), room{ID: "RINCON_K"}); got != "Enabled · live" {
 		t.Errorf("after an event reached SoDeck: %q", got)
 	}
 	p.mu.Lock()
@@ -462,7 +462,7 @@ func TestEventsInsteadOfPolling(t *testing.T) {
 		return p.asks("GetPositionInfo") == n
 	}
 	until(t, 2*time.Second, "the polling's end", quiet)
-	if got := e.l.eventState(t.Context(), room{ID: "RINCON_K"}); got != "On · live" {
+	if got := e.l.eventState(t.Context(), room{ID: "RINCON_K"}); got != "Enabled · live" {
 		t.Errorf("the room's line while evented: %q", got)
 	}
 	// A page that comes now, its own reading newer than the room's latest, gets a reading all the same, at once.
@@ -582,7 +582,7 @@ func TestEventState(t *testing.T) {
 			t.Errorf("eventState = %q, want %q", got, want)
 		}
 	}
-	state("Off · polling every 1.5 seconds") // no events at all
+	state("Disabled · polling every 1.5 seconds") // no events at all
 	why, asked, probed := "", false, ""
 	l.whyPolled = func(host string, lone bool) string {
 		asked = host == x.Host && lone
@@ -597,7 +597,7 @@ func TestEventState(t *testing.T) {
 		t.Errorf("a room no page follows: probed %q, its watcher asked %v", probed, asked)
 	}
 	l.watchers["R"] = &watcher{latestFor: [2]string{"G", x.Host}, latestLone: true}
-	state("On · live")
+	state("Enabled · live")
 	if !asked {
 		t.Error("a room a page follows: its watcher's player not asked as a room on its own")
 	}
