@@ -64,6 +64,10 @@ var iconHTML = func() map[string]template.HTML {
 		`stroke-linecap="round" transform="translate(11.68 11.73) rotate(6) scale(1.2) translate(-12 -12)">` +
 		`<path stroke-width="2.4" d="M3.8 9.45Q12 6.25 20.2 9.45"/><path stroke-width="2.1" d="M5.2 13.05Q12 10.25 18.8 13.05"/>` +
 		`<path stroke-width="1.8" d="M6.6 16.45Q12 14.05 17.4 16.45"/></g></svg>`
+	// Qobuz: qbz in lower case, as Qobuz writes its own short name.
+	m["qobuz"] = `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" ` +
+		`stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.7" cy="12.5" r="2.3"/>` +
+		`<path d="M7 10.2V19M10 5.5v9.3"/><circle cx="12.3" cy="12.5" r="2.3"/><path d="M17.6 10.2h4l-4 4.6h4"/></g></svg>`
 	return m
 }()
 

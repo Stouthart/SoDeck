@@ -64,9 +64,11 @@
     seeking = -1;
   }
 
-  // place: where the room is, as heard, a seek on its way counted; pos: where the bar is, a drag first.
+  // place: where the room is, as heard, a seek on its way counted; pos: where the bar is, a drag first. A track the
+  // speaker is still opening (starting) doesn't move yet.
+  const moving = s => s.playing && !s.starting;
   const place = () => !st ? 0 : Math.min(st.length, (seekPreview?.to ?? st.elapsed) +
-    (st.playing ? (performance.now() - (seekPreview?.at ?? at)) / 1000 : 0));
+    (moving(st) ? (performance.now() - (seekPreview?.at ?? at)) / 1000 : 0));
   const pos = () => !st ? 0 : seeking >= 0 ? seeking : place();
 
   // tick moves the bars and times on to where the track is now.
@@ -138,13 +140,24 @@
   // read again unless a new grouping has the page read already.
   function show(s) {
     const was = st;
+    // A Sonos room tells its place to the millisecond (ms): the bar takes it, unless it's within a few hundredths of
+    // where the bar is, the same track moving on (no flicker). Else the speaker counts whole seconds: the same track,
+    // moving on, moves the bar the least that has it in the second said (none when it's there already); else the bar
+    // takes the middle of that second, where the room is on average; but the track it held while the speaker opened
+    // it starts where it's read, as that room is read every quarter second meanwhile (live.go).
+    const exact = s.ms >= 0;
+    if (exact) s.elapsed = s.ms / 1000;
+    const p = was && !seekPreview && moving(was) && moving(s) && sameItem(was, s) ? place() : -1;
+    if (exact) { if (p >= 0 && Math.abs(p - s.elapsed) < 0.15) s.elapsed = p; }
+    else if (p >= 0) s.elapsed = Math.min(Math.max(p, s.elapsed), s.elapsed + 0.99);
+    else if (moving(s) && !(was?.starting && sameItem(was, s))) s.elapsed += 0.5;
     st = s;
     at = performance.now();
     // A seek stays shown till a state has the room there, unless this one is of another track or has the room nearer
     // where the seek went than where it was: an older place doesn't answer it, as the one read right after the seek,
     // the speaker a moment behind, or one sent for Mute say.
     if (seekPreview) {
-      const moved = s.playing ? (at - seekPreview.at) / 1000 : 0, off = p => Math.abs(s.elapsed - p - moved);
+      const moved = moving(s) ? (at - seekPreview.at) / 1000 : 0, off = p => Math.abs(s.elapsed - p - moved);
       if (was && !sameItem(was, s) || off(seekPreview.to) < off(seekPreview.from)) seekPreview = null;
       else seekPreview.heard = true;
     }
@@ -281,8 +294,7 @@
     const end = Math.min(document.querySelector(".dock, .now-foot")?.getBoundingClientRect().top ?? innerHeight, innerHeight);
     return r.bottom > top && r.top < end;
   };
-  const still = matchMedia("(prefers-reduced-motion: reduce)");
-  const bring = e => e.scrollIntoView({ block: "nearest", behavior: still.matches ? "instant" : "smooth" });
+  const bring = e => e.scrollIntoView({ block: "nearest", behavior: "smooth" });
 
   // The queue's page: the track playing marked, as the page marks it (index, from 1; 0 for one not from the queue),
   // and followed (above). One on another page of the queue: the page that has it, read in place, as the queue's
@@ -397,8 +409,8 @@
       m.replaceWith(document.adoptNode(n));
       const host = n.querySelector(".now-notes") || n;
       for (const x of n.querySelectorAll(transientNote)) fade(x);
-      for (const x of [...seen].reverse()) { // keep the old notes' place and time, including a one-shot Spotify error
-        const head = x.closest("#spotify") && n.querySelector("#spotify .head");
+      for (const x of [...seen].reverse()) { // keep the old notes' place and time, including a service's one-shot error
+        const card = x.closest("[data-service]"), head = card && n.querySelector(`#${card.id} .head`);
         if (head) head.after(x);
         else host.prepend(x);
       }
@@ -617,7 +629,7 @@
   // grouping, the view, Settings) still bring a new page.
   document.addEventListener("submit", async e => {
     const f = e.target, b = e.submitter;
-    if (!f.matches(".ctl, .controls, #play, #fav, #save, #unfav, .set, .acts, form[action='/queue/jump'], " +
+    if (!f.matches(".ctl, .controls, #play, #fav, #save, #unfav, .set, [popover] .acts, form[action='/queue/jump'], " +
       "form[action='/library/scan']")) return;
     e.preventDefault();
     const fields = new FormData(f, b); // as tapped, before the heart turns
@@ -679,10 +691,19 @@
       if (await send(f.action, fields, b) !== null) reread();
       return;
     }
-    // A queue choice from a ⋮: its panel closes once the room took it; what went wrong shows as a note.
-    if (f.matches(".acts")) {
-      const p = f.closest("[popover]");
-      if (await send(f.action, fields, b) !== null && p) p.hidePopover();
+    // A queue choice from a ⋮, or its Save to or Remove from Favorites: its panel closes once the room or the
+    // favorites answered, so what went wrong shows as a note; the ⋮ it was for then says the item's new heart, as
+    // the page has that ⋮ now (read again meanwhile), and while another ⋮ opened meanwhile, its panel stays.
+    // The page's own panel alone: one of a page opened with it (?act=) sends its form as without the script.
+    if (f.matches("[popover] .acts")) {
+      const p = f.closest("[popover]"), a = actFor;
+      const ok = await send(f.action, fields, b) !== null;
+      if (ok && f.matches(".faves") && a) {
+        const now = a.isConnected ? a :
+          document.querySelector(`a.more[data-n="${CSS.escape(a.dataset.n)}"][data-id="${CSS.escape(a.dataset.id)}"]`);
+        if (now) now.dataset.fav = b?.value === "save" ? "on" : "off";
+      }
+      if (actFor === a) p?.hidePopover();
       return;
     }
     // A queue's track: when the queue changed since the page showed it, the queue as it is now.
@@ -759,7 +780,10 @@
           document.querySelector(transport)) act = () => { if (!e.repeat) press("toggle"); };
       else if (k === "Escape") { // an open panel or question closes first; then up a level
         const open = document.querySelector(":popover-open, dialog[open]");
-        if (open) act = () => open.matches("dialog") ? open.close() : open.hidePopover();
+        // A page's own question (?act=) by its ✕, which goes back where the page came from.
+        const x = open?.matches("dialog") && open.querySelector("a.close");
+        if (x) act = () => x.click();
+        else if (open) act = () => open.matches("dialog") ? open.close() : open.hidePopover();
         else if (document.querySelector(".bar .lead > a.icon")) act = () => go(".bar .lead > a.icon");
       }
     } else if (alt && !cmd && !shift) {
@@ -801,7 +825,7 @@
 
   // Settings' forms, in place. A row of choices has its pill slide to the one tapped at once, and back to the last
   // one Deck took when it doesn't take this one; Volume step and Quick skip need no more. The others (Search again,
-  // Spotify, the logo) bring the page's parts again in place (reread), nothing else moving; Appearance reloads,
+  // a service's, the logo) bring the page's parts again in place (reread), nothing else moving; Appearance reloads,
   // as the theme is the page's own, once the pill is there. A row's
   // choices go out one at a time, as a room's do: one tapped while another is on its way, while the pill slides or
   // while the page is read again waits for that, the latest alone (picking), so the choice shown is the last one
@@ -876,8 +900,8 @@
     }
   });
 
-  // A page waiting on something (data-wait): a Spotify sign-in under way in Settings, or the Music library's scan.
-  // Read again every few seconds, in place, until it's done; then Spotify is linked, or the library has what's new.
+  // A page waiting on something (data-wait): a service's sign-in under way in Settings, or the Music library's scan.
+  // Read again every few seconds, in place, until it's done; then the service is linked, or the library has what's new.
   setInterval(() => { if (!reading && !document.hidden && document.querySelector("[data-wait]")) reread(); }, 3000);
 
   // Room settings' levels: the value shows as the slider moves and goes out as it changes, one request at a time per
@@ -910,7 +934,9 @@
   });
 
   // An album's, a playlist's or a track's ⋮: its queue choices in the page's panel, its id and name filled in, rather
-  // than the page with them open, which the link is without the script.
+  // than the page with them open, which the link is without the script; for one that can be a Sonos favorite
+  // (data-fav), its Favorites too, as its heart is: Save to, or Remove from while it's one.
+  let actFor = null; // the ⋮ whose panel is open
   document.addEventListener("click", e => {
     const a = e.target.closest("a.more"), p = document.getElementById("act");
     if (!a || !p?.showPopover || e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
@@ -920,6 +946,17 @@
     f.elements.namedItem("track").value = a.dataset.track;
     f.elements.namedItem("n").value = a.dataset.n; // where its row is, to find it there
     f.elements.namedItem("title").value = a.dataset.title;
+    const fav = a.dataset.fav || "", on = fav === "on", ff = p.querySelector("form.faves");
+    each(".faves", el => { if (p.contains(el)) el.hidden = !fav; });
+    if (ff) {
+      ff.elements.namedItem("id").value = a.dataset.id;
+      ff.elements.namedItem("n").value = a.dataset.n;
+      const r = ff.querySelector(".fav");
+      r.classList.toggle("saved", on);
+      r.value = on ? "remove" : "save";
+      r.querySelector(".t").textContent = on ? "Remove from Favorites" : "Save to Favorites";
+    }
+    actFor = a;
     p.showPopover();
   });
 

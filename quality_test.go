@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // TestQualityFormat: the format line: a type by name where the protocol names one, else Lossless or
@@ -122,7 +124,7 @@ func (s *qualitySpeaker) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		rw.Write([]byte(envelope + `<u:GetZoneGroupAttributesResponse xmlns:u="urn:schemas-upnp-org:service:ZoneGroupTopology:1">` +
 			"<CurrentZoneGroupName>Kitchen</CurrentZoneGroupName><CurrentZoneGroupID>" + s.group + "</CurrentZoneGroupID>" +
 			"</u:GetZoneGroupAttributesResponse></s:Body></s:Envelope>"))
-	case r.Header.Get("X-Sonos-Api-Key") != qualityKey:
+	case r.Header.Get("X-Sonos-Api-Key") != apiKey:
 		http.Error(rw, "key", http.StatusBadRequest)
 	case r.URL.Path != "/api/v1/groups/"+s.group+"/playbackMetadata":
 		http.NotFound(rw, r)
@@ -225,5 +227,71 @@ func TestQualityCover(t *testing.T) {
 		if err != nil || !ok || q.cover != c.want {
 			t.Errorf("%s %s: %q %v %v, want %q", c.kind, c.image, q.cover, ok, err, c.want)
 		}
+	}
+}
+
+// TestPositionWhileBusy: while a speaker takes a long list in (busy), it answers nothing else: the newer API's read
+// of the place waits for it, as SOAP does, rather than time out and leave the room without its exact place a minute.
+func TestPositionWhileBusy(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	var gate sync.Mutex // held while the lookup call is under way: the speaker answers nothing else
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.Header.Get("SOAPACTION"), "#AddMultipleURIsToQueue") {
+			gate.Lock()
+			time.Sleep(lanWait + 500*time.Millisecond)
+			gate.Unlock()
+			rw.Write(reply("AVTransport", "AddMultipleURIsToQueue", "<FirstTrackNumberEnqueued>1</FirstTrackNumberEnqueued>"))
+			return
+		}
+		gate.Lock()
+		gate.Unlock()
+		switch {
+		case strings.Contains(r.Header.Get("SOAPACTION"), "#GetZoneGroupAttributes"):
+			rw.Write(reply("ZoneGroupTopology", "GetZoneGroupAttributes", "<CurrentZoneGroupID>RINCON_K:1</CurrentZoneGroupID>"))
+		case strings.HasSuffix(r.URL.Path, "/playback"):
+			rw.Write([]byte(`{"itemId":"1","positionMillis":1234}`))
+		default:
+			http.NotFound(rw, r)
+		}
+	}))
+	defer srv.Close()
+	host := srv.Listener.Addr().String()
+	positions.Lock()
+	positions.groups[host] = "RINCON_K:1" // known from an earlier read, as for a room followed
+	positions.Unlock()
+	go avtSlow(context.Background(), host, "AddMultipleURIsToQueue", "")
+	time.Sleep(100 * time.Millisecond)
+	ms, _, ok := apiPosition(context.Background(), host)
+	positions.Lock()
+	again := positions.again[host]
+	positions.Unlock()
+	if !ok || ms != 1234 || !again.IsZero() {
+		t.Errorf("place while the speaker was busy: %d %v, backed off till %v", ms, ok, again)
+	}
+}
+
+// TestPositionWithoutPlace: a room stopped or on its TV has no place to tell: none, and asked again at the next read,
+// not a minute later.
+func TestPositionWithoutPlace(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	body := `{"itemId":"","playbackState":"PLAYBACK_STATE_IDLE"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/playback") {
+			rw.Write([]byte(body))
+			return
+		}
+		http.NotFound(rw, r)
+	}))
+	defer srv.Close()
+	host := srv.Listener.Addr().String()
+	positions.Lock()
+	positions.groups[host] = "RINCON_K:1"
+	positions.Unlock()
+	if _, _, ok := apiPosition(t.Context(), host); ok {
+		t.Error("a place where there's none")
+	}
+	body = `{"itemId":"3","positionMillis":61234}`
+	if ms, _, ok := apiPosition(t.Context(), host); !ok || ms != 61234 {
+		t.Errorf("as it plays: %d %v", ms, ok)
 	}
 }

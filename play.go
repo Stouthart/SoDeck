@@ -28,7 +28,7 @@ func chosenGroup(r *http.Request, snap snapshot) (room, string, bool) {
 		return room{}, "", false
 	}
 	chosen := ""
-	if c, err := r.Cookie("room"); err == nil {
+	if c, err := choiceOf(r, "room"); err == nil {
 		chosen = c.Value
 	}
 	if _, known := snap.Topo.GroupOf[chosen]; !known && len(snap.Topo.Rooms) > 0 {
@@ -76,13 +76,28 @@ func (w *web) played(rw http.ResponseWriter, r *http.Request, anchor string) {
 
 // Why a room on its own can't play something, in plain words, by what it is: its link tells.
 const (
-	loneSpotify = "Spotify plays on Sonos rooms only"
+	sonosOnly   = " plays on Sonos rooms only"
+	loneSpotify = "Spotify" + sonosOnly
 	loneService = "it comes from a music service, which only a Sonos room can open"
 	loneShare   = "its song is on a share SoDeck can't hand out, so only a Sonos room can open it"
-	loneAlbum   = "a favorite album or playlist of the Music library plays on Sonos rooms only"
+	loneAlbum   = "a favorite album or playlist of the Music library" + sonosOnly
 	loneDSD     = "Android has no reader for DSD"
 	loneOther   = "only what it can fetch itself plays there: a music server's tracks, Music library songs and stations with a web address"
 )
+
+// notLone is why room g on its own can't play from source s at all: a service a Sonos room alone opens, the Music
+// library where Deck can't hand its files out; "" when it can.
+func (w *web) notLone(g room, s *server) string {
+	switch {
+	case !g.Lone:
+		return ""
+	case s.Kind == kindService && !s.sv.http:
+		return s.Name + sonosOnly
+	case s.Kind == kindLibrary && w.sharing() == nil:
+		return loneShare
+	}
+	return ""
+}
 
 // loneWhy is why a room on its own can't play link: Spotify's, another service's (its stations too, which a
 // speaker looks up at the service), a file on a share, a library album or playlist; else what it does play.
@@ -134,7 +149,7 @@ func formRoom(r *http.Request) string {
 	if room := r.FormValue("room"); room != "" {
 		return room
 	}
-	if c, err := r.Cookie("room"); err == nil {
+	if c, err := choiceOf(r, "room"); err == nil {
 		return c.Value
 	}
 	return ""
@@ -175,9 +190,10 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
 		return
 	}
-	// Spotify's, or the Music library's where Deck can't hand its files out: said before it takes the room's turn.
-	if g.Lone && (s.Kind == kindSpotify || s.Kind == kindLibrary && w.sharing() == nil) {
-		fail(rw, r, g.Name+" can't play it: "+cmp.Or(map[bool]string{true: loneSpotify}[s.Kind == kindSpotify], loneShare)+".")
+	// A service's a Sonos room alone opens, or the Music library's where Deck can't hand its files out: said before
+	// it takes the room's turn.
+	if why := w.notLone(g, s); why != "" {
+		fail(rw, r, g.Name+" can't play it: "+why+".")
 		return
 	}
 	at, track, _ := strings.Cut(r.FormValue("t"), " ")
@@ -186,21 +202,26 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 	wanted := takeTurn(g)
 	ctx := w.forRoom(context.WithoutCancel(r.Context()), r, g) // the queue fills on after the answer
 	order := orderOf(r, orderKind(s, id, "tracks"))
-	if s.Kind == kindSpotify && track == "" && (order == orderCustom || !sorts(s, id)) {
-		// Play all of a Spotify album or playlist, in its own order: by its own link, one request however long.
-		if uri, meta, ok := w.sp.container(id, r.FormValue("title")); ok {
-			if err := queueContainer(ctx, g, uri, meta, "replace", wanted); err != nil {
-				log.Printf("play on %s: %v", g.Name, err)
+	if s.Kind == kindService && !g.Lone && (order == orderCustom || !sorts(s, id)) {
+		// A service's album or playlist, in its own order, from its first track or the one tapped: by its own link,
+		// one request however long.
+		if uri, meta, ok := s.sv.container(id, r.FormValue("title")); ok {
+			if err := queueContainer(ctx, g, uri, meta, "replace", track, place, wanted); err != nil {
+				log.Printf("play on %q: %v", g.Name, err)
 				fail(rw, r, refused(g, "play", "it", err))
 				return
 			}
-			w.played(rw, r, "")
+			anchor := ""
+			if track != "" {
+				anchor = "e" + at
+			}
+			w.played(rw, r, anchor)
 			return
 		}
 	}
 	read := func(start int) ([]entry, int, error) {
-		if s.Kind == kindSpotify {
-			return w.sp.tracks(ctx, snap.Player, id, start)
+		if s.Kind == kindService {
+			return s.sv.tracks(ctx, snap.Player, id, start)
 		}
 		return allTracks(ctx, s, id, start, w.h.known)
 	}
@@ -210,7 +231,7 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 	if sorts(s, id) && order != orderCustom {
 		// In the order shown: the level whole, put in order, then a window from the tapped track when it's long.
 		var es []entry
-		if es, err = w.sp.allKept(ctx, snap.Player, id, order == orderRecent); err == nil { // as its page showed it, kept a minute
+		if es, err = s.sv.allKept(ctx, snap.Player, id, order == orderRecent); err == nil { // as its page showed it, kept a minute
 			if order == orderArtist && !artists(es) {
 				order = orderTitle
 			}
@@ -229,8 +250,8 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 		tracks, _, err = read(max(place, 0))
 	}
 	if err != nil {
-		log.Printf("play %s: %v", s.Name, err)
-		fail(rw, r, s.Name+" didn't answer: "+err.Error()+".")
+		log.Printf("play %q: %v", s.Name, err)
+		fail(rw, r, sourceNoAnswer(s, id, err))
 		return
 	}
 	k := 0
@@ -255,7 +276,7 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 		k = -1 // Play all: the first, or with shuffle on a random one
 	}
 	if err := playTracks(ctx, g, tracks, k, wanted); err != nil {
-		log.Printf("play on %s: %v", g.Name, err)
+		log.Printf("play on %q: %v", g.Name, err)
 		fail(rw, r, refused(g, "play", "it", err))
 		return
 	}
@@ -291,11 +312,12 @@ func (w *web) playFav(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wanted := takeTurn(g) // as it's asked for, before the favorites are read
-	ctx := w.forRoom(r.Context(), r, g)
+	// The queue fills and plays on after the answer, as for a page that went elsewhere meanwhile.
+	ctx := w.forRoom(context.WithoutCancel(r.Context()), r, g)
 	s := snap.Favorites
 	p, err := favoritesAll(ctx, s, w.h.known) // all of them, as their page lists them: the 101st plays too
 	if err != nil {
-		fail(rw, r, "Favorites didn't answer: "+err.Error()+".")
+		fail(rw, r, noAnswer("Favorites", err))
 		return
 	}
 	for i, e := range p.Entries {
@@ -311,7 +333,7 @@ func (w *web) playFav(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := playFavorite(ctx, g, toldFavorite(g, e), wanted); err != nil {
-			log.Printf("favorite on %s: %v", g.Name, err)
+			log.Printf("favorite on %q: %v", g.Name, err)
 			fail(rw, r, refused(g, "play", e.Title, err))
 			return
 		}
@@ -333,9 +355,13 @@ func (w *web) control(rw http.ResponseWriter, r *http.Request) {
 	case "toggle":
 		err = toggle(ctx, g)
 	case "next":
-		err = next(ctx, g)
+		if err = next(ctx, g); err == nil {
+			w.live.opens(formRoom(r))
+		}
 	case "previous":
-		err = previous(ctx, g)
+		if err = previous(ctx, g); err == nil {
+			w.live.opens(formRoom(r))
+		}
 	case "down":
 		err = stepVolume(ctx, g, -stepOf(r))
 	case "up":
@@ -377,7 +403,7 @@ func (w *web) control(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		log.Printf("%s on %s: %v", r.FormValue("do"), g.Name, err)
+		log.Printf("%q on %q: %v", r.FormValue("do"), g.Name, err)
 		if upnpCode(err) != 0 { // it answered, and refused: as Pause on the TV (701)
 			fail(rw, r, "Not supported on this source.")
 			return
@@ -386,7 +412,7 @@ func (w *web) control(rw http.ResponseWriter, r *http.Request) {
 			fail(rw, r, g.Name+" refused the command: "+err.Error()+".")
 			return
 		}
-		fail(rw, r, g.Name+" didn't answer: "+err.Error()+".")
+		fail(rw, r, noAnswer(g.Name, err))
 		return
 	}
 	w.played(rw, r, "")
@@ -397,7 +423,7 @@ var skipSteps = []int{0, 5, 10, 15, 30}
 
 // skipOf is the device's Quick skip (Settings): 0 for off, as at first.
 func skipOf(r *http.Request) int {
-	if c, err := r.Cookie("skip"); err == nil {
+	if c, err := choiceOf(r, "skip"); err == nil {
 		if n, err := strconv.Atoi(c.Value); err == nil && slices.Contains(skipSteps, n) {
 			return n
 		}
@@ -418,7 +444,7 @@ func (w *web) setSkip(rw http.ResponseWriter, r *http.Request) {
 
 // stepOf is the device's volume step (Settings › Volume step): 1 to 5, volStep at first.
 func stepOf(r *http.Request) int {
-	if c, err := r.Cookie("step"); err == nil {
+	if c, err := choiceOf(r, "step"); err == nil {
 		if n, err := strconv.Atoi(c.Value); err == nil && n >= 1 && n <= 5 {
 			return n
 		}
@@ -498,7 +524,7 @@ func (w *web) queue(rw http.ResponseWriter, r *http.Request) {
 	}
 	v.Entries, v.Start, v.Count, v.Total, v.Rev = p.Entries, start, p.Total, p.Total, p.Update
 	if err != nil {
-		v.Problem = v.Group.Name + " didn't answer: " + err.Error() + "."
+		v.Problem = noAnswer(v.Group.Name, err)
 	}
 	if v.Plays = isQueued; !isQueued {
 		v.Now.Index = 0 // it plays something else: no track of the queue is the one playing
@@ -526,7 +552,8 @@ func queueCheck(g room, known func(string) bool) func(string) string {
 }
 
 // queueAdd puts an album's or playlist's tracks (id), or one track (id, in level, with track), in the room's queue
-// as the ⋮ menu's choice says (how): Play now, Play next, Add to end of queue, or Replace queue, as the Sonos app's.
+// as the ⋮ menu's choice says (how): Play all (replace: the queue emptied first), Play next, or Add to end of queue.
+// A track's Play all is a tap on its row: its list (level, named list) plays, from it (its place n and id).
 func (w *web) queueAdd(rw http.ResponseWriter, r *http.Request) {
 	g, snap, ok := w.formGroup(rw, r)
 	if !ok {
@@ -534,24 +561,31 @@ func (w *web) queueAdd(rw http.ResponseWriter, r *http.Request) {
 	}
 	how, id, level, title := r.FormValue("how"), r.FormValue("id"), r.FormValue("level"), r.FormValue("title")
 	s := snap.server(r.FormValue("src"))
-	if s == nil || s.Kind == kindFavorites || id == "" || !slices.Contains([]string{"now", "next", "end", "replace"}, how) {
+	if s == nil || s.Kind == kindFavorites || id == "" || !slices.Contains([]string{"next", "end", "replace"}, how) {
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
 		return
 	}
-	if g.Lone && (s.Kind == kindSpotify || s.Kind == kindLibrary && w.sharing() == nil) { // as a play: before its turn
-		fail(rw, r, g.Name+" can't take it: "+cmp.Or(map[bool]string{true: loneSpotify}[s.Kind == kindSpotify], loneShare)+".")
+	if why := w.notLone(g, s); why != "" { // as a play: before its turn
+		fail(rw, r, g.Name+" can't take it: "+why+".")
+		return
+	}
+	if how == "replace" && r.FormValue("track") == "1" {
+		r.Form.Set("id", level)
+		r.Form.Set("t", r.FormValue("n")+" "+id)
+		r.Form.Set("title", r.FormValue("list"))
+		w.play(rw, r)
 		return
 	}
 	wanted := always // Play next, Add to end of queue: in turn, but nothing stops them
-	if how == "now" || how == "replace" {
+	if how == "replace" {
 		wanted = takeTurn(g) // as a play, as it's asked for: a newer one while the tracks load wins
 	}
 	ctx := w.forRoom(context.WithoutCancel(r.Context()), r, g) // the queue fills on after the answer
-	if s.Kind == kindSpotify && r.FormValue("track") != "1" {
-		// A Spotify album or playlist whole: by its own link, one request however long (spotifyContainer).
-		if uri, meta, ok := w.sp.container(id, title); ok {
-			if err := queueContainer(ctx, g, uri, meta, how, wanted); err != nil {
-				log.Printf("queue on %s: %v", g.Name, err)
+	if s.Kind == kindService && !g.Lone && r.FormValue("track") != "1" {
+		// A service's album or playlist whole: by its own link, one request however long (containerOf).
+		if uri, meta, ok := s.sv.container(id, title); ok {
+			if err := queueContainer(ctx, g, uri, meta, how, "", 0, wanted); err != nil {
+				log.Printf("queue on %q: %v", g.Name, err)
 				fail(rw, r, refused(g, "take", "it", err))
 				return
 			}
@@ -560,8 +594,8 @@ func (w *web) queueAdd(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 	read := func(container string) ([]entry, error) {
-		if s.Kind == kindSpotify {
-			es, _, err := w.sp.tracks(ctx, snap.Player, container, 0)
+		if s.Kind == kindService {
+			es, _, err := s.sv.tracks(ctx, snap.Player, container, 0)
 			return es, err
 		}
 		es, _, err := allTracks(ctx, s, container, 0, w.h.known)
@@ -585,8 +619,8 @@ func (w *web) queueAdd(rw http.ResponseWriter, r *http.Request) {
 		tracks, err = read(id)
 	}
 	if err != nil {
-		log.Printf("queue %s: %v", s.Name, err)
-		fail(rw, r, s.Name+" didn't answer: "+err.Error()+".")
+		log.Printf("queue %q: %v", s.Name, err)
+		fail(rw, r, sourceNoAnswer(s, id, err))
 		return
 	}
 	if len(tracks) == 0 {
@@ -599,7 +633,7 @@ func (w *web) queueAdd(rw http.ResponseWriter, r *http.Request) {
 		err = queueTracks(ctx, g, tracks, how, wanted)
 	}
 	if err != nil {
-		log.Printf("queue on %s: %v", g.Name, err)
+		log.Printf("queue on %q: %v", g.Name, err)
 		fail(rw, r, refused(g, "take", "it", err))
 		return
 	}
@@ -632,7 +666,7 @@ func (w *web) clearQueue(rw http.ResponseWriter, r *http.Request) {
 	}
 	fs.mu.Unlock()
 	if err != nil {
-		log.Printf("clear queue on %s: %v", g.Name, err)
+		log.Printf("clear queue on %q: %v", g.Name, err)
 		fail(rw, r, g.Name+" didn't clear the queue: "+err.Error()+".")
 		return
 	}
@@ -655,8 +689,8 @@ func (w *web) unqueue(rw http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := avt(r.Context(), g.Host, "RemoveTrackFromQueue", "<ObjectID>Q:0/"+strconv.Itoa(n)+
 		"</ObjectID><UpdateID>"+strconv.FormatUint(rev, 10)+"</UpdateID>"); err != nil {
-		log.Printf("remove queue track %d on %s: %v", n, g.Name, err)
-		msg := g.Name + " didn't answer: " + err.Error() + "."
+		log.Printf("remove queue track %d on %q: %v", n, g.Name, err)
+		msg := noAnswer(g.Name, err)
 		if upnpCode(err) > 0 {
 			msg = "The queue changed meanwhile; here it is as it is now."
 		}
@@ -692,7 +726,7 @@ func (w *web) jumpTo(rw http.ResponseWriter, r *http.Request) {
 		err = jump(ctx, g, n, isQueued)
 	}
 	if err != nil {
-		fail(rw, r, g.Name+" didn't answer: "+err.Error()+".")
+		fail(rw, r, noAnswer(g.Name, err))
 		return
 	}
 	w.played(rw, r, "e"+strconv.Itoa(n-1))
@@ -713,7 +747,7 @@ func (w *web) queueAsShown(rw http.ResponseWriter, r *http.Request, g room) bool
 	now, err := queueRev(r.Context(), g)
 	switch {
 	case err != nil:
-		fail(rw, r, g.Name+" didn't answer: "+err.Error()+".")
+		fail(rw, r, noAnswer(g.Name, err))
 		return false
 	case now != rev:
 		fail(rw, r, "The queue changed meanwhile; here it is as it is now.")
@@ -736,18 +770,27 @@ func queueRev(ctx context.Context, g room) (uint64, error) {
 	return rev, nil
 }
 
-// oneTrack is track id of level where its row showed it, at place n of the level: read there, one entry, or, for a
-// level in another order than the service's (a sorted Spotify level, sorted), found in the whole level, in its last
-// part where it is Recently added (recent). None when it isn't there now, or can't play.
+// oneTrack is track id of level where its row showed it (entryAt). None when it isn't there now, or can't play.
 func (w *web) oneTrack(ctx context.Context, s *server, host, level, id string, n int, sorted, recent bool) ([]entry, error) {
+	e, err := w.entryAt(ctx, s, host, level, id, n, sorted, recent)
+	if err != nil || e == nil || !e.Playable() {
+		return nil, err
+	}
+	return []entry{*e}, nil
+}
+
+// entryAt is entry id of level where its row showed it, at place n of the level: read there, one entry, or, for a
+// level in another order than the service's (a sorted service level, sorted), found in the whole level, in its last
+// part where it is Recently added (recent). nil when it isn't there now.
+func (w *web) entryAt(ctx context.Context, s *server, host, level, id string, n int, sorted, recent bool) (*entry, error) {
 	var es []entry
 	var err error
 	switch {
-	case s.Kind == kindSpotify && sorted:
-		es, err = w.sp.allKept(ctx, host, level, recent)
-	case s.Kind == kindSpotify:
+	case s.Kind == kindService && sorted:
+		es, err = s.sv.allKept(ctx, host, level, recent)
+	case s.Kind == kindService:
 		var p page
-		p, err = w.sp.browse(ctx, host, level, max(n, 0), 1)
+		p, err = s.sv.browse(ctx, host, level, max(n, 0), 1)
 		es = p.Entries
 	default:
 		var p page
@@ -757,8 +800,8 @@ func (w *web) oneTrack(ctx context.Context, s *server, host, level, id string, n
 	if err != nil {
 		return nil, err
 	}
-	if i := slices.IndexFunc(es, func(e entry) bool { return e.ID == id && e.Playable() }); i >= 0 {
-		return es[i : i+1], nil
+	if i := slices.IndexFunc(es, func(e entry) bool { return e.ID == id }); i >= 0 {
+		return &es[i], nil
 	}
 	return nil, nil
 }

@@ -482,7 +482,7 @@ func TestOrderPanel(t *testing.T) {
 	}
 	page := b.String()
 	for _, want := range []string{
-		`<div class="pop-head"><h2 id="order-head"><span class="phone">View</span><span class="desk">Sort</span></h2><button class="close" popovertarget="order"`,
+		`<div class="pop-head"><h2 id="order-head" tabindex="-1" autofocus><span class="phone">View</span><span class="desk">Sort</span></h2><button class="close" popovertarget="order"`,
 		`<button class="row on" name="view" value="tiles" aria-pressed="true">`,
 		`<button class="row" name="view" value="list" aria-pressed="false">`,
 		`<span class="t">Scan for new content</span>`,
@@ -523,7 +523,7 @@ func TestHeaderCapsule(t *testing.T) {
 		}
 		return b.String()
 	}
-	page := bar(view{Page: "browse", Entries: []entry{{}}, Kind: "tracks", Sorts: true, Library: true, InLibrary: true, HasRoom: true,
+	page := bar(view{Page: "browse", Entries: []entry{{}}, Kind: "tracks", HasTracks: true, Sorts: true, Library: true, InLibrary: true, HasRoom: true,
 		Rooms: []roomRow{{ID: "A", Icon: "heart"}}, Group: room{ID: "A"}})
 	open := strings.Index(page, `<div class="capsule">`)
 	if open < 0 {
@@ -768,6 +768,54 @@ func TestGroupIntent(t *testing.T) {
 	post(app, "/group", "RINCON_L", form("join"))
 	if took := f.took(); took != "" {
 		t.Errorf("a room in the group, joined again: %s", took)
+	}
+}
+
+// TestBarAndPanelsMarkup: Play all on a level with tracks, folders first or not; the View and Clear panels start on
+// their titles; the queue's button and the panel's say Clear; the ⋮'s Favorites only with hearts; its Cancel without
+// the script goes back as Up does.
+func TestBarAndPanelsMarkup(t *testing.T) {
+	tpl := newWeb(newHousehold(), testStore(t), pollDefault).tpl
+	run := func(name string, v view) string {
+		var b strings.Builder
+		if err := tpl.ExecuteTemplate(&b, name, v); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	mixed := view{Page: "browse", Entries: []entry{{Container: true}, {}}, Kind: "items", HasTracks: true}
+	if !strings.Contains(run("bar", mixed), `aria-label="Play all"`) {
+		t.Error("no Play all where folders come first")
+	}
+	if folders := (view{Page: "browse", Entries: []entry{{Container: true}}, Kind: "items"}); strings.Contains(run("bar", folders), `aria-label="Play all"`) {
+		t.Error("Play all without a track")
+	}
+	fav := mixed
+	fav.Fav = true
+	if strings.Contains(run("bar", fav), `aria-label="Play all"`) {
+		t.Error("Play all on the favorites")
+	}
+	if !strings.Contains(run("order-panel", mixed), `<h2 id="order-head" tabindex="-1" autofocus>`) {
+		t.Error("View doesn't start on its title")
+	}
+	queue := view{Page: "queue", Entries: []entry{{}}}
+	if !strings.Contains(run("bar", queue), `aria-haspopup="dialog">Clear</button>`) {
+		t.Error("the queue's button doesn't say Clear")
+	}
+	if p := run("clear-panel", queue); !strings.Contains(p, `<h2 id="clear-title" tabindex="-1" autofocus>`) ||
+		!strings.Contains(p, `<button class="pill primary">Clear</button>`) {
+		t.Error("Clear queue doesn't start on its title or say Clear")
+	}
+	if strings.Contains(run("act-panel", mixed), "Favorites") {
+		t.Error("the ⋮ has Favorites without hearts")
+	}
+	withHearts := mixed
+	withHearts.Hearts = []string{"off", ""}
+	if !strings.Contains(run("act-panel", withHearts), "Favorites") {
+		t.Error("the ⋮ has no Favorites with hearts")
+	}
+	if act := (view{Page: "browse", Entries: []entry{{}}, Act: &entry{}, ActBack: "/x"}); !strings.Contains(run("act-panel", act), `<a class="pill up" href="/x">Cancel</a>`) {
+		t.Error("Cancel isn't a way up")
 	}
 }
 

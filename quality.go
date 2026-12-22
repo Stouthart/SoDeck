@@ -17,10 +17,10 @@ import (
 // UPnP), where the track's own details have no rate, as for a track from a queue (Spotify's, another service's as
 // Qobuz's) or the music library: "Lossless 44.1 kHz 16-bit", "MP3 44.1 kHz". Only ever an extra: a key refused, no
 // answer, a reply not as expected, or one about another track, and the format line stays as the details make it.
-// Asked once per track, for Now Playing.
+// Asked once per track, for Now Playing; the place in the track (apiPosition), at each read of a room followed.
 
 const (
-	qualityKey     = "123e4567-e89b-12d3-a456-426655440000" // the Sonos app's public key: reading needs no more
+	apiKey         = "123e4567-e89b-12d3-a456-426655440000" // a public example key: the speakers take any
 	qualityAgain   = time.Minute                            // after no answer, or one not as expected
 	qualityRefused = time.Hour                              // after the key is refused
 	qualityRetry   = 5 * time.Second                        // while a track has none yet: it comes once it streams
@@ -112,28 +112,78 @@ func (qs *qualities) of(ctx context.Context, g room, uri string) (q quality, ok,
 	return q, ok && err == nil, err == nil && !ok
 }
 
-// readQuality asks the coordinator at host, by its group's id (read when not known, and again once when the reply
-// says there's no such group: regrouped since); the group's id as used.
+// readQuality asks the coordinator at host (see apiReadGroup); the group's id as used.
 func readQuality(ctx context.Context, host, group string, ids []string) (quality, bool, string, error) {
-	fresh := group == ""
-	var err error
-	if fresh {
-		if group, err = zoneGroupID(ctx, host); err != nil {
-			return quality{}, false, "", err
-		}
-	}
-	b, err := playbackMetadata(ctx, host, group)
-	if se, ok := errors.AsType[*statusError](err); ok && se.status == http.StatusNotFound && !fresh {
-		if group, err = zoneGroupID(ctx, host); err != nil {
-			return quality{}, false, "", err
-		}
-		b, err = playbackMetadata(ctx, host, group)
-	}
+	b, group, err := apiReadGroup(ctx, host, group, "playbackMetadata")
 	if err != nil {
 		return quality{}, false, "", err
 	}
 	q, ok, err := parseQuality(b, ids)
 	return q, ok, group, err
+}
+
+// apiReadGroup reads what (playbackMetadata, playback) from the coordinator at host by its group's id: read when not
+// known, and again once when the reply says there's no such group (regrouped since). The group's id as used.
+func apiReadGroup(ctx context.Context, host, group, what string) ([]byte, string, error) {
+	fresh := group == ""
+	var err error
+	if fresh {
+		if group, err = zoneGroupID(ctx, host); err != nil {
+			return nil, "", err
+		}
+	}
+	b, err := apiRead(ctx, host, group, what)
+	if se, ok := errors.AsType[*statusError](err); ok && se.status == http.StatusNotFound && !fresh {
+		if group, err = zoneGroupID(ctx, host); err != nil {
+			return nil, "", err
+		}
+		b, err = apiRead(ctx, host, group, what)
+	}
+	return b, group, err
+}
+
+// positions keeps, for the exact place (apiPosition), each coordinator's group id, and when a speaker that didn't
+// answer is asked again: after a minute, or an hour once the key is refused, as for the quality.
+var positions = struct {
+	sync.Mutex
+	groups map[string]string
+	again  map[string]time.Time
+}{groups: map[string]string{}, again: map[string]time.Time{}}
+
+// apiPosition is the place in the track at the coordinator at host, in milliseconds, and the queue item it's in, as
+// the speakers' newer API tells them (playback): to the millisecond, where GetPositionInfo has whole seconds, so the
+// progress line can move with the music. ok is false where it doesn't tell: no such API, no answer, a reply not as
+// expected, and a reply with no place, as for a room stopped or on its TV, which is asked again at the next read.
+func apiPosition(ctx context.Context, host string) (ms int, item string, ok bool) {
+	positions.Lock()
+	group, wait := positions.groups[host], time.Now().Before(positions.again[host])
+	positions.Unlock()
+	if wait {
+		return 0, "", false
+	}
+	b, group, err := apiReadGroup(ctx, host, group, "playback")
+	var d struct {
+		ItemID         string   `json:"itemId"`
+		PositionMillis *float64 `json:"positionMillis"`
+	}
+	if err == nil {
+		err = json.Unmarshal(b, &d)
+	}
+	positions.Lock()
+	defer positions.Unlock()
+	switch {
+	case err != nil && ctx.Err() != nil: // the read was given up: nothing learned
+		return 0, "", false
+	case err != nil:
+		delete(positions.groups, host)
+		positions.again[host] = time.Now().Add(map[bool]time.Duration{true: qualityRefused, false: qualityAgain}[errors.Is(err, errKey)])
+		return 0, "", false
+	}
+	positions.groups[host] = group
+	if d.PositionMillis == nil || *d.PositionMillis < 0 || *d.PositionMillis > 1e9 { // nothing that moves, as the TV
+		return 0, "", false
+	}
+	return int(*d.PositionMillis), d.ItemID, true
 }
 
 // zoneGroupID is the group's id at its coordinator host, as UPnP gives it: the newer API's own players/local/info
@@ -150,12 +200,17 @@ func zoneGroupID(ctx context.Context, host string) (string, error) {
 	return "", errors.New("no group")
 }
 
-func playbackMetadata(ctx context.Context, host, group string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+host+"/api/v1/groups/"+group+"/playbackMetadata", nil)
+// apiRead reads what (playbackMetadata, playback) of group from its coordinator at host, by the newer API: once the
+// speaker answers again, as SOAP waits (busy), while it takes a long list in.
+func apiRead(ctx context.Context, host, group, what string) ([]byte, error) {
+	if err := busy.wait(ctx, host); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+host+"/api/v1/groups/"+group+"/"+what, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("X-Sonos-Api-Key", qualityKey)
+	req.Header.Set("X-Sonos-Api-Key", apiKey)
 	status, b, err := fetch(lan, req)
 	switch {
 	case err != nil:

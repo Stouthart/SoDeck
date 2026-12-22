@@ -79,12 +79,12 @@ func kbps(bytes string) int {
 
 // codec is the format's name by the protocolInfo's MIME type, as FLAC or MP3.
 func (r res) codec() string {
-	p := strings.Split(r.ProtocolInfo, ":")
+	scheme, typ, ok := protocolType(r.ProtocolInfo)
 	mime := ""
-	if len(p) > 2 {
-		_, sub, _ := strings.Cut(p[2], "/")
+	if ok {
+		_, sub, _ := strings.Cut(typ, "/")
 		mime = strings.ToLower(strings.TrimPrefix(sub, "x-"))
-		if p[2] == "*" {
+		if typ == "*" {
 			mime = "*"
 		}
 	}
@@ -103,14 +103,25 @@ func (r res) codec() string {
 		return ""
 	case "*": // a radio stream's says only *, as x-rincon-mp3radio:*:*:*: its scheme tells, or nothing does
 		switch {
-		case strings.Contains(p[0], "mp3"):
+		case strings.Contains(scheme, "mp3"):
 			return "MP3"
-		case strings.Contains(p[0], "aac"):
+		case strings.Contains(scheme, "aac"):
 			return "AAC"
 		}
 		return ""
 	}
 	return strings.ToUpper(mime)
+}
+
+// protocolType is a protocolInfo's first part, its protocol, and its third, the MIME type ("http-get:*:audio/flac:*");
+// ok is false where it has no third.
+func protocolType(info string) (protocol, typ string, ok bool) {
+	protocol, rest, _ := strings.Cut(info, ":")
+	if _, rest, ok = strings.Cut(rest, ":"); !ok {
+		return protocol, "", false
+	}
+	typ, _, _ = strings.Cut(rest, ":")
+	return protocol, typ, true
 }
 
 // lossless: the music reaches the speaker as it was recorded: a lossless codec, or a stream that says so (quality).
@@ -259,6 +270,19 @@ func (e entry) Playable() bool {
 	return e.Res.Hz <= maxHz
 }
 
+// fits is Playable and TooHigh at once, for a page's rows: a room on its own's DSD check, which for a favorite reads
+// its saved metadata, made once.
+func (e entry) fits() (playable, tooHigh bool) {
+	if !e.Any || e.Container {
+		return e.Playable(), e.TooHigh()
+	}
+	d := e.dsd()
+	if e.Fav != nil {
+		return e.Fav.URI != "" && !d, d
+	}
+	return e.Res != nil && e.Res.URL != "" && !d, d
+}
+
 // dsd: a DSD file (DSF or DFF), by its rate (1 MHz and up), its MIME type or its file's extension. Android has no
 // reader for it, so a room on its own (SoPlay) can't play it.
 func (e entry) dsd() bool {
@@ -275,8 +299,8 @@ func (r res) dsd() bool {
 	if r.Hz >= 1_000_000 {
 		return true
 	}
-	if p := strings.Split(r.ProtocolInfo, ":"); len(p) > 2 {
-		m := strings.ToLower(p[2])
+	if _, typ, ok := protocolType(r.ProtocolInfo); ok {
+		m := strings.ToLower(typ)
 		if strings.Contains(m, "dsf") || strings.Contains(m, "dff") || strings.Contains(m, "dsd") {
 			return true
 		}
@@ -538,15 +562,16 @@ func onHost(ip string) func(string) string {
 	}
 }
 
-// onLibrary is the music library's check: its tracks are SMB links (x-file-cifs), which only the speaker opens; its
-// covers are links on the player at control, often relative.
+// onLibrary is the music library's check: its tracks and imported playlists are SMB links (x-file-cifs), and its
+// albums the speaker's own (x-rincon-playlist), which only a speaker opens; its covers are links on the player at
+// control, often relative.
 func onLibrary(control string) func(string) string {
 	base, err := url.Parse(control)
 	if err != nil {
 		return func(string) string { return "" }
 	}
 	return func(raw string) string {
-		if strings.HasPrefix(raw, "x-file-cifs://") {
+		if strings.HasPrefix(raw, "x-file-cifs://") || strings.HasPrefix(raw, "x-rincon-playlist:") {
 			return raw
 		}
 		return onDevice(base, raw)

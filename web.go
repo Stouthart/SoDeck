@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"hash/fnv"
 	"html/template"
 	"io"
@@ -44,7 +45,7 @@ const (
 
 type web struct {
 	h         *household
-	sp        *spotify
+	svcs      []*musicService
 	scan      scanState
 	favicon   []byte // the tab's icon, also at /favicon.ico
 	covers    *covers
@@ -101,41 +102,51 @@ type view struct {
 	Total     int
 	Newer     string
 	Older     string
-	Note      string
 	Err       string
-	Problem   string // why a page's contents couldn't be read; stays while that page is shown
-	Found     string // Settings: what the last search found
-	UpLabel   string // what Up does, for a screen reader: "Up a level" unless it says otherwise
-	Logo      string // the logo's address, while it shows in the sidebar; "" for none
-	LogoV     string // Settings: the logo's address, shown or not
-	LogoOn    bool   // Settings: it shows on this device
-	LogoIs    string // Settings: its type and size
-	Step      int    // the device's volume step, for Settings' choice: what − and + move by; a slider moves freely
-	Skip      int    // the device's Quick skip: Now Playing's buttons, and Settings; 0 for off
-	Ask       *ask   // a question before a room joins the group, or nil
-	Pop       bool   // the rooms panel opens again, after a room was grouped from it
-	Favs      string // the favorites' page: their change counter as read, which the page's script follows
-	Of        string // after the title, in gray: Room settings' room
-	Rev       string // the queue's change counter as read, which a ⊖ sends along
-	Plays     bool   // the room plays its queue: clearing it stops the music
-	Covers    string // Settings: the covers' copies, how many and how much
-	CoversAre string // its color: good while copies are kept, warn while the drive is too full for new ones
-	Act       *entry // the entry whose queue choices show as a page (?act=, without the script), or nil
-	ActBack   string // this page without them, where those choices come back to
-	Library   bool   // the Music library's top level: its Scan for new content (a header icon, or a row in the ⋮ panel)
-	InLibrary bool   // any level of it: whether a scan runs
-	Scanning  bool   // one runs: the scan's icon turns in the header, on every level and device
-	Chain     bool   // a Spotify level: its links carry its path (Trail, see Link)
-	Sorts     bool   // the level can be put in order: its order (Custom order, Title or Artist), and whether Artist can
+	Problem   string   // why a page's contents couldn't be read; stays while that page is shown
+	Found     string   // Settings: what the last search found
+	UpLabel   string   // what Up does, for a screen reader: "Up a level" unless it says otherwise
+	Logo      string   // the logo's address, while it shows in the sidebar; "" for none
+	LogoV     string   // Settings: the logo's address, shown or not
+	LogoOn    bool     // Settings: it shows on this device
+	LogoIs    string   // Settings: its type and size
+	Step      int      // the device's volume step, for Settings' choice: what − and + move by; a slider moves freely
+	Skip      int      // the device's Quick skip: Now Playing's buttons, and Settings; 0 for off
+	Ask       *ask     // a question before a room joins the group, or nil
+	Pop       bool     // the rooms panel opens again, after a room was grouped from it
+	Favs      string   // the favorites' page: their change counter as read, which the page's script follows
+	Of        string   // after the title, in gray: Room settings' room
+	Rev       string   // the queue's change counter as read, which a ⊖ sends along
+	Plays     bool     // the room plays its queue: clearing it stops the music
+	Covers    string   // Settings: the covers' copies, how many and how much
+	CoversAre string   // its color: good while copies are kept, warn while the drive is too full for new ones
+	Act       *entry   // the entry whose queue choices show as a page (?act=, without the script), or nil
+	ActHeart  string   // its heart, as its ⋮'s (Hearts)
+	Hearts    []string // each entry's heart, as the heart's: "on", a Sonos favorite; "off", one its ⋮ can save; "" neither
+	ActBack   string   // this page without them, where those choices come back to
+	Library   bool     // the Music library's top level: its Scan for new content (a header icon, or a row in the ⋮ panel)
+	InLibrary bool     // any level of it: whether a scan runs
+	Scanning  bool     // one runs: the scan's icon turns in the header, on every level and device
+	Chain     bool     // a music service's level: its links carry its path (Trail, see Link)
+	Sorts     bool     // the level can be put in order: its order (Custom order, Title or Artist), and whether Artist can
 	Order     int
 	OrderKind string // the memory the order is kept in (orderKind), which the Sort form names
 	Artists   bool
 	Trail     string
-	// Settings' Spotify card: linked (as whom), the page of a sign-in under way (the page then reloads itself every
-	// few seconds until it's done), or why the last one failed.
-	SpotifyOn                            bool
-	SpotifyName, SpotifyPage, SpotifyErr string
-	Cards                                []rsCard
+	Services  []serviceCard // Settings' cards of the music services
+	Cards     []rsCard
+}
+
+// serviceCard is a music service's card in Settings: linked (as whom), the page of a sign-in under way (the page
+// then reloads itself every few seconds until it's done), or why the last one failed.
+type serviceCard struct {
+	Slug, Name, Nickname, Page, Err string
+	On                              bool
+}
+
+// Linking: a sign-in is under way, which Settings waits for.
+func (v view) Linking() bool {
+	return slices.ContainsFunc(v.Services, func(c serviceCard) bool { return c.Page != "" })
 }
 
 // roomRow is a room in the rooms lists. Chosen: the room the device's player controls; In: in its group; Circle: the
@@ -187,6 +198,7 @@ type item struct {
 	Glyph    template.HTML // what shows under the cover: a folder, or a note
 	On       bool          // the queue's track playing (Pos is Now.Index)
 	Key      string        // a track in short (trackKeys), on its row or tile for the script; "" for others
+	Heart    string        // its ⋮'s Save to or Remove from Favorites (view.Hearts)
 	Plays    bool          // a list's track that plays in the room now (markPlaying): marked as the queue's is
 }
 
@@ -214,7 +226,8 @@ func (v view) items(class string) []item {
 	for i, e := range v.Entries {
 		at := v.Start + i
 		it := item{E: e, N: at, Pos: at + 1, Class: class, Row: class == "row", Link: v.Link(e, at), Acts: e.Acts(),
-			Playable: e.Playable(), TooHigh: e.TooHigh(), Detail: e.Detail(), Art: artPath(e.Thumb), Glyph: icon("music")}
+			Detail: e.Detail(), Art: artPath(e.Thumb), Glyph: icon("music")}
+		it.Playable, it.TooHigh = e.fits()
 		if e.Container {
 			it.Glyph = icon("folder")
 		}
@@ -231,6 +244,9 @@ func (v view) items(class string) []item {
 		}
 		if !e.Container && v.album {
 			it.No = e.Track
+		}
+		if i < len(v.Hearts) {
+			it.Heart = v.Hearts[i]
 		}
 		it.On = it.Pos == v.Now.Index
 		// A track that can't play isn't what plays: no key, as its row has none for the script, so it never counts
@@ -282,7 +298,7 @@ func albumLevel(es []entry) bool {
 	return tracks > 0
 }
 
-// Link is a container's address; a Spotify one's carries its path from the top (this level's, Trail, and its own
+// Link is a container's address; a music service's carries its path from the top (this level's, Trail, and its own
 // place here), so its page finds its title and the way back also when Deck doesn't remember them.
 func (v view) Link(e entry, at int) string {
 	if !e.Container {
@@ -325,15 +341,15 @@ func newWeb(h *household, st *store, poll time.Duration) *web {
 	if err != nil {
 		panic(err)
 	}
-	sp := &spotify{st: st}
-	h.sp = sp
+	svcs := newServices(st)
+	h.svcs = svcs
 	cv, err := openCovers(filepath.Join(st.dir, "covers"), coverBytes)
 	if err != nil { // covers are still sent, but not kept
 		log.Printf("cover copies: %v", err)
 		cv = &covers{jobs: make(chan struct{}, coverJobs), have: map[string]coverFile{}, busy: map[string]*coverFetch{},
 			failed: map[string]coverMiss{}}
 	}
-	return &web{h: h, sp: sp, covers: cv, favicon: favicon, st: st, live: newLive(h, poll), tpl: tpl, static: http.FileServerFS(static),
+	return &web{h: h, svcs: svcs, covers: cv, favicon: favicon, st: st, live: newLive(h, poll), tpl: tpl, static: http.FileServerFS(static),
 		assetHash: fmt.Sprintf("%08x", f.Sum32())}
 }
 
@@ -348,10 +364,14 @@ func (w *web) routes() http.Handler {
 	mux.HandleFunc("POST /group", w.group)
 	mux.HandleFunc("POST /favorite", w.favorite)
 	mux.HandleFunc("POST /favorite/remove", w.unfavorite)
+	mux.HandleFunc("POST /favorite/item", w.favoriteItem)
 	mux.HandleFunc("GET /rooms", w.roomSettings)
-	mux.HandleFunc("POST /spotify/link", w.spotifyLink)
-	mux.HandleFunc("POST /spotify/cancel", w.spotifyCancel)
-	mux.HandleFunc("POST /spotify/unlink", w.spotifyUnlink)
+	for _, sv := range w.svcs { // a music service's Settings card: /spotify/link, …
+		for name, do := range map[string]func(http.ResponseWriter, *http.Request, *musicService){
+			"link": w.link, "cancel": w.cancelLink, "unlink": w.unlink} {
+			mux.HandleFunc("POST /"+sv.slug+"/"+name, func(rw http.ResponseWriter, r *http.Request) { do(rw, r, sv) })
+		}
+	}
 	mux.HandleFunc("POST /rooms/set", w.setRoom)
 	mux.HandleFunc("POST /view", w.setView)
 	mux.HandleFunc("POST /order", w.setOrder)
@@ -457,6 +477,13 @@ func headers(h http.Handler) http.Handler {
 		if r.TLS != nil {
 			hd.Set("Strict-Transport-Security", "max-age=31536000")
 		}
+		// A page of another site may link to Deck, but not have the browser fetch from it as an image or a script
+		// would, each such fetch having Deck ask a service or a speaker: browsers say where a request comes from.
+		// Speakers and SoPlay send no such header, and are as before; a post from elsewhere is refused anyway.
+		if r.Header.Get("Sec-Fetch-Site") == "cross-site" && r.Header.Get("Sec-Fetch-Mode") != "navigate" {
+			http.Error(rw, "Not for another site's page.", http.StatusForbidden)
+			return
+		}
 		h.ServeHTTP(rw, r)
 	})
 }
@@ -552,8 +579,8 @@ func (w *web) start(r *http.Request, page string, work func(snapshot)) (view, sn
 		switch s.Kind {
 		case kindLibrary:
 			row.Icon = "library"
-		case kindSpotify:
-			row.Icon, row.Detail = "spotify", w.sp.nickname()
+		case kindService:
+			row.Icon, row.Detail = s.sv.slug, s.sv.nickname()
 		}
 		v.Sources = append(v.Sources, row)
 	}
@@ -631,26 +658,28 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 	var err error
 	var title, parent, parentID, level string
 	var whole bool // the level read whole, to be put in the device's order (see order.go)
-	chain := spotifyChain(q["p"], q.Get("id"))
+	chain := chainOf(q["p"], q.Get("id"))
+	var favAt *server // the household's favorites, for the ⋮s' hearts
 	v, _ := w.start(r, "browse", func(snap snapshot) {
+		favAt = snap.Favorites
 		s = snap.server(slug)
 		if s == nil {
 			return
 		}
 		g, _, _ := chosenGroup(r, snap)
 		ctx := w.forRoom(r.Context(), r, g) // what the chosen room plays: a room on its own, any rate, files by Deck
-		root := map[sourceKind]string{kindServer: "0", kindLibrary: "0", kindFavorites: "FV:2", kindSpotify: spotifyRoot}[s.Kind]
+		root := map[sourceKind]string{kindServer: "0", kindLibrary: "0", kindFavorites: "FV:2", kindService: serviceRoot}[s.Kind]
 		id := cmp.Or(q.Get("id"), root)
 		level = id
 		parse := parseFunc(s, w.h.known)
 		var wg sync.WaitGroup
-		// A Spotify level Deck doesn't remember (after a restart, say), and the level above it, are asked of the
-		// level each was listed in, by their place there, from the page's path (chain): Sonos's service can't name a
-		// playlist by itself.
+		// A music service's level Deck doesn't remember (after a restart, say), and the level above it, are asked of
+		// the level each was listed in, by their place there, from the page's path (chain): Sonos's service can't name
+		// a playlist by itself.
 		find := func(i int) {
 			at, want := chain.step(i)
 			wg.Go(func() {
-				if p, err := w.sp.browse(r.Context(), snap.Player, chain.parent(i), at, 1); err == nil {
+				if p, err := s.sv.browse(r.Context(), snap.Player, chain.parent(i), at, 1); err == nil {
 					w.h.remember(s, p.Entries)
 					for _, e := range p.Entries {
 						if e.ID == want && i == len(chain)-1 {
@@ -663,7 +692,7 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 		if id != root {
 			if n, ok := w.levelTitle(s, id); ok {
 				title, parentID = n.title, n.parent
-			} else if s.Kind == kindSpotify {
+			} else if s.Kind == kindService {
 				if len(chain) > 0 {
 					find(len(chain) - 1)
 				}
@@ -675,12 +704,12 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 				})
 			}
 		}
-		if s.Kind == kindSpotify && len(chain) > 1 { // the level above, for the trail's name, when not remembered
+		if s.Kind == kindService && len(chain) > 1 { // the level above, for the trail's name, when not remembered
 			if _, known := w.levelTitle(s, chain.parent(len(chain)-1)); !known {
 				find(len(chain) - 2)
 			}
 		}
-		if playlistLevel(s, id) { // a Spotify playlist's songs keep their order apart from the other lists
+		if playlistLevel(s, id) { // a service playlist's songs keep their order apart from the other lists
 			whole = orderOf(r, "playlist") != orderCustom
 		} else {
 			whole = sorts(s, id) && (orderOf(r, "tracks") != orderCustom || orderOf(r, "items") != orderCustom)
@@ -690,14 +719,14 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 			p, err = favoritesAll(ctx, s, w.h.known)
 		case whole:
 			var es []entry
-			es, err = w.sp.allKept(r.Context(), snap.Player, id, playlistLevel(s, id) && orderOf(r, "playlist") == orderRecent)
+			es, err = s.sv.allKept(r.Context(), snap.Player, id, playlistLevel(s, id) && orderOf(r, "playlist") == orderRecent)
 			p = page{Entries: es, Returned: len(es), Total: len(es)}
 		case s.Kind == kindLibrary && id == root:
 			p = page{Entries: libraryLevels, Returned: len(libraryLevels), Total: len(libraryLevels)}
 		case s.Kind == kindFavorites:
 			p, err = browse(ctx, s.Control, id, "*", start, pageSize, parse)
-		case s.Kind == kindSpotify:
-			p, err = w.sp.browse(r.Context(), snap.Player, id, start, pageSize)
+		case s.Kind == kindService:
+			p, err = s.sv.browse(r.Context(), snap.Player, id, start, pageSize)
 		default:
 			p, err = browse(ctx, s.Control, id, browseFilter, start, pageSize, parse)
 		}
@@ -738,17 +767,17 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 		v.Parent, v.Up = parent, "/"+s.Slug
 		if parentID != "" {
 			v.Up = levelPath(s.Slug, parentID)
-			if s.Kind == kindSpotify && len(chain) > 0 { // the level above, with its path, found again as this one is
+			if s.Kind == kindService && len(chain) > 0 { // the level above, with its path, found again as this one is
 				v.Up += chain[:len(chain)-1].query()
 			}
 		}
 	}
-	if s.Kind == kindSpotify { // this level's path, which its links carry on (see Link)
+	if s.Kind == kindService { // this level's path, which its links carry on (see Link)
 		v.Chain, v.Trail = true, chain.query()
 	}
 	if err != nil {
-		log.Printf("browse %s: %v", s.Name, err)
-		v.Problem = fmt.Sprintf("%s didn't answer: %v.", s.Name, err)
+		log.Printf("browse %q: %v", s.Name, err)
+		v.Problem = sourceNoAnswer(s, level, err)
 	}
 	v.album = albumLevel(p.Entries)
 	v.HasTracks = slices.ContainsFunc(p.Entries, func(e entry) bool { return !e.Container })
@@ -786,10 +815,14 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 		v.Favs = p.Update
 	}
 	v.Count, v.Total = p.Total, p.Total
+	v.Hearts = w.hearts(r.Context(), favAt, s, v.Entries)
 	v.ActBack = v.Here
 	if a := q.Get("act"); a != "" { // a ⋮ followed without the script: its choices open on the page
 		if i := slices.IndexFunc(v.Entries, func(e entry) bool { return e.ID == a && e.Acts() }); i >= 0 {
 			v.Act, v.ActN = &v.Entries[i], v.Start+i
+			if i < len(v.Hearts) {
+				v.ActHeart = v.Hearts[i]
+			}
 		}
 		u := *r.URL
 		qq := u.Query()
@@ -799,6 +832,31 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 	}
 	w.pager(&v, r, start, p)
 	w.render(rw, r, "browse", v)
+}
+
+// hearts is the heart of each of es that can be a Sonos favorite (itemFav), as the heart shows one: "on" when it's
+// one, "off" when it can be; "" for the others, and for all where the favorites can't be read. The favorites as known
+// (lookup): their change counter read at most every favAge.
+func (w *web) hearts(ctx context.Context, fav, s *server, es []entry) []string {
+	if fav == nil || s.Kind != kindService && s.Kind != kindLibrary ||
+		!slices.ContainsFunc(es, func(e entry) bool { return e.Container && e.Acts() }) {
+		return nil
+	}
+	// pageWait at most: the favorites read again while the speaker is busy, as with an album going in, hold no page
+	// up; its ⋮s then have no heart, and a save reads them anew anyway.
+	ctx, cancel := context.WithTimeout(ctx, pageWait)
+	defer cancel()
+	ids, _, ok := w.h.favs.lookup(ctx, fav, false)
+	if !ok {
+		return nil
+	}
+	out := make([]string, len(es))
+	for i, e := range es {
+		if key := w.h.itemKey(s, e); key != "" {
+			out[i] = map[bool]string{true: "on", false: "off"}[ids[key] != ""]
+		}
+	}
+	return out
 }
 
 // pager sets the pager of a level longer than a page: where this page is in it, and the pages before and after.
@@ -840,7 +898,7 @@ func (w *web) levelTitle(s *server, id string) (node, bool) {
 
 // tiles: the device shows kind as tiles. Lists of tracks are a list at first, everything else tiles, as in the apps.
 func tiles(r *http.Request, kind string) bool {
-	c, err := r.Cookie(kind)
+	c, err := choiceOf(r, kind)
 	if err != nil {
 		return kind != "tracks"
 	}
@@ -901,8 +959,11 @@ func (w *web) settings(rw http.ResponseWriter, r *http.Request) {
 	}
 	v.Found = plural(len(snap.Topo.Rooms), "room", "rooms") + " · " + plural(len(snap.Servers), "server", "servers")
 	v.Covers, v.CoversAre = w.covers.info()
-	v.SpotifyOn, v.SpotifyName = w.sp.linked(), w.sp.nickname()
-	v.SpotifyPage, v.SpotifyErr = w.sp.state()
+	for _, sv := range w.svcs {
+		c := serviceCard{Slug: sv.slug, Name: sv.name, Nickname: sv.nickname(), On: sv.linked()}
+		c.Page, c.Err = sv.state()
+		v.Services = append(v.Services, c)
+	}
 	w.render(rw, r, "settings", v)
 }
 
@@ -948,7 +1009,7 @@ func (w *web) art(rw http.ResponseWriter, r *http.Request) {
 	u, err := lanURL(raw)
 	if err != nil || !w.h.known(u.Host) && !w.h.ownCover(u) {
 		var ok bool
-		if u, ok = internetURL(raw); !ok { // else Spotify's covers, from its image servers alone
+		if u, ok = internetURL(raw); !ok { // else a music service's covers, from its image servers alone
 			http.NotFound(rw, r)
 			return
 		}
@@ -987,11 +1048,19 @@ func loadArtKey(st *store) []byte {
 	return k
 }
 
+// artSigners are keyed HMACs, made once each and Reset between uses: keying one costs two SHA-256 blocks and its
+// allocations, at every cover of a page.
+var artSigners = sync.Pool{New: func() any { return hmac.New(sha256.New, artKey) }}
+
 // artSign is u's signature in its address.
 func artSign(u string) string {
-	m := hmac.New(sha256.New, artKey)
-	m.Write([]byte(u))
-	return hex.EncodeToString(m.Sum(nil)[:16])
+	m := artSigners.Get().(hash.Hash)
+	m.Reset()
+	io.WriteString(m, u)
+	var sum [sha256.Size]byte
+	s := hex.EncodeToString(m.Sum(sum[:0])[:16])
+	artSigners.Put(m)
+	return s
 }
 
 // artPath is a device's image as the pages ask for it, signed.
@@ -1004,7 +1073,7 @@ func artPath(u string) string {
 
 func (w *web) render(rw http.ResponseWriter, r *http.Request, name string, v view) {
 	v.V, v.Theme = w.assetHash, theme(r)
-	if c, err := r.Cookie("note"); err == nil { // what went wrong with the form just sent, shown once
+	if c, err := choiceOf(r, "note"); err == nil { // what went wrong with the form just sent, shown once
 		if msg, err := url.QueryUnescape(c.Value); err == nil {
 			v.Err = cmp.Or(v.Err, msg)
 		}
@@ -1014,7 +1083,7 @@ func (w *web) render(rw http.ResponseWriter, r *http.Request, name string, v vie
 		v.Err = takeLateNote(v.Group) // not while another message shows: it waits for the next page
 	}
 	v.Ask = askOf(rw, r, v)
-	if _, err := r.Cookie("pop"); err == nil {
+	if _, err := choiceOf(r, "pop"); err == nil {
 		v.Pop = v.Ask == nil // the question first; its answer opens the panel again
 		setChoice(rw, r, "pop", "")
 	}
@@ -1054,7 +1123,7 @@ var pageBufs = make(chan *bytes.Buffer, 4)
 // setChoice keeps a device's setting in a cookie for ten years; an empty value forgets it. A note and the rooms panel
 // to open again (flash) are said once, on the next page: they last the browser's session, not ten years.
 func setChoice(rw http.ResponseWriter, r *http.Request, name, value string) {
-	c := &http.Cookie{Name: name, Value: value, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	c := &http.Cookie{Name: cookieName(r, name), Value: value, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: r.TLS != nil, MaxAge: 10 * 365 * 24 * 60 * 60}
 	if name == "note" || name == "pop" {
 		c.MaxAge = 0
@@ -1065,8 +1134,23 @@ func setChoice(rw http.ResponseWriter, r *http.Request, name, value string) {
 	http.SetCookie(rw, c)
 }
 
+// cookieName is the name a setting's cookie has: over HTTPS with the __Host- prefix, which a browser lets only this
+// very site set, so another site of the same domain (Deck's sibling at home.example.com, or any of its pages) can't
+// set Deck's choices, or a note it shows as its own.
+func cookieName(r *http.Request, name string) string {
+	if r.TLS != nil {
+		return "__Host-" + name
+	}
+	return name
+}
+
+// choiceOf is r's cookie of a setting (setChoice).
+func choiceOf(r *http.Request, name string) (*http.Cookie, error) {
+	return r.Cookie(cookieName(r, name))
+}
+
 func theme(r *http.Request) string {
-	if c, err := r.Cookie("theme"); err == nil && (c.Value == "light" || c.Value == "dark") {
+	if c, err := choiceOf(r, "theme"); err == nil && (c.Value == "light" || c.Value == "dark") {
 		return c.Value
 	}
 	return ""

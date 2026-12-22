@@ -343,8 +343,28 @@ func TestCoverTwoCopies(t *testing.T) {
 	}
 }
 
+// TestCoverInfo: Settings' line is green while the copies take less than 90% of the limit, orange from there, and
+// orange while the drive is short of room.
+func TestCoverInfo(t *testing.T) {
+	cv := &covers{dir: t.TempDir(), limit: 2e9, have: map[string]coverFile{}}
+	for _, tc := range []struct {
+		bytes       int64
+		floor       uint64
+		text, color string
+	}{
+		{1_799_999_999, 0, "0 covers · 1.7 GB of 2 GB used", "good"},
+		{1_800_000_000, 0, "0 covers · 1.8 GB of 2 GB used · almost full: older covers are removed early, a larger -covers keeps more", "warn"},
+		{1e9, 1e18, "0 covers · 1 GB of 2 GB used · drive almost full (less than 1000000000 GB free): new covers aren't saved", "warn"},
+	} {
+		cv.bytes, cv.floor = tc.bytes, tc.floor
+		if text, color := cv.info(); text != tc.text || color != tc.color {
+			t.Errorf("%d bytes: %q %q, want %q %q", tc.bytes, text, color, tc.text, tc.color)
+		}
+	}
+}
+
 func TestDecimal(t *testing.T) {
-	for n, want := range map[int64]string{1e9: "1 GB", 1_500_000_000: "1.5 GB", 1_234_567: "1.2 MB", 52_400: "52 kB", 12: "12 bytes"} {
+	for n, want := range map[int64]string{1e9: "1 GB", 1_001_770_003: "1 GB", 1_799_999_999: "1.7 GB", 1_500_000_000: "1.5 GB", 1_234_567: "1.2 MB", 52_400: "52 kB", 12: "12 bytes"} {
 		if got := decimal(n); got != want {
 			t.Errorf("decimal(%d) = %q, want %q", n, got, want)
 		}
@@ -595,26 +615,26 @@ func TestCoverLeftFirst(t *testing.T) {
 }
 
 // TestCoversKeepToTheLimitGiven: the folder is read with the limit -covers gave, not the default: copies past the
-// default's 1 GB stay while the limit is higher, and go when it is lower.
+// default's 2 GB stay while the limit is higher, and go when it is lower.
 func TestCoversKeepToTheLimitGiven(t *testing.T) {
 	old := coverBytes
 	defer func() { coverBytes = old }()
 	for _, tc := range []struct {
 		limit int64
 		kept  int
-	}{{3e9, 2}, {7e8, 1}} {
+	}{{3e9, 3}, {1e9, 1}} {
 		coverBytes = tc.limit
 		st := testStore(t)
 		dir := filepath.Join(st.dir, "covers")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		for i, name := range []string{strings.Repeat("ab", 16), strings.Repeat("cd", 16)} {
+		for i, name := range []string{strings.Repeat("ab", 16), strings.Repeat("cd", 16), strings.Repeat("ef", 16)} {
 			p := filepath.Join(dir, name+".jpg")
 			if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Truncate(p, 6e8); err != nil { // a sparse file: 600 MB without the disk
+			if err := os.Truncate(p, 8e8); err != nil { // a sparse file: 800 MB without the disk; the three past 2 GB
 				t.Skip("no sparse files here:", err)
 			}
 			at := time.Now().Add(time.Duration(i-5) * time.Minute)

@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -76,6 +78,9 @@ type fakePlayer struct {
 	refuse  int           // from this batch on, they're refused (500); 0: none
 	delay   time.Duration // a batch is answered this late, after it is taken (a speaker looking its tracks up)
 	skipAdd bool          // a batch is answered but not queued
+	api     int           // the newer local API: 0 none, 1 takes an album or playlist (playback/content), 2 refuses it
+	loaded  string        // the last playback/content body taken
+	loads   []string      // what playback/content queues: L1, L2 and L3 when none
 }
 
 // settled waits till g's queue is filled: the rest of a list goes in after the answer, under the fill's lock, so
@@ -90,6 +95,28 @@ var tagRE = regexp.MustCompile(`<(\w+)>([^<]*)</`)
 
 func (f *fakePlayer) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	b, _ := io.ReadAll(r.Body)
+	if r.URL.Path == "/api/v1/groups/RINCON_K:1/playback/content" && f.api == 1 { // three tracks, as the speaker queues them
+		var c struct{ QueueAction string }
+		json.Unmarshal(b, &c)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.actions, f.loaded = append(f.actions, "content "+c.QueueAction), string(b)
+		at := len(f.queue)
+		if c.QueueAction == "INSERT_NEXT" {
+			at = f.track
+		}
+		loads := f.loads
+		if loads == nil {
+			loads = []string{"L1", "L2", "L3"}
+		}
+		f.queue = slices.Insert(f.queue, at, loads...)
+		rw.Write([]byte("{}"))
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		http.NotFound(rw, r)
+		return
+	}
 	action := strings.TrimSuffix(strings.SplitN(r.Header.Get("SOAPACTION"), "#", 2)[1], `"`)
 	args := map[string]string{}
 	for _, m := range tagRE.FindAllStringSubmatch(string(b), -1) {
@@ -117,6 +144,12 @@ func (f *fakePlayer) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		rw.Write(reply("ContentDirectory", "Browse", "<Result>"+esc(didlHead+items.String()+"</DIDL-Lite>")+
 			"</Result><NumberReturned>"+strconv.Itoa(returned)+"</NumberReturned><TotalMatches>"+
 			strconv.Itoa(len(f.queue))+"</TotalMatches><UpdateID>1</UpdateID>"))
+		return
+	case "GetZoneGroupAttributes":
+		if f.api > 0 {
+			out = "<CurrentZoneGroupID>RINCON_K:1</CurrentZoneGroupID>"
+		}
+		rw.Write(reply("ZoneGroupTopology", "GetZoneGroupAttributes", out))
 		return
 	case "GetMediaInfo":
 		out = "<CurrentURI>x-rincon-queue:RINCON_K#0</CurrentURI>"
@@ -223,7 +256,7 @@ func TestFillFails(t *testing.T) {
 	f.mu.Lock()
 	n := len(f.queue)
 	f.mu.Unlock()
-	if n != 16 || !strings.Contains(buf.String(), "queue on Kitchen, after its first tracks: HTTP 500") {
+	if n != 16 || !strings.Contains(buf.String(), `queue on "Kitchen", after its first tracks: HTTP 500`) {
 		t.Errorf("%d tracks queued, want the first 16; log %q", n, buf.String())
 	}
 	// A first batch refused is the play's own error, not the log's.
@@ -236,8 +269,8 @@ func TestFillFails(t *testing.T) {
 	}
 }
 
-// TestQueueChoices: Play next puts tracks right after the one playing, without playing; Play now puts them there and
-// plays the first, shuffle off meanwhile and back after; Add to end of queue puts them last.
+// TestQueueChoices: Play next puts tracks right after the one playing, without playing; Add to end of queue puts them
+// last.
 func TestQueueChoices(t *testing.T) {
 	defer swapLAN(func(netip.Addr) bool { return true })()
 	f := &fakePlayer{mode: "NORMAL", track: 2, queue: []string{"a", "b", "c", "d"}}
@@ -256,11 +289,7 @@ func TestQueueChoices(t *testing.T) {
 		f.mu.Lock()
 		f.actions = nil
 		f.mu.Unlock()
-		wanted := always
-		if how == "now" {
-			wanted = takeTurn(g)
-		}
-		if err := queueTracks(t.Context(), g, tracks(names...), how, wanted); err != nil {
+		if err := queueTracks(t.Context(), g, tracks(names...), how, always); err != nil {
 			t.Fatal(err)
 		}
 		settled(g) // the rest goes in after the answer: wait for it
@@ -271,19 +300,15 @@ func TestQueueChoices(t *testing.T) {
 	if got := step("next", "x", "y"); got != "abxycd GetMediaInfo,GetPositionInfo,AddMultipleURIsToQueue" {
 		t.Errorf("next: %s", got)
 	}
-	f.mode = "SHUFFLE"
-	if got := step("now", "z"); got != "abzxycd GetMediaInfo,GetTransportSettings,SetPlayMode,GetPositionInfo,AddMultipleURIsToQueue,Seek 3,Play,GetTransportInfo,SetPlayMode" {
-		t.Errorf("now: %s", got)
-	}
-	if got := step("end", "w"); got != "abzxycdw GetMediaInfo,AddMultipleURIsToQueue" {
+	if got := step("end", "w"); got != "abxycdw GetMediaInfo,AddMultipleURIsToQueue" {
 		t.Errorf("end: %s", got)
 	}
 }
 
-// TestQueueContainer: a Spotify album or playlist goes in whole by its own link, one request, as the Sonos app's
-// choices say; Play now and Replace queue play its first track, shuffle off meanwhile and back after.
+// TestQueueContainer: a Spotify album or playlist goes in whole by its own link, one request, as the ⋮'s choices say;
+// Play all (replace) empties the queue and plays its first track, shuffle off meanwhile and back after.
 func TestQueueContainer(t *testing.T) {
-	album, meta, ok := spotifyContainer("spotify:album:6PAB5rJADQ7HFjp0fzKjba", "LP & more", 9, 2)
+	album, meta, ok := spotifyOf(nil).containerOf("spotify:album:6PAB5rJADQ7HFjp0fzKjba", "LP & more", 9, 2)
 	if !ok || album != "x-rincon-cpcontainer:1004206cspotify%3aalbum%3a6PAB5rJADQ7HFjp0fzKjba?sid=9&flags=8300&sn=2" ||
 		!strings.Contains(meta, `id="1004206cspotify%3aalbum%3a6PAB5rJADQ7HFjp0fzKjba"`) ||
 		!strings.Contains(meta, "<dc:title>LP &amp; more</dc:title>") ||
@@ -291,7 +316,7 @@ func TestQueueContainer(t *testing.T) {
 		!strings.Contains(meta, ">SA_RINCON2311_X_#Svc2311-0-Token</desc>") {
 		t.Fatalf("album %q %s", album, meta)
 	}
-	list, _, ok := spotifyContainer("spotify:playlist:1445a78tePUIYkMYrI5b9n", "Mix", 9, 2)
+	list, _, ok := spotifyOf(nil).containerOf("spotify:playlist:1445a78tePUIYkMYrI5b9n", "Mix", 9, 2)
 	if !ok || list != "x-rincon-cpcontainer:1006206cspotify%3aplaylist%3a1445a78tePUIYkMYrI5b9n?sid=9&flags=8300&sn=2" {
 		t.Errorf("playlist %q", list)
 	}
@@ -299,7 +324,7 @@ func TestQueueContainer(t *testing.T) {
 		id               string
 		service, account int
 	}{{"spotify:track:1", 9, 2}, {"yourmusic_songs", 9, 2}, {"spotify:album:1", 0, 2}, {"spotify:album:1", 9, 0}} {
-		if _, _, ok := spotifyContainer(c.id, "x", c.service, c.account); ok {
+		if _, _, ok := spotifyOf(nil).containerOf(c.id, "x", c.service, c.account); ok {
 			t.Errorf("%+v taken as an album or playlist", c)
 		}
 	}
@@ -315,10 +340,10 @@ func TestQueueContainer(t *testing.T) {
 		f.actions = nil
 		f.mu.Unlock()
 		wanted := always
-		if how == "now" || how == "replace" {
+		if how == "replace" {
 			wanted = takeTurn(g)
 		}
-		if err := queueContainer(t.Context(), g, list, meta, how, wanted); err != nil {
+		if err := queueContainer(t.Context(), g, list, meta, how, "", 0, wanted); err != nil {
 			t.Fatal(err)
 		}
 		f.mu.Lock()
@@ -328,24 +353,99 @@ func TestQueueContainer(t *testing.T) {
 		}
 		return strings.Join(f.queue, "") + " " + strings.Join(f.actions, ",")
 	}
-	if got := step("next"); got != "abC1C2C3cd GetMediaInfo,GetPositionInfo,AddURIToQueue" {
+	// A speaker without the newer API (no group id): the album or playlist goes in by AddURIToQueue.
+	if got := step("next"); got != "abC1C2C3cd GetMediaInfo,GetPositionInfo,GetZoneGroupAttributes,AddURIToQueue" {
 		t.Errorf("next: %s", got)
 	}
-	if got := step("end"); got != "abC1C2C3cdC1C2C3 GetMediaInfo,AddURIToQueue" {
+	if got := step("end"); got != "abC1C2C3cdC1C2C3 GetMediaInfo,GetZoneGroupAttributes,AddURIToQueue" {
 		t.Errorf("end: %s", got)
 	}
+	// Play all with shuffle on starts a random track, as the Sonos app: here the last of three.
 	f.mode = "SHUFFLE"
-	if got := step("now"); got != "abC1C2C3C1C2C3cdC1C2C3 GetMediaInfo,GetTransportSettings,SetPlayMode,GetPositionInfo,AddURIToQueue,Seek 3,Play,GetTransportInfo,SetPlayMode" {
-		t.Errorf("now: %s", got)
-	}
-	// Replace queue with shuffle on starts a random track, as the Sonos app: here the last of three.
 	defer func(p func(int) int) { pick = p }(pick)
 	pick = func(n int) int { return n - 1 }
-	if got := step("replace"); got != "C1C2C3 GetMediaInfo,GetTransportSettings,SetPlayMode,RemoveAllTracksFromQueue,AddURIToQueue,Seek 3,Play,GetTransportInfo,SetPlayMode" {
+	if got := step("replace"); got != "C1C2C3 GetMediaInfo,GetTransportSettings,SetPlayMode,RemoveAllTracksFromQueue,GetZoneGroupAttributes,AddURIToQueue,Seek 3,Play,GetTransportInfo,SetPlayMode" {
 		t.Errorf("replace: %s", got)
 	}
 	if f.mode != "SHUFFLE" {
 		t.Errorf("play mode %q after, want SHUFFLE back", f.mode)
+	}
+}
+
+// TestLoadContainer: where the speaker has the newer API, a service's album or playlist goes in by playback/content,
+// as the Sonos app adds one, naming it by its id, service and account; at the end, or after the track playing; Play
+// all (replace) waits till it's in and plays its first track (with shuffle on, a random one), as by AddURIToQueue.
+// A speaker refusing it gets AddURIToQueue.
+func TestLoadContainer(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	defer func(d time.Duration) { loadEvery = d }(loadEvery)
+	loadEvery = time.Millisecond
+	list, meta, _ := spotifyOf(nil).containerOf("spotify:playlist:1445a78tePUIYkMYrI5b9n", "Mix", 9, 2)
+	f := &fakePlayer{mode: "NORMAL", track: 2, queue: []string{"a", "b", "c", "d"}, api: 1}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	g := room{ID: "RINCON_K", Name: "Kitchen", Host: srv.Listener.Addr().String()}
+	step := func(how string) string {
+		t.Helper()
+		f.mu.Lock()
+		f.actions = nil
+		f.mu.Unlock()
+		wanted := always
+		if how == "replace" {
+			wanted = takeTurn(g)
+		}
+		if err := queueContainer(t.Context(), g, list, meta, how, "", 0, wanted); err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return strings.Join(f.queue, "") + " " + strings.Join(f.actions, ",")
+	}
+	if got := step("next"); got != "abL1L2L3cd GetMediaInfo,GetPositionInfo,GetZoneGroupAttributes,Browse,content INSERT_NEXT,Browse" {
+		t.Errorf("next: %s", got)
+	}
+	if want := `{"id":{"accountId":"sn_2","objectId":"spotify:playlist:1445a78tePUIYkMYrI5b9n","serviceId":"9"},"queueAction":"INSERT_NEXT","type":"playlist"}`; f.loaded != want {
+		t.Errorf("loaded %s, want %s", f.loaded, want)
+	}
+	if got := step("end"); got != "abL1L2L3cdL1L2L3 GetMediaInfo,GetZoneGroupAttributes,Browse,content APPEND,Browse" {
+		t.Errorf("end: %s", got)
+	}
+	f.mode = "SHUFFLE"
+	defer func(p func(int) int) { pick = p }(pick)
+	pick = func(n int) int { return n - 1 }
+	if got := step("replace"); got != "L1L2L3 GetMediaInfo,GetTransportSettings,SetPlayMode,RemoveAllTracksFromQueue,GetZoneGroupAttributes,Browse,content APPEND,Browse,Seek 3,Play,GetTransportInfo,SetPlayMode" {
+		t.Errorf("replace: %s", got)
+	}
+	if f.added != "" {
+		t.Errorf("AddURIToQueue asked: %s", f.added)
+	}
+	f.api = 2
+	if got := step("end"); got != "L1L2L3C1C2C3 GetMediaInfo,GetZoneGroupAttributes,Browse,AddURIToQueue" {
+		t.Errorf("refused: %s", got)
+	}
+
+	// From a tapped track: at its place in the list, or found among the tracks where the speaker left one out; the
+	// first where it isn't there.
+	f.api, f.mode = 1, "NORMAL"
+	link := func(id string) string { return "x-sonos-spotify:spotify%3atrack%3a" + id + "?sid=9&flags=8224&sn=2" }
+	f.loads = []string{link("A"), link("B"), link("C")}
+	for _, c := range []struct {
+		track string
+		place int
+		seek  string
+	}{{"spotify:track:C", 2, "Seek 3"}, {"spotify:track:C", 3, "Seek 3"}, {"spotify:track:Z", 1, "Seek 1"}} {
+		f.mu.Lock()
+		f.actions = nil
+		f.mu.Unlock()
+		if err := queueContainer(t.Context(), g, list, meta, "replace", c.track, c.place, takeTurn(g)); err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		got := strings.Join(f.actions, ",")
+		f.mu.Unlock()
+		if !strings.Contains(got, ","+c.seek+",Play") {
+			t.Errorf("%s at %d: %s, want %s", c.track, c.place, got, c.seek)
+		}
 	}
 }
 
@@ -415,7 +515,7 @@ func TestTurns(t *testing.T) {
 		f.queue = nil
 	}
 	f.mu.Unlock()
-	if err := queueContainer(t.Context(), g, "x-rincon-cpcontainer:old", "", "replace", older); err != nil {
+	if err := queueContainer(t.Context(), g, "x-rincon-cpcontainer:old", "", "replace", "", 0, older); err != nil {
 		t.Fatal(err)
 	}
 	if err := playFavorite(t.Context(), g, favorite{URI: "x-sonosapi-stream:old"}, older); err != nil {
@@ -423,5 +523,128 @@ func TestTurns(t *testing.T) {
 	}
 	if q := queue(); q != "" {
 		t.Errorf("after Clear queue, an older play changed the queue: %q", q)
+	}
+}
+
+// TestLoadInSteps: a speaker may take a long list in more than one step (3 tracks, then 3 more 30 ms later): a track
+// tapped past the first step is waited for, and plays, rather than the list from its first track.
+func TestLoadInSteps(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	defer func(d time.Duration) { loadEvery = d }(loadEvery)
+	loadEvery = time.Millisecond
+	list, meta, _ := spotifyOf(nil).containerOf("spotify:playlist:1445a78tePUIYkMYrI5b9n", "Mix", 9, 2)
+	link := func(id string) string { return "x-sonos-spotify:spotify%3atrack%3a" + id + "?sid=9&flags=8224&sn=2" }
+	f := &fakePlayer{mode: "NORMAL", track: 1, queue: []string{"a"}, api: 1,
+		loads: []string{link("A"), link("B"), link("C")}}
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		f.ServeHTTP(rw, r)
+		if strings.HasSuffix(r.URL.Path, "/playback/content") {
+			go func() { // the rest of the list, a moment later
+				time.Sleep(30 * time.Millisecond)
+				f.mu.Lock()
+				f.queue = append(f.queue, link("D"), link("E"), link("F"))
+				f.mu.Unlock()
+			}()
+		}
+	}))
+	defer srv.Close()
+	g := room{ID: "RINCON_K", Name: "Kitchen", Host: srv.Listener.Addr().String()}
+	if err := queueContainer(t.Context(), g, list, meta, "replace", "spotify:track:E", 4, takeTurn(g)); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	got := strings.Join(f.actions, ",")
+	f.mu.Unlock()
+	if !strings.Contains(got, ",Seek 5,Play") {
+		t.Errorf("tapped the 5th track: %s, want Seek 5", got)
+	}
+}
+
+// TestTapOvertaken: a newer Play or Clear that comes while the tapped track is looked for in what came is the one
+// that counts: the tapped track isn't played after it.
+func TestTapOvertaken(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	defer func(d time.Duration) { loadEvery = d }(loadEvery)
+	loadEvery = time.Millisecond
+	list, meta, _ := spotifyOf(nil).containerOf("spotify:playlist:1445a78tePUIYkMYrI5b9n", "Mix", 9, 2)
+	link := func(id string) string { return "x-sonos-spotify:spotify%3atrack%3a" + id + "?sid=9&flags=8224&sn=2" }
+	f := &fakePlayer{mode: "NORMAL", track: 1, queue: []string{"a"}, api: 1,
+		loads: []string{link("A"), link("B"), link("C")}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	g := room{ID: "RINCON_K", Name: "Kitchen", Host: srv.Listener.Addr().String()}
+	asks := 0
+	wanted := func() bool { asks++; return asks <= 3 } // the turn is still this one's until the list is in
+	if err := queueContainer(t.Context(), g, list, meta, "replace", "spotify:track:B", 1, wanted); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	got := strings.Join(f.actions, ",")
+	f.mu.Unlock()
+	if asks != 4 || strings.Contains(got, "Seek") || strings.Contains(got, "Play") {
+		t.Errorf("asked the turn %d times; played after a newer one: %s", asks, got)
+	}
+}
+
+// TestLoadTakenUnanswered: a speaker that took a list in but didn't answer in time has it once, also where the first
+// read of the queue finds it as it was: it isn't asked again the older way (AddURIToQueue), which would queue it twice.
+func TestLoadTakenUnanswered(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	defer func(d time.Duration) { loadEvery = d }(loadEvery)
+	loadEvery = time.Millisecond
+	list, meta, _ := spotifyOf(nil).containerOf("spotify:playlist:1445a78tePUIYkMYrI5b9n", "Mix", 9, 2)
+	f := &fakePlayer{mode: "NORMAL", track: 1, queue: []string{"a"}, api: 1}
+	taking := false // under f.mu
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/playback/content") {
+			f.mu.Lock()
+			taking = true // taken, and no answer: the connection ends
+			f.mu.Unlock()
+			if c, _, err := http.NewResponseController(rw).Hijack(); err == nil {
+				c.Close()
+			}
+			return
+		}
+		f.ServeHTTP(rw, r)
+		f.mu.Lock()
+		if taking { // in after the first read, which still finds the queue as it was
+			f.queue, taking = append(f.queue, "L1", "L2", "L3"), false
+		}
+		f.mu.Unlock()
+	}))
+	defer srv.Close()
+	g := room{ID: "RINCON_K", Name: "Kitchen", Host: srv.Listener.Addr().String()}
+	if err := queueContainer(t.Context(), g, list, meta, "end", "", 0, always); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.added != "" || len(f.queue) != 4 {
+		t.Errorf("queue %q, AddURIToQueue %q", f.queue, f.added)
+	}
+}
+
+// TestFavoritePlaysOn: a favorite plays though the page that asked went elsewhere meanwhile, as a play does.
+func TestFavoritePlaysOn(t *testing.T) {
+	f, app, h := newFakeHouse(t)
+	f.favs["FV:2/1"] = "http://192.0.2.1/a.flac"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// The page goes as the favorites are read.
+	favs := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		cancel()
+		f.ServeHTTP(rw, r)
+	}))
+	defer favs.Close()
+	h.favorites = &server{Name: "Favorites", Kind: kindFavorites, Host: f.host, Control: favs.URL + "/control"}
+	f.took()
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://192.168.8.147:8788/play/favorite",
+		strings.NewReader(url.Values{"id": {"FV:2/1"}, "back": {"/"}}.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", "http://192.168.8.147:8788")
+	r.AddCookie(&http.Cookie{Name: "room", Value: "RINCON_K"})
+	app.ServeHTTP(httptest.NewRecorder(), r)
+	if took := f.took(); !strings.Contains(took, "Play") {
+		t.Errorf("the favorite didn't play: %q", took)
 	}
 }

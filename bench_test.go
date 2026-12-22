@@ -187,3 +187,123 @@ func BenchmarkPages(b *testing.B) {
 		})
 	}
 }
+
+// The release notes' figures for the hearts, a service's level and the list items: in-process, with no network, so
+// the loopback's system calls don't swamp what Deck itself does.
+
+func benchStore(b *testing.B) *store {
+	b.Helper()
+	st, err := openStore(b.TempDir(), "")
+	if err != nil {
+		b.Fatal(err)
+	}
+	return st
+}
+
+// benchQobuz is a web with a linked Qobuz, a Favorites server whose favorites are known (no read), and a Qobuz level of
+// 100 albums, every third one a favorite.
+func benchQobuz(b *testing.B) (*web, *server, *server, []entry) {
+	b.Helper()
+	h := newHousehold()
+	close(h.ready)
+	st := benchStore(b)
+	if err := st.update(func(s *settings) {
+		s.Qobuz = &serviceLogin{Service: 31, URI: "https://www.qobuz.com/api.xml/0.3/sonos", Household: "Sonos_H",
+			Device: "D", Token: "t", Key: "k", Account: 6}
+	}); err != nil {
+		b.Fatal(err)
+	}
+	w := newWeb(h, st, pollDefault)
+	sv := w.svcs[1]
+	s := &server{Slug: "qobuz", Name: "Qobuz", Kind: kindService, sv: sv}
+	fav := &server{Slug: "", Name: "Favorites", Kind: kindFavorites, Host: "192.168.8.10:1400",
+		Control: "http://192.168.8.10:1400/MediaServer/ContentDirectory/Control"}
+	var reply strings.Builder
+	reply.WriteString(`<getMetadataResponse xmlns="http://www.sonos.com/Services/1.1"><getMetadataResult><index>0</index>` +
+		`<count>100</count><total>100</total>`)
+	for i := range 100 {
+		fmt.Fprintf(&reply, `<mediaCollection><id>album:xetru34w7h%03d</id><itemType>album</itemType>`+
+			`<title>Album number %d of the list</title><artist>The Artist %d</artist><canPlay>true</canPlay>`+
+			`<albumArtURI>https://static.qobuz.com/images/covers/dv/34/xetru34w7h%03d_600.jpg</albumArtURI>`+
+			`</mediaCollection>`, i, i, i, i)
+	}
+	reply.WriteString(`</getMetadataResult></getMetadataResponse>`)
+	p := sv.page([]byte(reply.String()), "featured-albums:all", 31, 6)
+	if len(p.Entries) != 100 {
+		b.Fatalf("%d entries", len(p.Entries))
+	}
+	ids := map[string]string{}
+	for i, e := range p.Entries {
+		if i%3 == 0 {
+			if key, _ := h.itemFav(s, e); key != "" {
+				ids[key] = fmt.Sprintf("FV:2/%d", i)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		b.Fatal("no favorites")
+	}
+	h.favs.control, h.favs.ids, h.favs.rev, h.favs.at = fav.Control, ids, "7", time.Now().Add(time.Hour)
+	return w, s, fav, p.Entries
+}
+
+// BenchmarkHearts works out a Qobuz level's 100 hearts, every third album a favorite.
+func BenchmarkHearts(b *testing.B) {
+	w, s, fav, es := benchQobuz(b)
+	ctx := b.Context()
+	for b.Loop() {
+		if h := w.hearts(ctx, fav, s, es); len(h) != len(es) || h[0] != "on" || h[1] != "off" {
+			b.Fatalf("hearts %v", h[:3])
+		}
+	}
+}
+
+// BenchmarkServiceLevel draws a Qobuz level of 100 albums as tiles, with the ⋮s' hearts: what browse does after its
+// read (hearts, items, the template), without gzip.
+func BenchmarkServiceLevel(b *testing.B) {
+	w, s, fav, es := benchQobuz(b)
+	here := "/qobuz?id=featured-albums%3Aall&p=4%3Afeatured-albums%3Aall"
+	for b.Loop() {
+		r := httptest.NewRequest(http.MethodGet, "http://192.168.8.2:8788"+here, nil)
+		v := view{Page: "browse", Here: here, Slug: s.Slug, Title: "All", Parent: "Qobuz", Up: "/qobuz", Entries: es,
+			Chain: true, Trail: "&p=4%3Afeatured-albums%3Aall", Kind: "items", Tiles: true, Count: 100, Total: 100,
+			Level: "featured-albums:all", HasRoom: true}
+		v.Hearts = w.hearts(r.Context(), fav, s, v.Entries)
+		rec := httptest.NewRecorder()
+		w.render(rec, r, "browse", v)
+		if rec.Code != http.StatusOK {
+			b.Fatal(rec.Code)
+		}
+	}
+}
+
+// benchAlbum is a server's album of 100 tracks.
+func benchAlbum(ms string) string {
+	var tracks strings.Builder
+	for i := 1; i <= 100; i++ {
+		tracks.WriteString(benchTrack(ms, i, fmt.Sprintf("album$t%d", i)))
+	}
+	return didlHead + tracks.String() + `</DIDL-Lite>`
+}
+
+// BenchmarkItems makes the rows of a server's album and the tiles of a Qobuz level, 100 each.
+func BenchmarkItems(b *testing.B) {
+	es := parseDIDL(benchAlbum("192.168.8.20:9790"), onHost("192.168.8.20"))
+	v := view{Here: "/minimserver?id=album", Slug: "minimserver", Entries: es, album: true}
+	b.Run("tracks", func(b *testing.B) {
+		for b.Loop() {
+			if it := v.items("row"); len(it) != 100 {
+				b.Fatal(len(it))
+			}
+		}
+	})
+	_, _, _, albums := benchQobuz(b)
+	va := view{Here: "/qobuz?id=x&p=0%3Ax", Slug: "qobuz", Entries: albums, Chain: true, Trail: "&p=0%3Ax"}
+	b.Run("albums", func(b *testing.B) {
+		for b.Loop() {
+			if it := va.items("tile"); len(it) != 100 {
+				b.Fatal(len(it))
+			}
+		}
+	})
+}

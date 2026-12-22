@@ -11,18 +11,18 @@ import (
 )
 
 // A level's order: Custom order (as the service sends it), Title (then artist) or Artist (then
-// title), A to Z by letters alone, so Café sorts as cafe. For Spotify's levels, its top too, but not an album's own
-// tracks, whose order is the album's; and for the Favorites, where Artist sorts by the line under the name, the
-// service. A Spotify playlist's songs also have Recently added: the playlist's own order the other way round, which
-// is newest first where nothing was moved, as Spotify puts a song added at the end and Sonos sends no dates. Chosen
-// per device, once for lists of tracks (the Favorites too), once for a Spotify playlist's songs and once for lists of
-// items.
+// title), A to Z by letters alone, so Café sorts as cafe. For a music service's levels, its top too, but not an
+// album's own tracks, whose order is the album's; and for the Favorites, where Artist sorts by the line under the
+// name, the service. A Spotify playlist's songs also have Recently added: the playlist's own order the other way
+// round, which is newest first where nothing was moved, as Spotify puts a song added at the end and Sonos sends no
+// dates (appends). Chosen per device, once for lists of tracks (the Favorites too), once for such a playlist's songs
+// and once for lists of items.
 
 const (
 	orderCustom = iota
 	orderTitle
 	orderArtist
-	orderRecent        // a Spotify playlist's songs alone
+	orderRecent        // a service playlist's songs alone
 	maxLevel    = 2000 // a sorted level is read whole, up to this many: Spotify's Songs can be longer
 )
 
@@ -31,7 +31,7 @@ var orderNames = []string{"custom", "title", "artist", "recent"}
 // orderOf is the device's order for lists of kind ("tracks", "playlist" or "items", see orderKind). Recently added is
 // kept for a playlist's songs alone: on any other it reads as Custom.
 func orderOf(r *http.Request, kind string) int {
-	if c, err := r.Cookie("order-" + kind); err == nil {
+	if c, err := choiceOf(r, "order-"+kind); err == nil {
 		if i := slices.Index(orderNames, c.Value); i >= 0 && (i != orderRecent || kind == "playlist") {
 			return i
 		}
@@ -39,13 +39,14 @@ func orderOf(r *http.Request, kind string) int {
 	return orderCustom
 }
 
-// playlistLevel: the level id of source s is a Spotify playlist's songs.
+// playlistLevel: the level id of source s is the songs of a playlist of a service whose playlists grow at their end
+// (appends), which have Recently added.
 func playlistLevel(s *server, id string) bool {
-	return s.Kind == kindSpotify && strings.HasPrefix(id, "spotify:playlist:")
+	return s.Kind == kindService && s.sv.appends && s.sv.kind(id) == "playlist"
 }
 
 // orderKind is the kind of memory a list of kind ("tracks" or "items") at level id of source s keeps its order in: a
-// Spotify playlist's songs have one of their own, apart from the other lists of tracks.
+// service playlist's songs have one of their own, apart from the other lists of tracks.
 func orderKind(s *server, id, kind string) string {
 	if kind == "tracks" && playlistLevel(s, id) {
 		return "playlist"
@@ -55,7 +56,7 @@ func orderKind(s *server, id, kind string) string {
 
 // sorts: the level id of source s can be put in order.
 func sorts(s *server, id string) bool {
-	return s.Kind == kindFavorites || s.Kind == kindSpotify && !strings.HasPrefix(id, "spotify:album:")
+	return s.Kind == kindFavorites || s.Kind == kindService && s.sv.kind(id) != "album"
 }
 
 // setOrder keeps the device's order for a kind of list, and goes back to the level, from its top.
@@ -149,11 +150,11 @@ func artists(es []entry) bool {
 	return slices.ContainsFunc(es, func(e entry) bool { return e.Artist != "" })
 }
 
-// all reads a whole Spotify level, up to maxLevel: its first page, then the rest side by side, a few at a time. A level
+// all reads a whole level, up to maxLevel: its first page, then the rest side by side, a few at a time. A level
 // longer than that is read from its start, or, with tail, from its end: the last maxLevel of it, which is what Recently
 // added shows first (a playlist's newest songs are its last).
-func (sp *spotify) all(ctx context.Context, host, id string, tail bool) ([]entry, error) {
-	first, err := sp.browse(ctx, host, id, 0, 100)
+func (sv *musicService) all(ctx context.Context, host, id string, tail bool) ([]entry, error) {
+	first, err := sv.browse(ctx, host, id, 0, 100)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +180,7 @@ func (sp *spotify) all(ctx context.Context, host, id string, tail bool) ([]entry
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			p, err := sp.browse(ctx, host, id, start+i*step, 100)
+			p, err := sv.browse(ctx, host, id, start+i*step, 100)
 			pages[i], errs[i] = p.Entries, err
 		})
 	}

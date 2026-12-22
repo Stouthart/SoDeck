@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,7 @@ type fakeRoom struct {
 	elapsed string
 	volume  string
 	asked   int
+	place   string // the newer API's playback reply for group RINCON_K:1; "": no such API
 	// hold, when set, keeps the next position read under way, its place already taken, till it's closed; held says
 	// when that read came.
 	hold, held chan struct{}
@@ -28,6 +30,17 @@ type fakeRoom struct {
 
 func (f *fakeRoom) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	io.ReadAll(r.Body)
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		f.mu.Lock()
+		place := f.place
+		f.mu.Unlock()
+		if place == "" || r.URL.Path != "/api/v1/groups/RINCON_K:1/playback" {
+			http.NotFound(rw, r)
+			return
+		}
+		rw.Write([]byte(place))
+		return
+	}
 	action := strings.TrimSuffix(strings.SplitN(r.Header.Get("SOAPACTION"), "#", 2)[1], `"`)
 	service := strings.TrimPrefix(strings.SplitN(r.Header.Get("SOAPACTION"), "#", 2)[0], `"`)
 	f.mu.Lock()
@@ -39,6 +52,9 @@ func (f *fakeRoom) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		"GetMute":              "<CurrentMute>0</CurrentMute>",
 		"GetTransportSettings": "<PlayMode>NORMAL</PlayMode>",
 	}[action]
+	if action == "GetZoneGroupAttributes" && f.place != "" {
+		out = "<CurrentZoneGroupID>RINCON_K:1</CurrentZoneGroupID>"
+	}
 	var hold, held chan struct{}
 	if action == "GetPositionInfo" && f.hold != nil {
 		hold, held, f.hold = f.hold, f.held, nil
@@ -50,6 +66,42 @@ func (f *fakeRoom) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 	rw.Write([]byte(envelope + "<u:" + action + `Response xmlns:u="` + service + `">` + out + "</u:" + action +
 		"Response></s:Body></s:Envelope>"))
+}
+
+// TestExactPlace: a Sonos room's place comes to the millisecond from the newer API, where it's the same queue item and
+// agrees with the whole seconds read beside it; else, as for a room on its own, the whole seconds alone (ms -1).
+func TestExactPlace(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	f := &fakeRoom{state: "PLAYING", elapsed: "0:01:01", volume: "20"}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	host := srv.Listener.Addr().String()
+	k := room{ID: "RINCON_K", Name: "Kitchen", Host: host, Own: host, Players: []string{host}}
+	for _, c := range []struct {
+		place string
+		lone  bool
+		ms    int
+	}{
+		{`{"itemId":"1","positionMillis":61734}`, false, 61734},
+		{`{"itemId":"2","positionMillis":61734}`, false, -1}, // another track's: a skip between the reads
+		{`{"itemId":"1","positionMillis":75000}`, false, -1}, // far from the whole seconds
+		{`{"itemId":"1","positionMillis":61734}`, true, -1},  // a room on its own isn't asked
+	} {
+		f.mu.Lock()
+		f.place = c.place
+		f.mu.Unlock()
+		k.Lone = c.lone
+		n := readNow(t.Context(), k, nil, "", true, &slow{}) // as a watcher reads it: a page shows whole seconds
+		if s := stateOf(n); n.Failed || s.Ms != c.ms || s.Elapsed != 61 {
+			t.Errorf("%s (lone %v): ms %d elapsed %d, want %d 61", c.place, c.lone, s.Ms, s.Elapsed, c.ms)
+		}
+	}
+	if got := moveOnMs(61734, 300, 1500*time.Millisecond); got != 63234 {
+		t.Errorf("moved on to %d", got)
+	}
+	if got := moveOnMs(-1, 300, time.Second); got != -1 {
+		t.Errorf("none moved on to %d", got)
+	}
 }
 
 // TestLive follows a room: the page gets its state at once, a change (here the volume) when the room is next asked,
@@ -396,6 +448,85 @@ func TestTVNow(t *testing.T) {
 	}
 }
 
+// TestStarting: a track the speaker is still opening (TRANSITIONING) plays, Pause on its button, but its pages hold
+// the bar where it is: Starting goes with the state; once it plays, not.
+func TestStarting(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	var state atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		service, action, _ := strings.Cut(strings.Trim(r.Header.Get("SOAPACTION"), `"`), "#")
+		out := map[string]string{
+			"GetTransportInfo": "<CurrentTransportState>" + state.Load().(string) + "</CurrentTransportState>",
+			"GetPositionInfo": "<Track>2</Track><TrackMetaData></TrackMetaData><TrackDuration>0:00:30</TrackDuration>" +
+				"<RelTime>0:00:00</RelTime><TrackURI>x-sonos-http:track%3a1%3a5.mp3?sid=31&amp;flags=8232&amp;sn=6</TrackURI>",
+		}[action]
+		rw.Write([]byte(envelope + "<u:" + action + `Response xmlns:u="` + service + `">` + out + "</u:" + action +
+			"Response></s:Body></s:Envelope>"))
+	}))
+	defer srv.Close()
+	host := srv.Listener.Addr().String()
+	g := room{ID: "RINCON_L", Name: "Living Room", Host: host, Own: host}
+	for st, want := range map[string]bool{"TRANSITIONING": true, "PLAYING": false} {
+		state.Store(st)
+		s := stateOf(readNow(t.Context(), g, nil, "Beam Ultra", false, nil))
+		if !s.Playing || s.Starting != want || s.Length != 30 {
+			t.Errorf("%s: playing %v, starting %v, length %d", st, s.Playing, s.Starting, s.Length)
+		}
+		if b, _ := json.Marshal(s); !strings.Contains(string(b), `"starting":`+strconv.FormatBool(want)) {
+			t.Errorf("%s: the page isn't told: %s", st, b)
+		}
+	}
+}
+
+// TestOpens: after a Next or Previous, the read that answers it holds the bar of the track it finds at 0:00, as the
+// speaker says it plays a moment before it opens it; the room is read again eventPause later, evented or not, and
+// the bar moves once a read finds the track playing.
+func TestOpens(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	f := &fakeRoom{state: "PLAYING", elapsed: "0:00:00", volume: "20"}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	host := srv.Listener.Addr().String()
+	h := newHousehold()
+	k := room{ID: "RINCON_K", Name: "Kitchen", Host: host, Own: host, Players: []string{host}}
+	h.topo, h.topoAt = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}}, time.Now()
+	l := newLive(h, pollDefault)
+	w := &watcher{room: k.ID, subs: map[chan []byte]bool{}, evented: true}
+	l.watchers[k.ID] = w
+	l.opens(k.ID)
+	l.poll(w)
+	now := time.Now()
+	if !w.latest.Starting || !stillOpening(w) || !due(w, true, true, now) || l.next(w, now, now) > eventPause {
+		t.Errorf("after Next: starting %v, read again in %v", w.latest.Starting, l.next(w, now, now))
+	}
+	l.mu.Lock()
+	w.latestAt = w.latestAt.Add(-1200 * time.Millisecond) // a page opened a while after that read: held there too
+	l.mu.Unlock()
+	if n, ok := l.known(k.ID, k); !ok || !n.Starting || n.Elapsed != 0 {
+		t.Errorf("a page opened after Next: starting %v at %d s", n.Starting, n.Elapsed)
+	}
+	l.poll(w)                      // the next read: playing, its bar moves
+	w.readAt, w.queueAt = now, now // read lately, its counter too: a look at the interval alone reads nothing
+	if w.latest.Starting || stillOpening(w) || due(w, true, true, now) {
+		t.Errorf("playing: starting %v", w.latest.Starting)
+	}
+	f.mu.Lock()
+	f.state = "TRANSITIONING"
+	f.mu.Unlock()
+	l.poll(w) // a speaker that says it opens the track holds it all the same
+	if !w.latest.Starting || !stillOpening(w) {
+		t.Errorf("opening: starting %v", w.latest.Starting)
+	}
+	// Its events wait for no second since the last read: it's read again eventPause after that.
+	w.kick, w.nudge = make(chan struct{}, 1), make(chan struct{}, 1)
+	w.readAt, w.heardAt, w.pause = time.Now(), time.Now(), eventSettle
+	l.settle(w)
+	if took := time.Since(w.readAt); took < eventPause-50*time.Millisecond || took > eventSettle {
+		t.Errorf("opening: read %v after the last, want about %v", took, eventPause)
+	}
+}
+
 // TestCan: what the buttons may do follows what the speaker takes now: a queue's track every one, the first track
 // Previous by its start; a list not given or empty, every one, as before.
 func TestCan(t *testing.T) {
@@ -685,6 +816,7 @@ func TestLoading(t *testing.T) {
 	}{
 		"playing, no length yet": {liveState{Playing: true}, true},
 		"playing with a length":  {liveState{Playing: true, Length: 200}, false},
+		"still opening":          {liveState{Playing: true, Starting: true, Length: 200}, true},
 		"paused":                 {liveState{}, false},
 		"failed":                 {liveState{Playing: true, Failed: true}, false},
 		"gone":                   {liveState{Playing: true, Gone: true}, false},
@@ -692,5 +824,27 @@ func TestLoading(t *testing.T) {
 		if got := loading(c.s); got != c.want {
 			t.Errorf("%s: loading %v, want %v", name, got, c.want)
 		}
+	}
+}
+
+// TestJoinWhileOpening: a page that starts following a room whose last read found its track still being opened
+// (Starting: playing, not moving yet) gets the place as read, not moved on by the time since: the track hasn't
+// started, as poll and the page count it. known does the same.
+func TestJoinWhileOpening(t *testing.T) {
+	l := newLive(nil, pollDefault)
+	w := &watcher{room: "R", subs: map[chan []byte]bool{}, kick: make(chan struct{}, 1), nudge: make(chan struct{}, 1)}
+	w.latest = liveState{Room: "R", Playing: true, Starting: true, Elapsed: 0, Ms: 0, Length: 200}
+	w.latestAt = time.Now().Add(-1200 * time.Millisecond)
+	w.latestNow = nowPlaying{Room: "R", Playing: true, Starting: true, Length: 200, Ms: 0}
+	w.latestFor = [2]string{"G", "h:1400"}
+	w.evented = true
+	l.watchers["R"] = w
+	ch, done := l.follow("R", time.Time{})
+	defer done()
+	if b := <-ch; !strings.Contains(string(b), `"elapsed":0,"ms":0,`) {
+		t.Errorf("joined while opening: %s", b)
+	}
+	if n, ok := l.known("R", room{ID: "G", Host: "h:1400"}); !ok || n.Elapsed != 0 || n.Ms != 0 {
+		t.Errorf("known while opening: %d s %d ms", n.Elapsed, n.Ms)
 	}
 }

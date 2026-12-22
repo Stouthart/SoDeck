@@ -60,7 +60,7 @@ func TestOrderRecent(t *testing.T) {
 // TestOrderSlots: a Spotify playlist's songs keep their order apart from the other lists of tracks, and Recently added
 // is theirs alone: another list with a cookie that says so reads Custom.
 func TestOrderSlots(t *testing.T) {
-	sp := &server{Kind: kindSpotify, Slug: "spotify"}
+	sp := &server{Kind: kindService, Slug: "spotify", sv: spotifyOf(nil)}
 	for _, c := range []struct {
 		s          *server
 		id, kind   string
@@ -140,7 +140,7 @@ func playlistSongs() []entry {
 		`xmlns="http://www.sonos.com/Services/1.1"><getMetadataResult><index>0</index><count>3</count><total>3</total>` +
 		song("CCC", "Charlie") + song("AAA", "Alpha") + song("BBB", "Bravo") +
 		`</getMetadataResult></getMetadataResponse></s:Body></s:Envelope>`
-	return spotifyPage([]byte(reply), "spotify:playlist:P", 9, 2).Entries
+	return spotifyOf(nil).page([]byte(reply), "spotify:playlist:P", 9, 2).Entries
 }
 
 // refusing is a transport that sends nothing anywhere.
@@ -157,15 +157,15 @@ func linkSpotify(t *testing.T, w *web, levels map[string][]entry) {
 	internet = &http.Client{Transport: refusing{}}
 	t.Cleanup(func() { internet = old })
 	if err := w.st.update(func(s *settings) {
-		s.Spotify = &spotifyLogin{Service: 9, URI: "https://spotify-v5.ws.sonos.com/smapi", Household: "Sonos_H", Device: "D",
+		s.Spotify = &serviceLogin{Service: 9, URI: "https://spotify-v5.ws.sonos.com/smapi", Household: "Sonos_H", Device: "D",
 			Token: "t", Key: "k"}
 	}); err != nil {
 		t.Fatal(err)
 	}
-	w.sp.levels = map[string]spotifyLevel{}
+	w.svcs[0].levels = map[string]serviceLevel{}
 	for id, es := range levels { // short enough to be read whole either way: from its start and from its end alike
-		w.sp.levels[levelKey(id, false)] = spotifyLevel{es: es, at: time.Now()}
-		w.sp.levels[levelKey(id, true)] = spotifyLevel{es: es, at: time.Now()}
+		w.svcs[0].levels[levelKey(id, false)] = serviceLevel{es: es, at: time.Now()}
+		w.svcs[0].levels[levelKey(id, true)] = serviceLevel{es: es, at: time.Now()}
 	}
 }
 
@@ -309,6 +309,35 @@ func TestQueueSongOfPlaylistRecentlyAdded(t *testing.T) {
 	}
 }
 
+// TestPlayAllFromSong: a song's ⋮ Play all is a tap on its row: its whole list, in the order its page showed it,
+// replaces the queue and plays from that song (here Alpha, second in Recently added: Bravo, Alpha, Charlie).
+func TestPlayAllFromSong(t *testing.T) {
+	m := newMoveHouse(t, false)
+	songs := playlistSongs()
+	linkSpotify(t, m.w, map[string][]entry{"spotify:playlist:P": songs})
+	form := url.Values{"src": {"spotify"}, "how": {"replace"}, "track": {"1"}, "n": {"1"}, "id": {songs[1].ID},
+		"level": {"spotify:playlist:P"}, "title": {"Alpha song"}, "list": {"Mix"}, "back": {"/spotify"}}
+	r := httptest.NewRequest(http.MethodPost, "http://192.168.8.147:8788/queue/add", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", "http://192.168.8.147:8788")
+	r.AddCookie(&http.Cookie{Name: "room", Value: m.tgt.ID})
+	r.AddCookie(&http.Cookie{Name: "order-playlist", Value: "recent"})
+	rec := httptest.NewRecorder()
+	m.app.ServeHTTP(rec, r)
+	if note, _ := cookie(rec, "note"); note != "" {
+		t.Fatalf("play all: note %q", note)
+	}
+	settled(m.tgt)
+	m.k.f.mu.Lock()
+	defer m.k.f.mu.Unlock()
+	if want := []string{songs[2].Res.URL, songs[1].Res.URL, songs[0].Res.URL}; !slices.Equal(m.k.f.queue, want) {
+		t.Errorf("queue %v, want the list as shown %v", m.k.f.queue, want)
+	}
+	if !slices.Contains(m.k.f.actions, "Seek 2") {
+		t.Errorf("actions %v: not from Alpha (Seek 2)", m.k.f.actions)
+	}
+}
+
 // longPlaylist is Spotify's service answering for a playlist of total songs, Song 0000 to the last: each page as asked
 // for by its index and count, and no request elsewhere.
 type longPlaylist struct{ total int }
@@ -374,9 +403,9 @@ func TestRecentlyAddedOfALongPlaylist(t *testing.T) {
 	}
 	// Play all queues the newest maxQueue, and a song's ⋮ finds one of the last part.
 	m := newMoveHouse(t, false)
-	m.w.sp.levels = nil
+	m.w.svcs[0].levels = nil
 	if err := m.w.st.update(func(s *settings) {
-		s.Spotify = &spotifyLogin{Service: 9, URI: "https://spotify-v5.ws.sonos.com/smapi", Household: "Sonos_H", Device: "D", Token: "t", Key: "k"}
+		s.Spotify = &serviceLogin{Service: 9, URI: "https://spotify-v5.ws.sonos.com/smapi", Household: "Sonos_H", Device: "D", Token: "t", Key: "k"}
 	}); err != nil {
 		t.Fatal(err)
 	}

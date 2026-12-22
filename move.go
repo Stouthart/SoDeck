@@ -19,20 +19,11 @@ import (
 // track: nothing in either room is changed for it, and the first keeps its queue, stopped, to be played again.
 //
 // Only what Deck can write to another queue moves: tracks of music servers, shared folders and the Music library, and
-// Spotify's, which it queues as the Sonos app does. A track of another music service carries a token Deck has no
-// way to write, so such a queue stays where it is, and is said to.
+// those of the music services Deck reaches (trackOf), which it queues as the Sonos app does. A track of another music
+// service carries a token Deck has no way to write, so such a queue stays where it is, and is said to.
 
-const spotifyScheme = "x-sonos-spotify:"
-
-func queueSpotifyID(rest string) (string, error) {
-	id, _, _ := strings.Cut(rest, "?")
-	return url.PathUnescape(id)
-}
-
-// serviceTrack is a link a speaker opens through a music service other than Spotify.
-func serviceTrack(link string) bool {
-	return strings.HasPrefix(link, "x-sonos") && !strings.HasPrefix(link, spotifyScheme)
-}
+// serviceTrack is a link a speaker opens through a music service.
+func serviceTrack(link string) bool { return strings.HasPrefix(link, "x-sonos") }
 
 // moveCheck is check for a queue to move: it also lets Deck's own file addresses through, which a room on its own holds
 // the files of a shared folder by (requeue turns them back).
@@ -123,14 +114,14 @@ func unshared(r *res) *res {
 	}
 	n := *r
 	n.URL = link
-	if _, kind, ok := strings.Cut(n.ProtocolInfo, ":"); ok {
+	if _, kind, ok := strings.Cut(n.ProtocolInfo, ":"); ok && strings.HasPrefix(link, cifs) {
 		n.ProtocolInfo = "x-file-cifs:" + kind
 	}
 	return &n
 }
 
 // errNoService says why a queue stays: it holds a track of a music service Deck can't queue again.
-var errNoService = errors.New("the queue has tracks of a music service other than Spotify, which only the Sonos app can queue")
+var errNoService = errors.New("the queue has tracks of a music service SoDeck doesn't queue, which only the Sonos app can")
 
 // errDeviceFile says why a queue stays: the track playing is a file of the device that plays it.
 var errDeviceFile = errors.New("the track playing is a song on the device itself")
@@ -144,12 +135,13 @@ func deviceOnly(link string) bool {
 }
 
 // requeue makes the tracks of a queue read in one room the tracks to queue in tgt, whose context ctx is: a room on its
-// own gets each in the form it fetches (anyRate) and a file of Deck's shared folders by Deck's address (ownFiles); a
-// Spotify track is written as the Sonos app queues one. A track with no link Deck vouches for (a server it doesn't
-// know), or that is a file of the device itself (deviceOnly), is left out, but the one playing (k) may not be. slots
-// are the kept tracks' links as the first room has them, each with its place there (first is the place of es[0]), and
-// at is the new number of k.
-func requeue(ctx context.Context, es []entry, first, k int) (out []entry, slots []slot, at int, err error) {
+// own gets each in the form it fetches (anyRate) and a file of Deck's shared folders, or a service's track, by Deck's
+// address (ownFiles); a service's track, of one Deck queues (queues), is written as the Sonos app queues one. A track
+// with no link Deck vouches for (a server it doesn't know), or that is a file of the device itself (deviceOnly), is
+// left out, but the one playing (k) may not be. slots are the kept tracks' links as the first room has them, each
+// with its place there (first is the place of es[0]), and at is the new number of k.
+func requeue(ctx context.Context, es []entry, first, k int, queues func(link string) bool) (out []entry, slots []slot,
+	at int, err error) {
 	at = -1
 	for i, e := range es {
 		own := e.Res != nil && deviceOnly(e.Res.URL)
@@ -162,18 +154,18 @@ func requeue(ctx context.Context, es []entry, first, k int) (out []entry, slots 
 			}
 			continue
 		}
-		if serviceTrack(e.Res.URL) {
+		if serviceTrack(e.Res.URL) && !queues(e.Res.URL) {
 			return nil, nil, -1, errNoService
 		}
-		held := e.Res.URL                                                // as the first room has it
-		e.Res, e.Top = unshared(e.Res), unshared(e.Top)                  // Top is what anyRate gives a room on its own: not the old address back
-		if rest, ok := strings.CutPrefix(e.Res.URL, spotifyScheme); ok { // its id: the link's, unescaped
-			id, err := queueSpotifyID(rest)
-			if err != nil || id == "" {
-				return nil, nil, -1, errors.New("a Spotify track with no id")
+		held := e.Res.URL                               // as the first room has it
+		e.Res, e.Top = unshared(e.Res), unshared(e.Top) // Top is what anyRate gives a room on its own: not the old address back
+		if serviceTrack(e.Res.URL) {                    // its id: the link's, unescaped
+			id, ok := linkID(e.Res.URL)
+			if !ok {
+				return nil, nil, -1, errors.New("a music service's track with no id")
 			}
 			r := *e.Res
-			r.ProtocolInfo = spotifyProtocol
+			r.ProtocolInfo = linkProtocol(r.URL)
 			e.Res, e.ID = &r, id
 		}
 		if i == k {
@@ -201,7 +193,7 @@ func moveMusic(ctx context.Context, src, tgt room, es []entry, slots []slot, k i
 		defer func() {
 			if err != nil && stopped { // it didn't start over there: back where it was
 				if _, resumeErr := avt(context.WithoutCancel(ctx), src.Host, "Play", "<Speed>1</Speed>"); resumeErr != nil {
-					log.Printf("move from %s: couldn't resume: %v", src.Name, resumeErr)
+					log.Printf("move from %q: couldn't resume: %v", src.Name, resumeErr)
 				}
 			}
 		}()
@@ -259,7 +251,7 @@ func moveMusic(ctx context.Context, src, tgt room, es []entry, slots []slot, k i
 		if late {
 			untilPlaying(ctx, tgt)
 			if err := seek(ctx, tgt, rel); err != nil {
-				log.Printf("move to %s: not at %s: %v", tgt.Name, hms(rel), err)
+				log.Printf("move to %q: not at %q: %v", tgt.Name, hms(rel), err)
 			}
 		}
 		return nil
@@ -334,7 +326,7 @@ func (w *web) move(rw http.ResponseWriter, r *http.Request) {
 	ctxS := w.forRoom(r.Context(), r, src)
 	isQueued, err := queued(ctxS, src)
 	if err != nil {
-		fail(rw, r, src.Name+" didn't answer: "+err.Error()+".")
+		fail(rw, r, noAnswer(src.Name, err))
 		return
 	}
 	if !isQueued {
@@ -343,13 +335,13 @@ func (w *web) move(rw http.ResponseWriter, r *http.Request) {
 	}
 	pos, err := avt(ctxS, src.Host, "GetPositionInfo", "", "Track", "TrackURI")
 	if err != nil {
-		fail(rw, r, src.Name+" didn't answer: "+err.Error()+".")
+		fail(rw, r, noAnswer(src.Name, err))
 		return
 	}
 	num, _ := strconv.Atoi(pos[0])
 	es, first, err := readQueue(ctxS, src, moveCheck(queueCheck(src, w.h.known)), num)
 	if err != nil {
-		fail(rw, r, src.Name+" didn't answer: "+err.Error()+".")
+		fail(rw, r, noAnswer(src.Name, err))
 		return
 	}
 	slots := make([]slot, len(es))
@@ -365,7 +357,7 @@ func (w *web) move(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := w.forRoom(context.WithoutCancel(r.Context()), r, tgt) // the queue fills on after the answer
-	moved, slots, k, err := requeue(ctx, es, first, k)
+	moved, slots, k, err := requeue(ctx, es, first, k, func(link string) bool { return w.trackOf(link) != nil })
 	if errors.Is(err, errDeviceFile) {
 		fail(rw, r, "Not moved: that song is only available on "+src.Name+".")
 		return
@@ -387,7 +379,7 @@ func (w *web) move(rw http.ResponseWriter, r *http.Request) {
 		m = &md
 	}
 	if err := moveMusic(ctx, src, tgt, moved, slots, k, m, wanted); err != nil {
-		log.Printf("move from %s to %s: %v", src.Name, tgt.Name, err)
+		log.Printf("move from %q to %q: %v", src.Name, tgt.Name, err)
 		fail(rw, r, refused(tgt, "take", "it", err))
 		return
 	}
@@ -401,7 +393,7 @@ func (w *web) move(rw http.ResponseWriter, r *http.Request) {
 		if i := slices.IndexFunc(snap.Topo.Rooms, func(x room) bool { return x.ID == chosen }); i >= 0 {
 			x := snap.Topo.Rooms[i]
 			if err := leave(ctx, x); err != nil {
-				log.Printf("move from %s: leaving the group: %v", src.Name, err)
+				log.Printf("move from %q: leaving the group: %v", src.Name, err)
 			} else {
 				w.h.settle(ctx, x.Own, x.ID, []string{x.ID})
 			}

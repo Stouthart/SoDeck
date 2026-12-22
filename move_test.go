@@ -413,7 +413,7 @@ func TestMoveRefused(t *testing.T) {
 		{"no queue", func(m *moveHouse) { m.s.uri = "x-sonos-htastream:RINCON_L:spdif" }, "RINCON_K", false, "plays no queue"},
 		{"another service", func(m *moveHouse) {
 			m.s.queue[2] = qItem{"x-sonos-http:song%3a1.mp4?sid=204&flags=8224&sn=2", "sonos.com-http:*:audio/mp4:*", 0}
-		}, "RINCON_K", false, "Not moved: the queue has tracks of a music service other than Spotify"},
+		}, "RINCON_K", false, "Not moved: the queue has tracks of a music service SoDeck doesn't queue"},
 		{"above 48 kHz", func(m *moveHouse) { m.s.queue[1].hz = 96000 }, "RINCON_K", false, "Kitchen plays up to 48 kHz"},
 		{"Spotify to a room on its own", func(m *moveHouse) {
 			m.s.queue[0], m.s.queue[2] = m.s.queue[1], m.s.queue[1]
@@ -546,6 +546,9 @@ func TestPlayingAt(t *testing.T) {
 	}
 }
 
+// spotifyQueues: Deck queues Spotify's tracks, as when Qobuz isn't linked.
+func spotifyQueues(link string) bool { return strings.HasPrefix(link, "x-sonos-spotify:") }
+
 // TestRequeue: a Spotify track gets its id and protocol back from its link, a track with no link is left out, but not
 // the one playing, and a track of another service stops the move.
 func TestRequeue(t *testing.T) {
@@ -554,7 +557,7 @@ func TestRequeue(t *testing.T) {
 		{ID: "Q:0/2", Title: "B"},
 		{ID: "Q:0/3", Title: "C", Res: &res{URL: nasC}},
 	}
-	out, slots, at, err := requeue(t.Context(), es, 10, 2)
+	out, slots, at, err := requeue(t.Context(), es, 10, 2, spotifyQueues)
 	if err != nil || len(out) != 2 || at != 1 || out[0].ID != "spotify:track:ABC" || out[0].Res.ProtocolInfo != spotifyProtocol ||
 		slots[1] != (slot{nasC, 12}) || slots[0].place != 10 {
 		t.Errorf("%+v %v %d %v", out, slots, at, err)
@@ -562,23 +565,23 @@ func TestRequeue(t *testing.T) {
 	if es[0].Res.ProtocolInfo != "x" {
 		t.Error("the queue as read was changed")
 	}
-	if _, _, _, err := requeue(t.Context(), es, 0, 1); err == nil {
+	if _, _, _, err := requeue(t.Context(), es, 0, 1, spotifyQueues); err == nil {
 		t.Error("the track playing has no link, and it moves")
 	}
 	es[2].Res.URL = "x-sonosapi-hls-static:album%3a1?sid=2"
-	if _, _, _, err := requeue(t.Context(), es, 0, 0); err != errNoService {
+	if _, _, _, err := requeue(t.Context(), es, 0, 0, spotifyQueues); err != errNoService {
 		t.Errorf("a track of another service: %v", err)
 	}
 	// A file of the device itself stays behind, and the track playing may not be one.
 	es[2].Res.URL = phoneFile
-	if out, _, at, err := requeue(t.Context(), es, 0, 0); err != nil || len(out) != 1 || at != 0 {
+	if out, _, at, err := requeue(t.Context(), es, 0, 0, spotifyQueues); err != nil || len(out) != 1 || at != 0 {
 		t.Errorf("a song on the device itself, not playing: %+v %d %v", out, at, err)
 	}
-	if _, _, _, err := requeue(t.Context(), es, 0, 2); !errors.Is(err, errDeviceFile) {
+	if _, _, _, err := requeue(t.Context(), es, 0, 2, spotifyQueues); !errors.Is(err, errDeviceFile) {
 		t.Errorf("a song on the device itself, playing: %v", err)
 	}
 	es[2].Res.URL = "file:///sdcard/Music/c.mp3"
-	if _, _, _, err := requeue(t.Context(), es, 0, 2); !errors.Is(err, errDeviceFile) {
+	if _, _, _, err := requeue(t.Context(), es, 0, 2, spotifyQueues); !errors.Is(err, errDeviceFile) {
 		t.Errorf("a file by its path: %v", err)
 	}
 }

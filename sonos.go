@@ -235,6 +235,7 @@ type nowPlaying struct {
 	Failed          bool  // the room didn't answer
 	err             error // why not, for the household's own count (heard)
 	Playing         bool
+	Starting        bool // still opening the track (TRANSITIONING): playing, but not moving yet
 	Title, By       string
 	Album           string
 	Cover           string // a device URL, through /art
@@ -246,6 +247,7 @@ type nowPlaying struct {
 	OutputDry       string // and how many times it ran out of sound in this track, "2 underruns"; "" for none (loneDry)
 	PlayFailed      bool   // a room on its own couldn't play its track: Format says so (loneFailed), in the warning color
 	Elapsed, Length int
+	Ms              int    // the place to the millisecond, as the speaker's newer API tells it (apiPosition); -1 where it doesn't
 	Index           int    // its place in the queue, from 1
 	Key             string // the track in short (trackKeys), by which a list of tracks knows it; "" for none
 	Sleep           int    // the sleep timer's minutes to go, a started one counted (full); 0 for none, -1 unread
@@ -388,14 +390,11 @@ func (k *slow) read(ctx context.Context, g room, key string, now *nowPlaying) ma
 	return k.acts
 }
 
-// spotifyColons spells out the colons of a Spotify link, as spotify%3atrack%3a….
-var spotifyColons = strings.NewReplacer("%3a", ":", "%3A", ":")
-
 // readNow asks g's coordinator what plays: the play state and the position side by side, then a radio stream's
 // station once per stream. names are the servers' names by address, for the source line; model is the room's.
 // kept, a watcher's, spares it the play mode and the transport actions while they hold; nil: asked with the rest.
 func readNow(ctx context.Context, g room, names map[string]string, model string, full bool, kept *slow) nowPlaying {
-	now := nowPlaying{Room: g.Name, Can: canAll, Sleep: -1}
+	now := nowPlaying{Room: g.Name, Can: canAll, Sleep: -1, Ms: -1}
 	var state, status string
 	var stateErr error
 	var acts map[string]bool
@@ -403,6 +402,12 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 	wg.Go(func() { state, status, stateErr = transportInfo(ctx, g) })
 	wg.Go(func() { now.Volume = volume(ctx, g) })
 	wg.Go(func() { now.Muted = muted(ctx, g) })
+	var ms int
+	var msItem string
+	var msOK bool
+	if !g.Lone && kept != nil { // a Sonos room's, for its stream (a page shows whole seconds): to the millisecond
+		wg.Go(func() { ms, msItem, msOK = apiPosition(ctx, g.Host) })
+	}
 	if full && kept == nil {
 		wg.Go(func() { // the TV or line-in may not answer it: the rest still shows
 			m, err := readMode(ctx, g)
@@ -422,13 +427,18 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 	if full && kept != nil {
 		acts = kept.read(ctx, g, state+"\x00"+pos[0]+"\x00"+pos[4], &now)
 	}
-	now.Playing = state == "PLAYING" || state == "TRANSITIONING"
+	now.Playing, now.Starting = state == "PLAYING" || state == "TRANSITIONING", state == "TRANSITIONING"
 	now.Index, _ = strconv.Atoi(pos[0])
 	now.Elapsed, now.Length = seconds(pos[3]), seconds(pos[2])
 	uri := pos[4]
 	kind := sourceOf(uri, model)
 	if !fromQueue(kind, uri) {
 		now.Index = 0 // its place in the queue says nothing: the queue's page marks none
+	}
+	// The exact place, where it's the same track's (its queue item) and agrees with the whole seconds, as the two are
+	// read side by side: a skip between them leaves the whole seconds alone.
+	if d := ms - now.Elapsed*1000; msOK && (now.Index == 0 || msItem == strconv.Itoa(now.Index)) && d > -1000 && d < 2000 {
+		now.Ms = ms
 	}
 	t, hasTrack := parseTrack(pos[1])
 	// A track from a service's queue (Spotify's, Qobuz's) or the music library has no rate in its details: Now Playing
@@ -530,7 +540,7 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 // "" with neither. A page marks the track that plays among those it lists by the first, else by the second when one
 // row alone has it (markPlaying, the script's markTracks), with no address on it. By its address: a queue keeps the
 // one a list of tracks has for it; a space and its %20 are one, as Deck queues the second for the first (enqueue),
-// and a Spotify track goes by its id alone, whatever service and account numbers its link carries. By what it's
+// and a service's track goes by its id alone, whatever service and account numbers its link carries. By what it's
 // called: a server may give one track another address each time it's asked, as FireStream does, and the speaker has
 // the names Deck queued it with. Either part is empty when there's nothing to make it of.
 func trackKeys(uri, title, artist, album string) string {
@@ -541,9 +551,8 @@ func trackKeys(uri, title, artist, album string) string {
 	}
 	var addr, names string
 	if uri != "" {
-		if rest, ok := strings.CutPrefix(uri, "x-sonos-spotify:"); ok {
-			uri, _, _ = strings.Cut(rest, "?")
-			uri = spotifyColons.Replace(uri)
+		if id, ok := linkID(uri); ok {
+			uri = id
 		}
 		addr = short(strings.ReplaceAll(uri, "%20", " "))
 	}

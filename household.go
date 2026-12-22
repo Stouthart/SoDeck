@@ -40,7 +40,7 @@ const (
 	kindServer sourceKind = iota
 	kindLibrary
 	kindFavorites
-	kindSpotify
+	kindService
 )
 
 // server is a source to browse: a UPnP media server, or the household's music library or favorites, which a player
@@ -51,7 +51,8 @@ type server struct {
 	Host, Control      string
 	Icon               string
 	UDN                string
-	own                string // the name the device gives itself, which Name is numbered from (nameServers)
+	own                string        // the name the device gives itself, which Name is numbered from (nameServers)
+	sv                 *musicService // a music service's own
 }
 
 // base is the name the device gives itself.
@@ -118,7 +119,7 @@ type household struct {
 	titles  map[string]node // a source's slug, NUL, a container's id → what browsing has seen, for the trail (titleMu)
 	favs    favs            // what the heart knows of the favorites
 	svc     services        // the music services' names
-	sp      *spotify        // Spotify, a source while linked
+	svcs    []*musicService // the music services, each a source while linked
 
 	// moved, when set, is told when the household is read from another player (events.go follows it); evented says
 	// whether that player tells of each change to the grouping, so a page needn't read it as often (topoSafe). Both
@@ -187,7 +188,7 @@ func (h *household) heard(g room, err error) {
 	}
 	if len(kept) < len(h.lone) {
 		h.lone = kept
-		log.Printf("%s is off: %v", g.Name, err)
+		log.Printf("%q is off: %v", g.Name, err)
 	}
 }
 
@@ -299,7 +300,7 @@ func (h *household) announced(ctx context.Context, n ssdpNotice) bool {
 		if i < 0 {
 			return false
 		}
-		log.Printf("%s is off: it said so", h.lone[i].Name)
+		log.Printf("%q is off: it said so", h.lone[i].Name)
 		h.keepAnnounced(slices.Delete(slices.Clone(h.lone), i, i+1), nil)
 		return true
 	}
@@ -316,7 +317,7 @@ func (h *household) announced(ctx context.Context, n ssdpNotice) bool {
 	slices.SortFunc(lone, func(a, b room) int { return cmp.Compare(a.Own, b.Own) }) // as a search orders them
 	h.keepAnnounced(lone, models)
 	delete(h.silent, r.ID)
-	log.Printf("%s is on: it said so", r.Name)
+	log.Printf("%q is on: it said so", r.Name)
 	return true
 }
 
@@ -727,7 +728,7 @@ func readLone(ctx context.Context, host string) (room, error) {
 // own that no page of Deck's has.
 func nameServers(servers []*server) {
 	slugs := map[string]bool{"": true, "now": true, "rooms": true, "settings": true, "art": true, "file": true, "static": true,
-		"room": true, "refresh": true, "view": true, "queue": true, "logo": true, "events": true, "spotify": true}
+		"room": true, "refresh": true, "view": true, "queue": true, "logo": true, "events": true, "spotify": true, "qobuz": true}
 	seen := map[string]int{}
 	for _, s := range servers {
 		s.own = s.base()
@@ -965,7 +966,7 @@ type snapshot struct {
 	Favorites *server
 	Names     map[string]string // the servers' names by address
 	Scanned   bool
-	Player    string // the household's player, "ip:port": Spotify learns the household's account there
+	Player    string // the household's player, "ip:port": a service learns the household's account there
 	Update    bool   // a software update waits (readUpdate)
 }
 
@@ -973,7 +974,12 @@ type snapshot struct {
 // with its own limit (lanDeadline): a caller waits for it up to wait, then goes on with the grouping as it was, and the
 // read ends for the next one. A caller's ctx ending ends its wait alone.
 func (h *household) snapshot(ctx context.Context, wait time.Duration) snapshot {
-	linked := h.sp != nil && h.sp.linked() // before h.mu: its lock is held across a write of the settings
+	var linked []*musicService // before h.mu: a service's lock is held across a write of the settings
+	for _, sv := range h.svcs {
+		if sv.linked() {
+			linked = append(linked, sv)
+		}
+	}
 	h.mu.Lock()
 	age := topoAge
 	if h.evented != nil && h.player != "" && h.evented(h.player) {
@@ -997,8 +1003,9 @@ func (h *household) snapshot(ctx context.Context, wait time.Duration) snapshot {
 	defer h.mu.RUnlock()
 	s := snapshot{Topo: h.topo.with(h.lone), Models: h.models, Servers: h.servers, Favorites: h.favorites,
 		Names: map[string]string{}, Scanned: !h.scanned.IsZero(), Player: h.player, Update: h.update}
-	if linked { // after the servers and the music library
-		s.Servers = append(s.Servers[:len(s.Servers):len(s.Servers)], &server{Slug: "spotify", Name: spotifyName, Kind: kindSpotify})
+	s.Servers = s.Servers[:len(s.Servers):len(s.Servers)] // the services after the servers and the music library
+	for _, sv := range linked {
+		s.Servers = append(s.Servers, &server{Slug: sv.slug, Name: sv.name, Kind: kindService, sv: sv})
 	}
 	for _, sv := range h.servers {
 		if sv.Kind == kindServer {

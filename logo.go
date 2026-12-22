@@ -47,8 +47,17 @@ var logoName = regexp.MustCompile(`^logo(-[0-9a-f]{16})?\.(png|jpg|webp|svg)$`)
 // settings are kept in settings.json in the data folder, sealed (seal.go). (Its logo's name and Show or Hide, from
 // before, are left out when it's read, and gone when it's written next.)
 type settings struct {
-	Spotify *spotifyLogin `json:"spotify,omitempty"` // Deck's Spotify sign-in, the household's (see spotify.go)
+	Spotify *serviceLogin `json:"spotify,omitempty"` // Deck's sign-ins to the music services, the household's
+	Qobuz   *serviceLogin `json:"qobuz,omitempty"`   // (see service.go)
 	ArtKey  string        `json:"artKey,omitempty"`  // signs the cover addresses in Deck's pages (artPath)
+}
+
+// login is where s keeps the sign-in of the service slug names.
+func (s *settings) login(slug string) **serviceLogin {
+	if slug == "qobuz" {
+		return &s.Qobuz
+	}
+	return &s.Spotify
 }
 
 // logoInfo is the logo as the pages show it: its file, and its type, size and hash, read from the image.
@@ -76,7 +85,7 @@ type store struct {
 // there is none and the settings aren't sealed already; settings from before the sealing are read as they are and
 // sealed at once. A settings file that isn't one, as an empty one a power cut left, or a sealed one whose key is gone
 // or isn't its key, doesn't keep Deck from starting: it's set aside as settings.json.bad, said in the log, and the
-// defaults serve (Spotify is to be linked again, or the key put back and the file renamed). A key that can't be used
+// defaults serve (a service is to be linked again, or the key put back and the file renamed). A key that can't be used
 // as it is, as one others can read, does keep it: that's for its owner to put right.
 func openStore(dir, keyFile string) (*store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -347,7 +356,7 @@ func (st *store) removeLogo() error {
 
 // logoHidden is the device's Show or Hide for the logo: hidden while its cookie says so; shown, the default, without.
 func logoHidden(r *http.Request) bool {
-	c, err := r.Cookie("logo")
+	c, err := choiceOf(r, "logo")
 	return err == nil && c.Value == "hide"
 }
 
@@ -565,12 +574,14 @@ func wholeImage(t string, b []byte) bool {
 
 // uploadLogo takes the logo sent with Settings' form, shows it on this device, and goes back.
 func (w *web) uploadLogo(rw http.ResponseWriter, r *http.Request) {
+	// The form is read no further than a logo may be, and not at all while another is on its way.
+	r.Body = http.MaxBytesReader(rw, r.Body, maxLogo+64<<10) // the form around it
 	if !w.uploading.TryLock() {
+		r.Form = r.URL.Query() // its way back is in the address (the form's action): the upload isn't read at all
 		fail(rw, r, "Another logo is on its way: try again in a moment.")
 		return
 	}
 	defer w.uploading.Unlock()
-	r.Body = http.MaxBytesReader(rw, r.Body, maxLogo+64<<10) // the form around it
 	f, _, err := r.FormFile("logo")
 	if err != nil {
 		fail(rw, r, "No logo came with the form, or it's bigger than 2 MB.")

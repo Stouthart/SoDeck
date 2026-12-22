@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-// The cover cache, without a database: a cover's address on Deck is /art?u=<its address on a device, or on Spotify's
+// The cover cache, without a database: a cover's address on Deck is /art?u=<its address on a device, or on a service's
 // image servers>. The first time a browser asks for one, Deck fetches it, keeps a copy in the data folder's covers
 // folder, and sends it; from then on any device gets the copy, and the speaker or server isn't asked again. So a
 // speaker, whose main work is playing, makes each cover once, rather than for every device every day. At most coverJobs
@@ -42,7 +42,7 @@ const (
 	coverPerDevice = 2
 	coverFade      = 5 * time.Minute           // a device's average this old is forgotten: one slow then gets a fresh try
 	coverFloor     = 1e9                       // 1 GB, as -covers counts it
-	coverLimit     = "1GB"                     // -covers: about 7,000 covers of 140 kB
+	coverLimit     = "2GB"                     // -covers: about 9,000 covers of 230 kB, Spotify's and Qobuz's among them
 	coverCache     = "public, max-age=2592000" // a browser keeps a cover as long as Deck keeps its copy
 )
 
@@ -556,16 +556,20 @@ func (cv *covers) run(ctx context.Context) {
 }
 
 // info is what Settings says of the copies, and its color: good while they're kept, warn while the drive is too
-// full for new ones; none with -covers 0.
+// full for new ones, or while the copies take 90% of the limit, as the oldest then go before their 30 days
+// (-covers is too small); none with -covers 0.
 func (cv *covers) info() (string, string) {
 	cv.mu.Lock()
 	defer cv.mu.Unlock()
 	if cv.limit <= 0 {
-		return "No copies kept: -covers is 0", ""
+		return "Covers aren't kept (-covers 0)", ""
 	}
-	s := plural(len(cv.have), "cover", "covers") + " kept · " + decimal(cv.bytes) + " of " + decimal(cv.limit)
+	s := plural(len(cv.have), "cover", "covers") + " · " + decimal(cv.bytes) + " of " + decimal(cv.limit) + " used"
 	if !cv.room() {
-		return s + " · less than " + decimal(int64(cv.floor)) + " free on the drive: new covers aren't kept", "warn"
+		return s + " · drive almost full (less than " + decimal(int64(cv.floor)) + " free): new covers aren't saved", "warn"
+	}
+	if cv.bytes >= cv.limit/10*9 {
+		return s + " · almost full: older covers are removed early, a larger -covers keeps more", "warn"
 	}
 	return s, "good"
 }
@@ -574,7 +578,7 @@ func (cv *covers) info() (string, string) {
 func decimal(n int64) string {
 	switch {
 	case n >= 1e9:
-		return strconv.FormatFloat(float64(n)/1e9, 'f', -1, 64) + " GB"
+		return strconv.FormatFloat(float64(n/1e8)/10, 'f', -1, 64) + " GB"
 	case n >= 1e6:
 		return strconv.FormatFloat(float64(n/1e5)/10, 'f', -1, 64) + " MB"
 	case n >= 1e3:

@@ -29,7 +29,7 @@ func TestSharingRefresh(t *testing.T) {
 	w := &web{shareFrom: []string{conf}}
 	r := httptest.NewRequest("GET", "http://deck.home.example.com/now", nil)
 	lone := room{Lone: true}
-	if w.sharing() != nil || w.forRoom(context.Background(), r, lone).Value(fileKey{}) != nil {
+	if f, _ := w.forRoom(context.Background(), r, lone).Value(fileKey{}).(*fileLinks); w.sharing() != nil || f == nil || f.sh != nil {
 		t.Fatal("shares with no settings")
 	}
 	write("[global]\n[podcasts]\n\tpath = /mnt/usb/podcasts\n")
@@ -59,7 +59,7 @@ func TestSharingRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.shareRead = time.Time{}
-	if w.forRoom(context.Background(), r, lone).Value(fileKey{}) != nil {
+	if f, _ := w.forRoom(context.Background(), r, lone).Value(fileKey{}).(*fileLinks); f == nil || f.sh != nil {
 		t.Error("removed shares still available")
 	}
 }

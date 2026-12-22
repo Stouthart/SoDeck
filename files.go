@@ -19,7 +19,9 @@ import (
 // A Music library track is a file on a shared folder, which a speaker opens itself (x-file-cifs://host/share/path).
 // A room on its own fetches web addresses alone. Where Deck runs on the machine that shares the folder, it hands
 // such a room the file itself: an address of its own (/file), signed as a cover's is, for a file in a folder that
-// machine's file sharing names. Nothing is set for it: the folders are read from the file sharing's own settings.
+// machine's file sharing names. Nothing is set for it: the folders are read from the file sharing's own settings. A
+// track of a linked music service whose links are x-sonos-http (Qobuz's) gets such an address too, which sends the
+// room on to the address the service gives for it.
 
 const cifs = "x-file-cifs://"
 
@@ -125,18 +127,19 @@ func (s *shares) file(link string) (string, bool) {
 // fileSign is a file link's signature in its address: the covers' key, for another kind of address.
 func fileSign(link string) string { return artSign("file\x00" + link) }
 
-// fileLinks hand a room on its own the files of this machine's shared folders: base is Deck's own address as the
-// page that asked reached it, which the room fetches from.
+// fileLinks hand a room on its own the files of this machine's shared folders, and the tracks of a service it fetches
+// through Deck (stream): base is Deck's own address as the page that asked reached it, which the room fetches from.
 type fileLinks struct {
-	base string
-	sh   *shares
+	base   string
+	sh     *shares
+	stream func(link string) bool
 }
 
 type fileKey struct{}
 
-// of is Deck's own address for a track's link, when Deck can hand its file out.
+// of is Deck's own address for a track's link, when Deck can hand its file out, or the service's.
 func (f *fileLinks) of(link string) (string, bool) {
-	if _, ok := f.sh.file(link); !ok {
+	if _, ok := f.sh.file(link); !ok && (f.stream == nil || !f.stream(link)) {
 		return "", false
 	}
 	return f.base + "/file?u=" + url.QueryEscape(link) + "&s=" + fileSign(link), true
@@ -158,25 +161,21 @@ func (w *web) sharing() *shares {
 }
 
 // forRoom is ctx for a request of r's about g: a room on its own plays any rate (roomContext), and gets this
-// machine's files by Deck's own address, where it shares any.
+// machine's files, where it shares any, and a service's tracks by Deck's own address.
 func (w *web) forRoom(ctx context.Context, r *http.Request, g room) context.Context {
 	ctx = roomContext(ctx, g)
 	if !g.Lone {
-		return ctx
-	}
-	sh := w.sharing()
-	if sh == nil {
 		return ctx
 	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	return context.WithValue(ctx, fileKey{}, &fileLinks{base: scheme + "://" + r.Host, sh: sh})
+	return context.WithValue(ctx, fileKey{}, &fileLinks{base: scheme + "://" + r.Host, sh: w.sharing(), stream: w.fetched})
 }
 
-// shareLink is the share link behind one of Deck's own file addresses (fileLinks.of), as a speaker opens it: only for
-// an address Deck made, which its signature says.
+// shareLink is the share or service link behind one of Deck's own file addresses (fileLinks.of), as a speaker opens
+// it: only for an address Deck made, which its signature says.
 func shareLink(raw string) (string, bool) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Path != "/file" || u.Scheme != "http" && u.Scheme != "https" {
@@ -184,7 +183,8 @@ func shareLink(raw string) (string, bool) {
 	}
 	q := u.Query()
 	link := q.Get("u")
-	if !strings.HasPrefix(link, cifs) || !hmac.Equal([]byte(q.Get("s")), []byte(fileSign(link))) {
+	if !strings.HasPrefix(link, cifs) && !strings.HasPrefix(link, "x-sonos-http:") ||
+		!hmac.Equal([]byte(q.Get("s")), []byte(fileSign(link))) {
 		return "", false
 	}
 	return link, true
@@ -229,11 +229,25 @@ var (
 
 // file hands out a file of this machine's shared folders, by an address Deck itself made (fileLinks): whole or from
 // a place in it, as a player asks. A link that leads out of its folder, as over a link in it, isn't followed (root).
-// At most fileStreams at once (503 past them), each let go once the player has taken nothing for fileIdle.
+// At most fileStreams at once (503 past them), each let go once the player has taken nothing for fileIdle. A
+// service's track is sent on to the address the service gives for it (stream), in the quality the room asks
+// (X-Deck-Quality, inQuality), else in the service's own.
 func (w *web) file(rw http.ResponseWriter, r *http.Request) {
 	link := r.URL.Query().Get("u")
 	if !hmac.Equal([]byte(r.URL.Query().Get("s")), []byte(fileSign(link))) { // an address Deck didn't hand out
 		http.NotFound(rw, r)
+		return
+	}
+	if sv := w.trackOf(link); sv != nil && sv.http {
+		id, _ := linkID(link)
+		u, err := sv.stream(r.Context(), inQuality(id, r.Header.Get("X-Deck-Quality")))
+		if err != nil {
+			log.Printf("%s for a room on its own: %v", sv.name, err)
+			http.Error(rw, sv.name+" gave no address for it.", http.StatusBadGateway)
+			return
+		}
+		rw.Header().Set("Cache-Control", "no-store")
+		http.Redirect(rw, r, u, http.StatusFound)
 		return
 	}
 	select {

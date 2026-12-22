@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // TestHomeNets: of a machine's interface addresses only the private and link-local networks count as the home
@@ -133,5 +134,72 @@ func TestPrevious(t *testing.T) {
 		if (err != nil) != tc.err || tc.err && upnpCode(err) != noTrack {
 			t.Errorf("%s: error %v, want one: %v", tc.name, err, tc.err)
 		}
+	}
+}
+
+// TestBusySpeaker: a speaker answers nothing else while it looks tracks up at a service (a call of lanLookup's, as a
+// Qobuz playlist taken in whole): another call to it waits for that one to end, rather than meet it under way.
+func TestBusySpeaker(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	var mu sync.Mutex
+	adding, overlapped := false, false
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		service, action, _ := strings.Cut(strings.Trim(r.Header.Get("SOAPACTION"), `"`), "#")
+		out := ""
+		if action == "AddURIToQueue" {
+			mu.Lock()
+			adding = true
+			mu.Unlock()
+			<-release
+			mu.Lock()
+			adding = false
+			mu.Unlock()
+			out = "<FirstTrackNumberEnqueued>1</FirstTrackNumberEnqueued>"
+		} else {
+			mu.Lock()
+			overlapped = overlapped || adding
+			mu.Unlock()
+			out = "<CurrentTransportState>PLAYING</CurrentTransportState>"
+		}
+		rw.Write([]byte(envelope + "<u:" + action + `Response xmlns:u="` + service + `">` + out + "</u:" + action +
+			"Response></s:Body></s:Envelope>"))
+	}))
+	defer srv.Close()
+	host := srv.Listener.Addr().String()
+	added := make(chan error, 1)
+	go func() {
+		_, err := avtSlow(t.Context(), host, "AddURIToQueue", "", "FirstTrackNumberEnqueued")
+		added <- err
+	}()
+	for { // the slow call is under way
+		mu.Lock()
+		a := adding
+		mu.Unlock()
+		if a {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	read := make(chan error, 1)
+	go func() {
+		_, err := avt(t.Context(), host, "GetTransportInfo", "", "CurrentTransportState")
+		read <- err
+	}()
+	select {
+	case err := <-read:
+		t.Fatalf("read while the speaker was busy: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	if err := <-added; err != nil {
+		t.Errorf("add: %v", err)
+	}
+	if err := <-read; err != nil || overlapped {
+		t.Errorf("read after: %v, overlapped %v", err, overlapped)
+	}
+	if err := busy.wait(t.Context(), host); err != nil || len(busy.calls) != 0 {
+		t.Errorf("calls left under way: %v, %d", err, len(busy.calls))
 	}
 }

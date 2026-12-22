@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -33,42 +34,70 @@ const (
 )
 
 // favKey is what a favorite plays, to match what plays now with: a station by itself, as its link's flags change;
-// a Spotify track by its id, its escapes in small letters, as Deck queues it, or in capitals, as the Sonos app saves
-// it; else the link.
+// a service's track, album or playlist by its id, its escapes in small letters, as Deck queues it, or in capitals, as
+// the Sonos app saves it, and its service, as two services may have the same id; a Music library album by itself,
+// whichever speaker's link it is; else the link.
 func favKey(uri string) string {
 	switch {
 	case strings.HasPrefix(uri, "x-sonosapi-stream:"):
 		k, _, _ := strings.Cut(uri, "?")
 		return k
-	case strings.HasPrefix(uri, "x-sonos-spotify:"):
+	case strings.HasPrefix(uri, "x-sonos-spotify:"), strings.HasPrefix(uri, "x-sonos-http:"),
+		strings.HasPrefix(uri, "x-rincon-cpcontainer:"):
 		k, _, _ := strings.Cut(uri, "?")
-		return strings.ReplaceAll(k, "%3A", "%3a")
+		k = strings.ReplaceAll(k, "%3A", "%3a")
+		if m := sidRE.FindStringSubmatch(uri); m != nil {
+			k += "?sid=" + m[1]
+		}
+		return k
+	case strings.HasPrefix(uri, "x-rincon-playlist:"):
+		_, k, _ := strings.Cut(uri, "#")
+		return "x-rincon-playlist:#" + k
 	}
 	return uri
 }
 
-// spotifyTag is a Spotify favorite's service tag, with the household's account: SA_RINCON2311_X_#Svc2311-cc4aaf16-Token.
-var spotifyTag = regexp.MustCompile(`SA_RINCON(\d+)_X_#Svc(\d+)-([0-9A-Za-z]+)-Token`)
+// favID is a favorite's id, FV:2/<n>: DestroyObject takes anything, so nothing else goes to it.
+var favID = regexp.MustCompile(`^FV:2/\d{1,9}$`)
 
-// spotifyFav is a Spotify track from the queue, x-sonos-spotify:spotify%3atrack%3a<id>?sid=<service>…, as the Sonos
-// app saves one: the link with its escapes in capitals, Sonos's id for the track (10032028 and its id) as its own
-// parent, the service's tag with the household's account, and "Spotify" as its line; art, its cover. Not Spotify
-// Connect, which has no track link. Else "".
-func spotifyFav(uri, title, art, account string) string {
-	rest, ok := strings.CutPrefix(uri, "x-sonos-spotify:")
-	link, flags, hasFlags := strings.Cut(rest, "?")
-	track := strings.ReplaceAll(link, "%3a", "%3A")
+// saveFav saves didl as a favorite (do=save) where it is none yet (fid ""), or removes the favorite fid
+// (do=remove). A save of one that is a favorite already, or a removal of one gone already, is what was asked.
+func saveFav(ctx context.Context, fav *server, do, fid, didl string) error {
+	var err error
+	switch {
+	case do == "save" && fid == "":
+		_, err = soap(ctx, fav.Control, "ContentDirectory", "CreateObject",
+			"<ContainerID>FV:2</ContainerID><Elements>"+esc(didl)+"</Elements>")
+	case do == "remove" && favID.MatchString(fid):
+		_, err = soap(ctx, fav.Control, "ContentDirectory", "DestroyObject", "<ObjectID>"+esc(fid)+"</ObjectID>")
+	}
+	if c := upnpCode(err); do == "save" && c == favExists || do == "remove" && c == noObject {
+		return nil
+	}
+	return err
+}
+
+// serviceTag is a service favorite's tag, with the household's account: SA_RINCON2311_X_#Svc2311-cc4aaf16-Token.
+var serviceTag = regexp.MustCompile(`SA_RINCON(\d+)_X_#Svc(\d+)-([0-9A-Za-z]+)-Token`)
+
+// serviceFav is a service's track from the queue, x-sonos-spotify:spotify%3atrack%3a<id>?sid=<service>… or
+// x-sonos-http:track%3a<id>….mp3?sid=<service>…, as the Sonos app saves one: the link with its escapes in capitals,
+// Sonos's id for the track (10032028 and its id) as its own parent, the service's tag with the household's account,
+// and the service's name as its line; art, its cover. Not Spotify Connect, which has no track link. Else "".
+func serviceFav(uri, title, art, account, name string) string {
+	id, ok := linkID(uri)
+	link, flags, hasFlags := strings.Cut(uri, "?")
 	sid, err := strconv.Atoi(serviceID(uri))
-	if !ok || !hasFlags || !strings.HasPrefix(track, "spotify%3Atrack%3A") || err != nil || title == "" {
+	if !ok || !hasFlags || !strings.HasPrefix(strings.TrimPrefix(id, "spotify:"), "track:") || err != nil || title == "" {
 		return ""
 	}
 	n := strconv.Itoa(sid*256 + 7) // five digits at most (see serviceID)
-	id := esc("10032028" + track)
+	id = esc("10032028" + strings.ReplaceAll(id, ":", "%3A"))
 	md := `<DIDL-Lite ` + didlNS + `><item id="` + id + `" parentID="` + id + `" restricted="true"><dc:title>` + esc(title) +
 		`</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class><desc id="cdudn" ` +
 		`nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">SA_RINCON` + n + `_X_#Svc` + n + `-` + esc(account) +
 		`-Token</desc></item></DIDL-Lite>`
-	return favItem(title, spotifyProtocol, "x-sonos-spotify:"+track+"?"+flags, art, "Spotify", md)
+	return favItem(title, linkProtocol(uri), strings.ReplaceAll(link, "%3a", "%3A")+"?"+flags, art, name, md)
 }
 
 // playing is what plays as the speaker described it, to save it as a favorite: its source, the track's link, its
@@ -104,14 +133,77 @@ func (h *household) favorite(p playing, service func() string) (key, didl string
 		key, didl = p.uri, libraryFav(p.uri, p.t.Title, p.host, p.t.Protocol)
 	case srcServer:
 		key, didl = p.uri, serverFav(p.uri, p.t, p.meta)
-	case srcSpotify:
-		// Spotify's own cover, as the Sonos app saves one; else the speaker's copy of it.
-		key, didl = p.uri, spotifyFav(p.uri, p.t.Title, cmp.Or(p.cover, coverCopy(p.host, p.uri)), h.favs.spotifyAccount())
+	case srcSpotify, srcOther:
+		// A service's track, Spotify's or one Deck queues as Qobuz's: its own cover, as the Sonos app saves one; else
+		// the speaker's copy of it.
+		if sv := serviceOf(h.svcs, p.uri); sv != nil {
+			key, didl = p.uri, serviceFav(p.uri, p.t.Title, cmp.Or(p.cover, coverCopy(p.host, p.uri)), h.favs.account(p.uri),
+				sv.name)
+		}
 	}
 	if didl == "" {
 		return "", ""
 	}
 	return favKey(key), didl
+}
+
+// itemFav is an album or playlist of a level of s as a Sonos favorite, as its ⋮'s Save to Favorites saves it: its key
+// and the DIDL-Lite to save, as the Sonos app saves one. A service's by its own link (containerOf), with the
+// household's account and its cover; the Music library's by its link, an imported playlist's file or an album's at the
+// speaker. "" for anything else: a track, which the heart saves as it plays, and a server's album, which Sonos has no
+// link for.
+func (h *household) itemFav(s *server, e entry) (key, didl string) {
+	if !e.Container || !e.Acts() {
+		return "", ""
+	}
+	var uri string
+	switch s.Kind {
+	case kindService:
+		var md string
+		var ok bool
+		if uri, md, ok = s.sv.container(e.ID, e.Title); !ok {
+			return "", ""
+		}
+		md = strings.Replace(md, "-0-Token</desc>", "-"+esc(h.favs.account(uri))+"-Token</desc>", 1)
+		art := ""
+		if u, ok := internetURL(e.Art); ok {
+			art = u.String()
+		}
+		didl = favItem(e.Title, "x-rincon-cpcontainer:*:*:*", uri, art, s.sv.name, md)
+	case kindLibrary:
+		if e.Res == nil || !strings.HasPrefix(e.Res.URL, cifs) && !strings.HasPrefix(e.Res.URL, "x-rincon-playlist:") {
+			return "", ""
+		}
+		uri = e.Res.URL
+		md := `<DIDL-Lite ` + didlNS + `><item id="` + esc(e.ID) + `" parentID="` + esc(e.Parent) +
+			`" restricted="true"><dc:title>` + esc(e.Title) + `</dc:title><upnp:class>` + esc(e.Class) +
+			`</upnp:class><desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">` +
+			`RINCON_AssociatedZPUDN</desc></item></DIDL-Lite>`
+		didl = favItem(e.Title, cmp.Or(e.Res.ProtocolInfo, "x-rincon-playlist:*:*:*"), uri, e.Art, "From Music Library", md)
+	default:
+		return "", ""
+	}
+	return favKey(uri), didl
+}
+
+// itemKey is itemFav's key alone, for a page's hearts: no DIDL-Lite made.
+func (h *household) itemKey(s *server, e entry) string {
+	if !e.Container || !e.Acts() {
+		return ""
+	}
+	switch s.Kind {
+	case kindService:
+		if item, _, ok := s.sv.containerItem(e.ID); ok {
+			if l, ok := s.sv.login(); ok && l.Service >= 1 && l.Service <= 99_999 {
+				return favKey("x-rincon-cpcontainer:" + item + "?sid=" + strconv.Itoa(l.Service))
+			}
+		}
+	case kindLibrary:
+		if e.Res != nil && (strings.HasPrefix(e.Res.URL, cifs) || strings.HasPrefix(e.Res.URL, "x-rincon-playlist:")) {
+			return favKey(e.Res.URL)
+		}
+	}
+	return ""
 }
 
 // stationFav is a service's station, x-sonosapi-stream:<station>?sid=<service>…, by its name, logo and service, as
@@ -199,22 +291,26 @@ func mimeOf(uri string) string {
 // change counter (UpdateID) then, which moves with every favorite saved or removed, here, elsewhere or in the Sonos
 // app.
 type favs struct {
-	mu      sync.Mutex
-	control string
-	rev     string
-	ids     map[string]string // nil: to be read
-	at      time.Time         // when the counter was read last
-	account string            // the household's Spotify account, as a Spotify favorite the Sonos app made names it
-	busy    chan struct{}     // while a read is under way: closed when it's done
-	gen     uint64            // counts what makes a read under way out of date: a change told of, another player
+	mu       sync.Mutex
+	control  string
+	rev      string
+	ids      map[string]string // nil: to be read
+	at       time.Time         // when the counter was read last
+	accounts map[string]string // the household's account at a service, by its tag's number, as a favorite names it
+	busy     chan struct{}     // while a read is under way: closed when it's done
+	gen      uint64            // counts what makes a read under way out of date: a change told of, another player
 }
 
-// spotifyAccount is the household's Spotify account as a saved Spotify favorite names it, learned as the favorites
-// are read: "0" while none does, as the queue takes it.
-func (f *favs) spotifyAccount() string {
+// account is the household's account at the service of uri, a service's link, as a saved favorite of that service
+// names it, learned as the favorites are read: "0" while none does, as the queue takes it.
+func (f *favs) account(uri string) string {
+	sid := 0
+	if m := sidRE.FindStringSubmatch(uri); m != nil { // any service link's, an album's x-rincon-cpcontainer too
+		sid, _ = strconv.Atoi(m[1])
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return cmp.Or(f.account, "0")
+	return cmp.Or(f.accounts[strconv.Itoa(sid*256+7)], "0")
 }
 
 // lookup is the favorites' ids by key at s, and their change counter: as known when the counter was read less than
@@ -252,7 +348,7 @@ func (f *favs) lookup(ctx context.Context, s *server, fresh bool) (map[string]st
 			ids = nil
 		}
 		f.mu.Unlock()
-		ids, rev, account, err := readFavsSince(ctx, s.Control, ids, rev)
+		ids, rev, accounts, err := readFavsSince(ctx, s.Control, ids, rev)
 		f.mu.Lock()
 		f.busy = nil
 		close(busy)
@@ -262,9 +358,10 @@ func (f *favs) lookup(ctx context.Context, s *server, fresh bool) (map[string]st
 			f.ids = nil
 		case err == nil && current:
 			f.ids, f.rev, f.at = ids, rev, time.Now()
-			if account != "" {
-				f.account = account
+			if f.accounts == nil {
+				f.accounts = map[string]string{}
 			}
+			maps.Copy(f.accounts, accounts)
 		}
 		f.mu.Unlock()
 		if err != nil {
@@ -275,14 +372,15 @@ func (f *favs) lookup(ctx context.Context, s *server, fresh bool) (map[string]st
 }
 
 // readFavsSince reads the favorites at control, unless their change counter is still rev, as when known were read.
-func readFavsSince(ctx context.Context, control string, known map[string]string, rev string) (map[string]string, string, string, error) {
+func readFavsSince(ctx context.Context, control string, known map[string]string, rev string) (map[string]string, string,
+	map[string]string, error) {
 	if known != nil {
 		out, err := soap(ctx, control, "ContentDirectory", "Browse", favBrowse(0, 1), "UpdateID")
 		if err != nil {
-			return nil, "", "", err
+			return nil, "", nil, err
 		}
 		if out[0] != "" && out[0] == rev {
-			return known, rev, "", nil
+			return known, rev, nil, nil
 		}
 	}
 	return readFavs(ctx, control)
@@ -319,18 +417,19 @@ func favBrowse(start, count int) string {
 }
 
 // readFavs reads the favorites at control over their pages, only forward: each one's id by its key, the change
-// counter of the first page, and the household's Spotify account as the first Spotify favorite naming one has it.
-func readFavs(ctx context.Context, control string) (ids map[string]string, rev, account string, err error) {
-	ids = map[string]string{}
+// counter of the first page, and the household's account at each service, by its tag's number, as the first of its
+// favorites naming one has it.
+func readFavs(ctx context.Context, control string) (ids map[string]string, rev string, accounts map[string]string, err error) {
+	ids, accounts = map[string]string{}, map[string]string{}
 	none := func(string) bool { return false } // covers aren't wanted here
 	for n := range favPages {
 		out, err := soap(ctx, control, "ContentDirectory", "Browse", favBrowse(n*favPage, favPage),
 			"Result", "NumberReturned", "TotalMatches", "UpdateID")
 		if err != nil {
-			return nil, "", "", err
+			return nil, "", nil, err
 		}
 		if !plainText(out[0]) {
-			return nil, "", "", errors.New("DIDL-Lite with a DTD")
+			return nil, "", nil, errors.New("DIDL-Lite with a DTD")
 		}
 		if n == 0 {
 			rev = out[3]
@@ -339,9 +438,9 @@ func readFavs(ctx context.Context, control string) (ids map[string]string, rev, 
 			if e.Fav.URI != "" {
 				ids[favKey(e.Fav.URI)] = e.ID
 			}
-			if m := spotifyTag.FindStringSubmatch(e.Fav.Meta); account == "" && m != nil && m[3] != "0" &&
-				strings.HasPrefix(e.Fav.URI, "x-sonos-spotify:") {
-				account = m[3]
+			if m := serviceTag.FindStringSubmatch(e.Fav.Meta); m != nil && m[3] != "0" && accounts[m[2]] == "" &&
+				(strings.HasPrefix(e.Fav.URI, "x-sonos-spotify:") || strings.HasPrefix(e.Fav.URI, "x-sonos-http:")) {
+				accounts[m[2]] = m[3]
 			}
 		}
 		returned, _ := strconv.Atoi(out[1])
@@ -350,7 +449,7 @@ func readFavs(ctx context.Context, control string) (ids map[string]string, rev, 
 			break
 		}
 	}
-	return ids, rev, account, nil
+	return ids, rev, accounts, nil
 }
 
 // heart is the heart for what plays: "on" for a favorite, "off" for what could be one, "" for what can't be one, or
@@ -436,15 +535,67 @@ func (w *web) unfavorite(rw http.ResponseWriter, r *http.Request) {
 	id := r.FormValue("id")
 	snap := w.h.snapshot(r.Context(), lanDeadline)
 	fav := snap.Favorites
-	if fav == nil || !strings.HasPrefix(id, "FV:2/") || len(id) > 100 { // DestroyObject takes anything
+	if fav == nil || !favID.MatchString(id) {
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
 		return
 	}
-	_, err := soap(r.Context(), fav.Control, "ContentDirectory", "DestroyObject", "<ObjectID>"+esc(id)+"</ObjectID>")
+	err := saveFav(r.Context(), fav, "remove", id, "")
 	w.h.favs.forget()
-	if err != nil && upnpCode(err) != noObject {
+	if err != nil {
 		log.Printf("remove favorite %q: %v", id, err)
-		fail(rw, r, "Favorites didn't answer: "+err.Error()+".")
+		fail(rw, r, noAnswer("Favorites", err))
+		return
+	}
+	if _, room, ok := chosenGroup(r, snap); ok {
+		w.live.kick(room)
+	}
+	done(rw, r, "")
+}
+
+// favoriteItem saves an album or playlist as a Sonos favorite (do=save), or removes it (do=remove), as its ⋮'s Save
+// to or Remove from Favorites asks: the one at place n of level, as its row showed it (entryAt), saved as itemFav
+// has it. Then the room's pages hear of it, as of the heart.
+func (w *web) favoriteItem(rw http.ResponseWriter, r *http.Request) {
+	do, id, level := r.FormValue("do"), r.FormValue("id"), r.FormValue("level")
+	snap := w.h.snapshot(r.Context(), lanDeadline)
+	s := snap.server(r.FormValue("src"))
+	if do != "save" && do != "remove" || s == nil || s.Kind != kindService && s.Kind != kindLibrary || id == "" ||
+		level == "" {
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	fav := snap.Favorites
+	if fav == nil {
+		fail(rw, r, "There are no Sonos favorites to save to.")
+		return
+	}
+	ctx := r.Context()
+	n, _ := strconv.Atoi(r.FormValue("n"))
+	order := orderOf(r, orderKind(s, level, "items"))
+	e, err := w.entryAt(ctx, s, snap.Player, level, id, n, sorts(s, level) && order != orderCustom, order == orderRecent)
+	if err != nil {
+		log.Printf("favorite %q: %v", s.Name, err)
+		fail(rw, r, sourceNoAnswer(s, id, err))
+		return
+	}
+	key, didl := "", ""
+	if e != nil {
+		key, didl = w.h.itemFav(s, *e)
+	}
+	if key == "" {
+		fail(rw, r, "That can't be saved as a favorite, or the list changed meanwhile.")
+		return
+	}
+	ids, _, ok := w.h.favs.lookup(ctx, fav, true)
+	if !ok {
+		fail(rw, r, "Favorites didn't answer.")
+		return
+	}
+	err = saveFav(ctx, fav, do, ids[key], didl)
+	w.h.favs.forget()
+	if err != nil {
+		log.Printf("favorite %s: %v", do, err)
+		fail(rw, r, noAnswer("Favorites", err))
 		return
 	}
 	if _, room, ok := chosenGroup(r, snap); ok {
@@ -474,14 +625,14 @@ func (w *web) favorite(rw http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	now := readNow(ctx, g, snap.Names, snap.Models[g.ID], false, nil)
-	if now.item.kind == srcSpotify && do == "save" {
-		// Its cover on Spotify's servers, as the Sonos app saves one: from the speaker (quality.go), which has it only
+	if sv := w.trackOf(now.item.uri); sv != nil && do == "save" {
+		// Its cover on the service's servers, as the Sonos app saves one: from the speaker (quality.go), which has it only
 		// for some queues, as the Sonos app's; else from the service, as for one Deck queued.
 		if q, ok, _ := trackQuality.of(ctx, g, now.item.uri); ok {
 			now.item.cover = q.cover
 		}
-		if ids := qualityIDs(now.item.uri); now.item.cover == "" && len(ids) > 0 {
-			now.item.cover = w.sp.cover(ctx, ids[0])
+		if id, ok := linkID(now.item.uri); now.item.cover == "" && ok { // the service's id, as /file asks with
+			now.item.cover = sv.cover(ctx, id)
 		}
 	}
 	key, didl := w.h.saveable(ctx, now.item)
@@ -494,21 +645,11 @@ func (w *web) favorite(rw http.ResponseWriter, r *http.Request) {
 		fail(rw, r, "Favorites didn't answer.")
 		return
 	}
-	var err error
-	switch id := ids[key]; {
-	case do == "save" && id == "":
-		_, err = soap(ctx, fav.Control, "ContentDirectory", "CreateObject",
-			"<ContainerID>FV:2</ContainerID><Elements>"+esc(didl)+"</Elements>")
-		if upnpCode(err) == favExists {
-			err = nil
-		}
-	case do == "remove" && strings.HasPrefix(id, "FV:2/"): // only ever a favorite: DestroyObject takes anything
-		_, err = soap(ctx, fav.Control, "ContentDirectory", "DestroyObject", "<ObjectID>"+esc(id)+"</ObjectID>")
-	}
+	err := saveFav(ctx, fav, do, ids[key], didl)
 	w.h.favs.forget()
 	if err != nil {
 		log.Printf("favorite %s: %v", do, err)
-		fail(rw, r, "Favorites didn't answer: "+err.Error()+".")
+		fail(rw, r, noAnswer("Favorites", err))
 		return
 	}
 	if !inPlace(r) {

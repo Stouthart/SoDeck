@@ -140,7 +140,7 @@ func TestSettingsSealed(t *testing.T) {
 	if fi, err := os.Stat(filepath.Join(dir, "seal.key")); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("the key beside the settings: %v, %v", fi, err)
 	}
-	if err := st.update(func(s *settings) { s.Spotify = &spotifyLogin{Token: "SECRET-TOKEN", Key: "SECRET-KEY"}; s.ArtKey = "k" }); err != nil {
+	if err := st.update(func(s *settings) { s.Spotify = &serviceLogin{Token: "SECRET-TOKEN", Key: "SECRET-KEY"}; s.ArtKey = "k" }); err != nil {
 		t.Fatal(err)
 	}
 	name := filepath.Join(dir, "settings.json")
@@ -224,7 +224,7 @@ func TestSealedWithoutItsKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.update(func(s *settings) { s.Spotify = &spotifyLogin{Token: "SECRET-TOKEN"} }); err != nil {
+	if err := st.update(func(s *settings) { s.Spotify = &serviceLogin{Token: "SECRET-TOKEN"} }); err != nil {
 		t.Fatal(err)
 	}
 	keyName, name := filepath.Join(dir, "seal.key"), filepath.Join(dir, "settings.json")
@@ -272,7 +272,7 @@ func TestSealedWithAnotherKeyOrDamaged(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := st.update(func(s *settings) { s.Spotify = &spotifyLogin{Token: "SECRET-TOKEN"} }); err != nil {
+		if err := st.update(func(s *settings) { s.Spotify = &serviceLogin{Token: "SECRET-TOKEN"} }); err != nil {
 			t.Fatal(err)
 		}
 		keyName, name := filepath.Join(dir, "seal.key"), filepath.Join(dir, "settings.json")
@@ -333,7 +333,7 @@ func TestKeyElsewhere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.update(func(s *settings) { s.Spotify = &spotifyLogin{Token: "SECRET-TOKEN"} }); err != nil {
+	if err := st.update(func(s *settings) { s.Spotify = &serviceLogin{Token: "SECRET-TOKEN"} }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(keys); err != nil {

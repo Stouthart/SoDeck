@@ -144,8 +144,7 @@ form { margin: 0; }
 
 .side .plus { display: inline; }
 
-/* A list's name, in the sidebar and in a panel: the sidebar's first as high as the first row of covers, --gap below
-   the header's line as drawn: its letters start 5px into their 20px line, so its margin is that much less. */
+/* A list's name, in the sidebar and in a panel. */
 .side h2, .pop h2 { margin: 0 0 8px; line-height: 20px; color: var(--text2); font-size: 15px; font-weight: 500; }
 
 /* The next list's name (Sources) two gaps below the card before it, as drawn, as groups stand apart: 16px between
@@ -160,9 +159,9 @@ form { margin: 0; }
 .side .empty { padding: 0 0 0 9px; text-align: left; font-size: 13px; }
 
 /* The player and Settings at the sidebar's foot: a gap above and below the 48px picture, so the pictures line up. */
-.side-foot, .dock, .now-foot { padding: var(--gap) var(--r) var(--foot) var(--pl); }
+.dock, .now-foot { padding: var(--gap) var(--r) var(--foot) var(--pl); }
 
-.side-foot { flex: none; padding-left: var(--l); padding-right: var(--gap); }
+.side-foot { flex: none; padding: var(--gap) var(--gap) var(--foot) var(--l); }
 
 .side-foot .row { padding: 0; }
 
@@ -189,7 +188,7 @@ form { margin: 0; }
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 16px;
+  gap: 8px var(--gap);
   max-width: var(--cw);
   margin: 0 auto;
 }
@@ -271,6 +270,7 @@ h1 .count { flex: none; color: var(--text2); font-size: 15px; font-weight: 400; 
   position: absolute;
   width: 1px;
   height: 1px;
+  padding: 0;
   overflow: hidden;
   clip-path: inset(50%);
 }
@@ -278,27 +278,14 @@ h1 .count { flex: none; color: var(--text2); font-size: 15px; font-weight: 400; 
 /* Skip to content: the page's first stop for Tab, seen only while it has the focus, a blue pill over the header's
    start. It goes past the header (and the sidebar) to the page's own content (main), which takes the focus without a
    ring of its own, being no control, the header's height clear of it, so the next Tab is the content's first. */
-.skip:focus {
-  position: fixed;
-  top: var(--top);
-  left: var(--l);
-  z-index: 11;
-  display: inline-flex;
-  align-items: center;
-  height: 40px;
-  padding: 0 18px;
-  border-radius: 20px;
-  background: var(--accent);
-  color: var(--on-accent);
-  font-weight: 500;
-}
+.skip:focus { position: fixed; top: var(--top); left: var(--l); z-index: 11; }
 
 main:focus { outline: none; }
 
 main { scroll-margin-top: var(--head); }
 
-/* Round icon buttons; flat ones are glyphs alone, as the player's, a switch that's on (shuffle, repeat, mute) in the
-   accent. */
+/* Round icon buttons; flat ones are glyphs alone, as the player's, a switch that's on (shuffle, repeat) in the accent,
+   Mute in the warning color. */
 .icon {
   display: inline-grid;
   place-items: center;
@@ -323,7 +310,7 @@ body:has(#clear:popover-open) .bar .pill[popovertarget="clear"] {
 
 .icon.flat { background: none; }
 
-/* A switch that's on (Shuffle, Repeat, Mute): its glyph in the accent alone. */
+/* A switch that's on (Shuffle, Repeat): its glyph in the accent alone; Mute's in its own color, below. */
 .icon.flat.on { color: var(--accent-text); }
 
 /* Buttons that sit together in a header are one capsule: the panel's gray round them all with nothing between them,
@@ -634,7 +621,7 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
 
 .check:disabled { cursor: default; }
 
-.pick:focus-visible, .check:focus-visible, .x:focus-visible, .list .more:focus-visible {
+.pick:focus-visible, .check:focus-visible, .x:focus-visible, .more:focus-visible {
   outline-offset: -2px;
   border-radius: 12px;
 }
@@ -889,9 +876,9 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
   scroll-margin-top: calc(var(--head) + var(--gap));
 }
 
-.section h2 { margin: 0 0 16px; line-height: 20px; font-size: 15px; font-weight: 500; } /* as the sidebar's list names */
+.section h2 { margin: 0 0 var(--gap); line-height: 20px; font-size: 15px; font-weight: 500; } /* as the sidebar's list names */
 
-.section > .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 0 0 16px; }
+.section > .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 0 0 var(--gap); }
 
 .section > .head h2 { margin: 0; }
 
@@ -1115,7 +1102,8 @@ input[type="file"]::file-selector-button {
 /* A list's name with a way to its settings at the end: Rooms, with Room settings' tune, its glyph right above the
    rooms' circles by what it draws (20px, 3 of its 24 units inside, the card's hairline and a gap in); 40px to take,
    reaching out around it. In the sidebar, where each room has its own, it's there for its key (⌃⌥R) alone: seen
-   only when focused. */
+   only when focused. The sidebar's first as high as the first row of covers, --gap below the header's line as drawn:
+   its letters start 5px into their 20px line, so its margin is that much less. */
 .list-head { display: flex; align-items: center; justify-content: space-between; margin: calc(var(--gap) - 5px) 0 8px; }
 
 .side .list-head h2 { margin: 0; }
@@ -1159,41 +1147,45 @@ p.label { margin: 0 0 8px; }
 .row.spin:disabled { opacity: 1; } /* the scan's row while it runs: not to press, and its turning icon plain to see */
 
 /* A button that changes with what plays holds its glyphs; the class shows one (Play/Pause: Stop, stop-only). */
-.play .i + .i, .mute .i + .i, .repeat .i + .i, .fave .i + .i { display: none; }
+.play .i + .i, .mute .i + .i, .repeat .i + .i, .fave .i + .i, .fav .i + .i { display: none; }
 
 .play.on-air .i:first-child, .mute.on .i:first-child,
-.repeat.one .i:first-child, .fave.on .i:first-child { display: none; }
+.repeat.one .i:first-child, .fave.on .i:first-child, .fav.saved .i:first-child { display: none; }
 
 .play.on-air:not(.stop-only) .i:nth-child(2), .play.on-air.stop-only .i:nth-child(3),
-.mute.on .i + .i, .repeat.one .i + .i, .fave.on .i + .i { display: block; }
+.mute.on .i + .i, .repeat.one .i + .i, .fave.on .i + .i, .fav.saved .i + .i { display: block; }
 
 /* The heart: filled in green while what plays is a favorite, as in the apps. At the end of the player and of Now
    Playing's foot, in its button's room on the content's edge, as the round buttons are; in the player the row's 8px
    from the control before it, Play's circle or the volume's capsule, like every control of the row. While it's
    hidden, as for the TV, the player gives its place up, and the circle or capsule ends on the content's edge; Now
-   Playing keeps it, so nothing moves there. */
-.icon.flat.fave.on { color: var(--green); }
+   Playing keeps it, so nothing moves there. A ⋮'s Remove from Favorites has its heart so too. */
+.icon.flat.fave.on, .row.fav.saved .art { color: var(--green); }
+
+/* Muted: the speaker crossed out in the warning color, orange in dark and dark red in light, as nothing sounds: apart
+   from the blue every glyph turns under the pointer, as the heart's green is. */
+.icon.flat.mute.on { color: var(--warning); }
 
 .now-foot .fave[hidden] { display: inline-grid !important; visibility: hidden; }
 
-/* The switches (Shuffle, Repeat, Mute): their color says on, so a pointer over one doesn't turn it blue, or it would
+/* The switches (Shuffle, Repeat): their color alone says on, so a pointer over one doesn't turn it blue, or it would
    still look on right after it was switched off: an off one gets the round buttons' ground, an on one brightens. The
    heart, whose fill says on, turns green under the pointer instead, as Favorites and Courant's hearts do, outlined
-   while it's off; an on one brightens. */
+   while it's off; an on one brightens. Mute, whose glyph says on (the speaker crossed out), is as the heart: its own
+   color while on (the warning's), which brightens under the pointer; off, blue under the pointer, as the Queue and
+   every glyph beside it, with no circle. */
 @media (hover: hover) {
   .icon.flat.fave:not(:disabled):hover { color: var(--green); }
   .icon.flat.fave.on:hover { filter: brightness(1.15); }
-  .icon.flat:is(.shuffle, .repeat, .mute):not(.on, :disabled):hover {
+  .icon.flat:is(.shuffle, .repeat):not(.on, :disabled):hover {
     color: var(--text);
     background: var(--panel);
   }
-  .icon.flat:is(.shuffle, .repeat, .mute).on:not(:disabled):hover {
+  .icon.flat.mute.on:not(:disabled):hover { filter: brightness(1.15); }
+  .icon.flat:is(.shuffle, .repeat).on:not(:disabled):hover {
     color: var(--accent-text);
     filter: brightness(1.15);
   }
-  /* In the player's capsule the panel's gray is the ground already, so Mute's hover is a step off it, as it is off the
-     page's ground on Now Playing: the divider's gray, darker in light and lighter in dark. */
-  .dock .vol .icon.flat.mute:not(.on, :disabled):hover { background: var(--divider); }
 }
 
 /* The question before a room joins the group: a panel as the rooms', open as the page comes, over the page dimmed by
@@ -1275,9 +1267,9 @@ p.label { margin: 0 0 8px; }
 
 /* Settings' lists of keys: the keys in a column of their own, as wide in both lists, what they do beside them. A
    room's About is such a list too (facts): what it tells, and the player's word for it, which may be picked up. */
-.keys { display: grid; grid-template-columns: 8em 1fr; gap: 4px var(--gap); margin: 0 0 var(--gap); }
+.keys { display: grid; grid-template-columns: 8em 1fr; gap: 4px var(--gap); margin: 0; }
 
-.keys:last-child { margin-bottom: 0; }
+.section > :last-child { margin-bottom: 0; } /* the card's own padding below, whatever ends it */
 
 .keys dt { font-variant-numeric: tabular-nums; white-space: nowrap; }
 

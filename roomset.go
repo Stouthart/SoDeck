@@ -369,7 +369,7 @@ func (w *web) roomSettings(rw http.ResponseWriter, r *http.Request) {
 		v.Problem = "That room isn't there any more."
 	case open.ID == "":
 	case err != nil, open.Lone && aboutErr != nil:
-		log.Printf("room settings of %s: %v", open.Name, cmp.Or(err, aboutErr))
+		log.Printf("room settings of %q: %v", open.Name, cmp.Or(err, aboutErr))
 		v.Problem = open.Name + " didn't answer."
 	case open.Lone:
 		v.Cards = []rsCard{about}
@@ -426,7 +426,7 @@ func (w *web) setRoom(rw http.ResponseWriter, r *http.Request) {
 		if j := slices.IndexFunc(snap.Topo.Rooms, func(x room) bool { return x.ID == g.ID }); sleep && j >= 0 {
 			who = snap.Topo.Rooms[j].Name // the timer's keeper: the group's coordinator
 		}
-		log.Printf("%s on %s: %v", key, who, err)
+		log.Printf("%q on %q: %v", key, who, err)
 		msg := who + " didn't answer."
 		if upnpCode(err) > 0 {
 			msg = who + " didn't take that setting."

@@ -82,7 +82,7 @@ func handOver(ctx context.Context, g, to room) error {
 			return nil
 		}
 	}
-	log.Printf("hand-over to %s: not back at track %d, %s", to.Name, index, hms(s))
+	log.Printf("hand-over to %q: not back at track %d, %q", to.Name, index, hms(s))
 	return nil
 }
 
@@ -233,8 +233,8 @@ func (w *web) group(rw http.ResponseWriter, r *http.Request) {
 		setChoice(rw, r, "room", lead.ID)
 	}
 	if err != nil {
-		log.Printf("grouping %s: %v", x.Name, err)
-		setChoice(rw, r, "note", url.QueryEscape(x.Name+" didn't answer: "+err.Error()+"."))
+		log.Printf("grouping %q: %v", x.Name, err)
+		setChoice(rw, r, "note", url.QueryEscape(noAnswer(x.Name, err)))
 	}
 	w.h.settle(ctx, lead.Own, lead.ID, next)
 	w.live.kick(chosen)
@@ -253,7 +253,7 @@ func (w *web) grouped(rw http.ResponseWriter, r *http.Request, pop bool) {
 // askOf is the question the last form left (the ask cookie), for a room still outside the device's group; nil for
 // none. It's asked once.
 func askOf(rw http.ResponseWriter, r *http.Request, v view) *ask {
-	c, err := r.Cookie("ask")
+	c, err := choiceOf(r, "ask")
 	if err != nil {
 		return nil
 	}

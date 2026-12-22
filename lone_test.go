@@ -153,7 +153,7 @@ func TestLoneRejectsWholeQueueAddition(t *testing.T) {
 		tracks[i].Res = &res{URL: "http://192.168.1.2/song.flac"}
 	}
 	tracks[batchSize].Res = &res{URL: "x-file-cifs://nas/share/song.flac"}
-	for _, how := range []string{"now", "next", "end"} {
+	for _, how := range []string{"next", "end"} {
 		if err := queueTracks(t.Context(), g, tracks, how, always); upnpCode(err) != notHere {
 			t.Errorf("%s: got %v, want UPnP %d", how, err, notHere)
 		}

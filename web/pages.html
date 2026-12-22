@@ -21,7 +21,7 @@
 <button class="icon" name="do" value="previous" title="Previous · ⌥←" aria-label="Previous" aria-keyshortcuts="Alt+ArrowLeft"{{if not .Can.Prev}} disabled{{end}}>{{icon "previous"}}</button>
 {{with $.Skip}}<button class="icon flat quick" name="do" value="back" title="{{.}} seconds back · ⇧⌘←" aria-label="{{.}} seconds back" aria-keyshortcuts="Shift+Meta+ArrowLeft"{{if not $.Now.Can.Seek}} disabled{{end}}>{{icon "replay"}}<span>{{.}}</span></button>
 {{end}}{{template "toggle" .}}
-{{with $.Skip}}<button class="icon flat quick fwd" name="do" value="forward" title="{{.}} seconds on · ⇧⌘→" aria-label="{{.}} seconds on" aria-keyshortcuts="Shift+Meta+ArrowRight"{{if not $.Now.Can.Seek}} disabled{{end}}>{{icon "replay"}}<span>{{.}}</span></button>
+{{with $.Skip}}<button class="icon flat quick fwd" name="do" value="forward" title="{{.}} seconds forward · ⇧⌘→" aria-label="{{.}} seconds forward" aria-keyshortcuts="Shift+Meta+ArrowRight"{{if not $.Now.Can.Seek}} disabled{{end}}>{{icon "replay"}}<span>{{.}}</span></button>
 {{end}}<button class="icon" name="do" value="next" title="Next · ⌥→" aria-label="Next" aria-keyshortcuts="Alt+ArrowRight"{{if not .Can.Next}} disabled{{end}}>{{icon "next"}}</button>
 <button class="icon flat repeat{{if .Mode.Repeat}} on{{end}}{{if eq .Mode.Repeat "one"}} one{{end}}" name="do" value="repeat" title="Repeat{{if eq .Mode.Repeat "one"}} one{{end}} · ⌥R" aria-label="Repeat" aria-keyshortcuts="Alt+R" aria-pressed="{{if .Mode.Repeat}}true{{else}}false{{end}}"{{if not .HasMode}} hidden{{end}}{{if not .Can.Mode}} disabled{{end}}>{{icon "repeat"}}{{icon "repeat-one"}}</button></div>
 </form>
@@ -62,37 +62,41 @@
 <main class="cards" id="main" tabindex="-1">
 {{template "notes" .}}<section class="section" id="network">
 <div class="head"><h2>Network</h2><span class="meta">{{.Found}}</span></div>
-<p class="meta">SoDeck looks for rooms and music servers at start, every five minutes and when you tap Search again. It also listens for SoPlay rooms that come up or go. It fetches each cover once and keeps it up to 30 days, for every device.</p>
-<p class="meta{{with .CoversAre}} {{.}}{{end}}">{{.Covers}}</p>
+<p class="meta">SoDeck searches for Sonos rooms and music servers when it starts, every five minutes, and when you tap Search again. SoPlay rooms appear as soon as they come online and disappear when they go offline.</p>
 <form method="post" action="/refresh"><input type="hidden" name="back" value="{{.Here}}"><button class="pill">Search again</button></form>
 </section>
-<section class="section" id="spotify"{{if .SpotifyPage}} data-wait{{end}}>
-<div class="head"><h2>Spotify</h2>{{if .SpotifyOn}}<span class="meta good">Linked{{with .SpotifyName}} as {{.}}{{end}}</span>{{end}}</div>
-{{with .SpotifyErr}}<p class="note err" role="alert">{{.}}</p>
-{{end}}{{if .SpotifyOn}}<p class="meta">Your Spotify library, through the household's own Spotify on Sonos. Unlinking forgets SoDeck's sign-in; the Sonos app keeps its own.</p>
-<form method="post" action="/spotify/unlink"><input type="hidden" name="back" value="{{.Here}}"><button class="pill danger">Unlink</button></form>
-{{else if .SpotifyPage}}<p class="meta">Sign in on Spotify's page, then come back here: SoDeck keeps the sign-in as soon as it's done.</p>
-<div class="inline"><a class="pill primary" href="{{.SpotifyPage}}" target="_blank" rel="noopener noreferrer">Open Spotify's page</a><form class="push" method="post" action="/spotify/cancel"><input type="hidden" name="back" value="{{.Here}}"><button class="pill">Cancel</button></form></div>
-{{else}}<p class="meta">Your Spotify library, through the household's own Spotify on Sonos: sign in once, on Spotify's page.</p>
-<form method="post" action="/spotify/link"><input type="hidden" name="back" value="{{.Here}}"><button class="pill primary">Link Spotify</button></form>
+<section class="section" id="covers">
+<h2>Covers</h2>
+<p class="meta">SoDeck downloads each cover once and keeps it for 30 days, shared by all your devices.</p>
+<p class="meta{{with .CoversAre}} {{.}}{{end}}">{{.Covers}}</p>
+</section>
+{{range .Services}}<section class="section" id="{{.Slug}}" data-service{{if .Page}} data-wait{{end}}>
+<div class="head"><h2>{{.Name}}</h2>{{if .On}}<span class="meta good">Linked{{with .Nickname}} as {{.}}{{end}}</span>{{end}}</div>
+{{with .Err}}<p class="note err" role="alert">{{.}}</p>
+{{end}}{{if .On}}<p class="meta">Browse and play your {{.Name}} library. SoDeck connects to {{.Name}} the same way the Sonos app does. Unlink signs SoDeck out; the Sonos app stays signed in.</p>
+<form method="post" action="/{{.Slug}}/unlink"><input type="hidden" name="back" value="{{$.Here}}"><button class="pill danger">Unlink</button></form>
+{{else if .Page}}<p class="meta">Sign in on {{.Name}}'s page, then come back here. SoDeck picks up the sign-in automatically.</p>
+<div class="inline"><a class="pill primary" href="{{.Page}}" target="_blank" rel="noopener noreferrer">Open {{.Name}}'s page</a><form class="push" method="post" action="/{{.Slug}}/cancel"><input type="hidden" name="back" value="{{$.Here}}"><button class="pill">Cancel</button></form></div>
+{{else}}<p class="meta">Browse and play your {{.Name}} library. SoDeck connects to {{.Name}} the same way the Sonos app does. Sign in once, on {{.Name}}'s own page.</p>
+<form method="post" action="/{{.Slug}}/link"><input type="hidden" name="back" value="{{$.Here}}"><button class="pill primary">Link {{.Name}}</button></form>
 {{end}}</section>
-<section class="section" id="volume">
+{{end}}<section class="section" id="volume">
 <h2>Volume step</h2>
-<p class="meta">How far − and + move the volume, in this browser.</p>
+<p class="meta">How much − and + change the volume. Applies to this browser only.</p>
 <form class="segs" method="post" action="/settings/step" aria-label="Volume step"><input type="hidden" name="back" value="{{.Here}}">
 {{range steps}}<button class="seg{{if eq . $.Step}} on{{end}}" name="step" value="{{.}}" aria-pressed="{{eq . $.Step}}">{{.}}</button>
 {{end}}</form>
 </section>
 <section class="section" id="skip">
 <h2>Quick skip</h2>
-<p class="meta">Skip back or forward this far with the buttons beside Play on Now Playing, in this browser.</p>
+<p class="meta">How far the buttons next to Play on Now Playing skip back or forward. Off hides them. Applies to this browser only.</p>
 <form class="segs" method="post" action="/settings/skip" aria-label="Quick skip"><input type="hidden" name="back" value="{{.Here}}">
 {{range skips}}<button class="seg{{if eq . $.Skip}} on{{end}}" name="skip" value="{{.}}" aria-pressed="{{eq . $.Skip}}">{{if .}}{{.}} s{{else}}Off{{end}}</button>
 {{end}}</form>
 </section>
 <section class="section" id="appearance">
 <h2 id="appearance-title">Appearance</h2>
-<p class="meta">Light, dark, or as the device itself is set (System), in this browser.</p>
+<p class="meta">Light or Dark, or System to follow your device. Applies to this browser only.</p>
 <form class="segs" method="post" action="/settings/theme" aria-labelledby="appearance-title"><input type="hidden" name="back" value="{{.Here}}">
 <button class="seg{{if eq .Theme ""}} on{{end}}" name="theme" value="system" aria-pressed="{{eq .Theme ""}}">System</button>
 <button class="seg{{if eq .Theme "light"}} on{{end}}" name="theme" value="light" aria-pressed="{{eq .Theme "light"}}">Light</button>
@@ -102,7 +106,7 @@
 <section class="section desk" id="logo">
 <div class="head"><h2>Logo</h2><span class="meta">{{with .LogoIs}}{{.}}{{else}}None{{end}}</span></div>
 {{with .LogoV}}<img class="logo-preview" src="{{.}}" alt="The logo">
-{{end}}<p class="meta">Shown above Settings in the sidebar, 316px wide: 632px or more is sharp on every screen. PNG, JPEG, WebP or SVG, 2 MB at most. Show or Hide, in this browser.</p>
+{{end}}<p class="meta">Shown above Settings in the sidebar, 316 pixels wide. For a sharp logo on every screen, use an image at least 632 pixels wide. PNG, JPEG, WebP or SVG, up to 2 MB. Show and Hide apply to this browser only.</p>
 {{/* One row: the file and Upload on the left, Remove pushed to the right while there's a
    logo; Show and Hide a block below. Upload's way back is in its address, so it holds also when the file is too
    large for the form to be read to its end. */}}
@@ -118,25 +122,25 @@
 </section>
 <section class="section" id="keys">
 <h2>Keyboard shortcuts</h2>
-<p class="meta">Anywhere but in a field. On Windows, ⌘ is Ctrl, and ⌃⌥ is Alt (Alt and Shift in Firefox).</p>
+<p class="meta">These work anywhere except while typing in a field. On Windows, ⌘ is Ctrl, ⌥ is Alt, ⇧ is Shift, and ⌃⌥ is Alt (Alt+Shift in Firefox).</p>
 <dl class="keys">
 <dt>Space</dt><dd>Play or pause</dd>
 <dt>⌥→ ⌥←</dt><dd>Next or previous track</dd>
-<dt>⇧⌘→ ⇧⌘←</dt><dd>Forward or back by Quick skip, or 5 seconds while it's off</dd>
-<dt>⌥↑ ⌥↓</dt><dd>Volume up or down, by the step above</dd>
+<dt>⇧⌘→ ⇧⌘←</dt><dd>Skip forward or back by the Quick skip amount (5 seconds when it's off)</dd>
+<dt>⌥↑ ⌥↓</dt><dd>Volume up or down by the Volume step</dd>
 <dt>⇧⌘↓</dt><dd>Mute or unmute</dd>
-<dt>⌥S ⌥R</dt><dd>Shuffle, Repeat, on Now Playing</dd>
-<dt>⌥⇧B</dt><dd>Save what plays to Favorites, or remove it</dd>
-<dt>⌥⇧J</dt><dd>Now Playing; again to close it</dd>
-<dt>⌥⇧Q</dt><dd>The queue; again to close it</dd>
-<dt>⌥⇧R</dt><dd>Rooms</dd>
-<dt>⌥⇧M</dt><dd>Move to…: the music goes to another room</dd>
-<dt>⌃⌥R</dt><dd>Room settings, with the sidebar; again to close them</dd>
-<dt>⌥⇧H</dt><dd>Favorites, home</dd>
-<dt>⌃⌥P</dt><dd>Play all, on a level of tracks</dd>
-<dt>⌃⌥V</dt><dd>Tiles or list</dd>
-<dt>⌃⌥,</dt><dd>Settings, and again back where you were</dd>
-<dt>Esc</dt><dd>Close a panel, or go up a level or back</dd>
+<dt>⌥S ⌥R</dt><dd>Shuffle or Repeat (on Now Playing)</dd>
+<dt>⌥⇧B</dt><dd>Save what's playing to Favorites, or remove it</dd>
+<dt>⌥⇧J</dt><dd>Open Now Playing; press again to close</dd>
+<dt>⌥⇧Q</dt><dd>Open the queue; press again to close</dd>
+<dt>⌥⇧R</dt><dd>Open Rooms</dd>
+<dt>⌥⇧M</dt><dd>Move to…: move the music to another room</dd>
+<dt>⌃⌥R</dt><dd>Open Room settings (with the sidebar); press again to close</dd>
+<dt>⌥⇧H</dt><dd>Go to Favorites (home)</dd>
+<dt>⌃⌥P</dt><dd>Play all (in a list of tracks)</dd>
+<dt>⌃⌥V</dt><dd>Switch between tiles and list</dd>
+<dt>⌃⌥,</dt><dd>Open Settings; press again to go back</dd>
+<dt>Esc</dt><dd>Close a panel, or go back</dd>
 </dl>
 </section>
 {{/* The version, or a Sonos update, only without the sidebar, which has it at its foot. */}}<p class="copyright"><span class="phone">{{if .Update}}<span class="good">Sonos update available</span>{{else}}SoDeck {{version}}{{end}} · </span>Copyright © 2026 Stouthart</p>

@@ -15,7 +15,7 @@ import (
 	"strings"
 )
 
-// Sealing: settings.json, with the Spotify sign-in in it, is encrypted with a key kept in a file of its own, so that
+// Sealing: settings.json, with the sign-ins in it, is encrypted with a key kept in a file of its own, so that
 // a copy of the one (a backup, a drive that is lost or imaged, a file pasted into a bug report) does not give the
 // other. AES-256-GCM, with a key derived for a purpose from the key file's 32 bytes, so that a sealed settings file
 // can't be passed off as something else. Deck reads the key at its start and needs no one there.

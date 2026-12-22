@@ -175,6 +175,58 @@ var lanLookup = func() *http.Client {
 	return &http.Client{Transport: t, CheckRedirect: lan.CheckRedirect, Timeout: lookupWait + lanWait}
 }()
 
+// busy has the calls under way that a speaker answers once it has looked things up at a service (lanLookup's), by
+// host: it answers nothing else meanwhile, as while it takes a Qobuz playlist in whole, so the other calls to it wait
+// for them to end (soapWith), rather than give up after lanWait and have the room not answering.
+var busy = hostCalls{calls: map[string]*callsAt{}}
+
+type hostCalls struct {
+	mu    sync.Mutex
+	calls map[string]*callsAt
+}
+
+// callsAt are the calls under way at a host; done closes as the last ends.
+type callsAt struct {
+	n    int
+	done chan struct{}
+}
+
+// start notes a call under way at host; the function returned ends it.
+func (b *hostCalls) start(host string) func() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c := b.calls[host]
+	if c == nil {
+		c = &callsAt{done: make(chan struct{})}
+		b.calls[host] = c
+	}
+	c.n++
+	return func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if c.n--; c.n == 0 {
+			close(c.done)
+			delete(b.calls, host)
+		}
+	}
+}
+
+// wait returns once no call is under way at host, or with ctx's error.
+func (b *hostCalls) wait(ctx context.Context, host string) error {
+	b.mu.Lock()
+	c := b.calls[host]
+	b.mu.Unlock()
+	if c == nil {
+		return nil
+	}
+	select {
+	case <-c.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // lanURL is raw when it's a plain http URL to an IP address on the home network.
 func lanURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
@@ -299,6 +351,11 @@ func soap(ctx context.Context, control, service, action, args string, names ...s
 func soapWith(ctx context.Context, c *http.Client, control, service, action, args string, names ...string) ([]string, error) {
 	u, err := lanURL(control)
 	if err != nil {
+		return nil, err
+	}
+	if c == lanLookup { // the speaker looks things up first: the other calls to it wait for this one (busy)
+		defer busy.start(u.Host)()
+	} else if err := busy.wait(ctx, u.Host); err != nil {
 		return nil, err
 	}
 	typ := "urn:schemas-upnp-org:service:" + service + ":1"
@@ -620,8 +677,17 @@ func faultCode(b []byte) int {
 	}
 }
 
-// esc escapes text for an XML argument or attribute.
+// esc escapes text for an XML argument or attribute: as it is when it has nothing to escape, as most ids, links and
+// names (printable ASCII alone, none of "&'<>).
 func esc(s string) string {
+	plain := true
+	for i := 0; i < len(s) && plain; i++ {
+		c := s[i]
+		plain = c >= ' ' && c <= '~' && c != '"' && c != '&' && c != '\'' && c != '<' && c != '>'
+	}
+	if plain {
+		return s
+	}
 	var b strings.Builder
 	xml.EscapeText(&b, []byte(s))
 	return b.String()

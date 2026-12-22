@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"html"
 	"image"
@@ -158,7 +161,7 @@ func TestSkipToContent(t *testing.T) {
 		rec := httptest.NewRecorder()
 		app.ServeHTTP(rec, r)
 		page := rec.Body.String()
-		if rec.Code != http.StatusOK || !strings.Contains(page, "<body>\n<a class=\"skip\" href=\"#main\">Skip to content</a>\n") ||
+		if rec.Code != http.StatusOK || !strings.Contains(page, "<body>\n<a class=\"skip pill primary\" href=\"#main\">Skip to content</a>\n") ||
 			strings.Count(page, "<main") != 1 || strings.Count(page, `<main class="`) != strings.Count(page, `" id="main" tabindex="-1"`) {
 			t.Errorf("%s (%d): Skip to content isn't first, or not to the page's one main", target, rec.Code)
 		}
@@ -929,6 +932,117 @@ func TestFlashCookiesLastTheSession(t *testing.T) {
 		setChoice(rec, httptest.NewRequest(http.MethodGet, "http://deck/", nil), tc.name, "")
 		if cs := rec.Result().Cookies(); len(cs) != 1 || cs[0].MaxAge >= 0 {
 			t.Errorf("%s: not forgotten: %+v", tc.name, cs)
+		}
+	}
+}
+
+// counted counts what is read through it.
+type counted struct {
+	r io.Reader
+	n int64
+}
+
+func (c *counted) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// TestLogoBusyReadsNothing: a logo sent while another is on its way is refused without its form being read at all:
+// its way back is in the form's address. Without the script, back there with the note; with it, the note as text.
+func TestLogoBusyReadsNothing(t *testing.T) {
+	h := newHousehold()
+	close(h.ready)
+	w := newWeb(h, testStore(t), pollDefault)
+	app := w.routes()
+	w.uploading.Lock() // another logo is on its way
+	defer w.uploading.Unlock()
+	for _, script := range []bool{false, true} {
+		body := &counted{r: strings.NewReader("--logo\r\nContent-Disposition: form-data; name=\"logo\"; filename=\"a.png\"\r\n\r\n" +
+			"PNG\r\n--logo--\r\n")}
+		r := httptest.NewRequest(http.MethodPost, "http://deck/settings/logo?back=/settings", body)
+		r.Header.Set("Origin", "http://deck")
+		r.Header.Set("Content-Type", "multipart/form-data; boundary=logo")
+		if script {
+			r.Header.Set("X-Deck", "1")
+		}
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, r)
+		back := script && rec.Code == http.StatusBadGateway && strings.Contains(rec.Body.String(), "Another logo") ||
+			!script && rec.Code == http.StatusSeeOther && rec.Header().Get("Location") == "/settings"
+		if body.n != 0 || !back {
+			t.Errorf("script %t: %d bytes read, %d to %q", script, body.n, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+}
+
+// TestCrossSiteFetch: a page of another site can link to Deck, but not have the browser fetch from it as an image or
+// a script would; a speaker or SoPlay sends no such header, and Deck's own pages say same-origin.
+func TestCrossSiteFetch(t *testing.T) {
+	h := newHousehold()
+	close(h.ready)
+	app := newWeb(h, testStore(t), pollDefault).routes()
+	for _, c := range []struct {
+		site, mode string
+		refused    bool
+	}{
+		{"cross-site", "no-cors", true},
+		{"cross-site", "cors", true},
+		{"cross-site", "navigate", false},
+		{"same-origin", "no-cors", false},
+		{"", "", false},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "http://192.168.8.2:8788/settings", nil)
+		if c.site != "" {
+			r.Header.Set("Sec-Fetch-Site", c.site)
+			r.Header.Set("Sec-Fetch-Mode", c.mode)
+		}
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, r)
+		if (rec.Code == http.StatusForbidden) != c.refused {
+			t.Errorf("%s %s: %d", c.site, c.mode, rec.Code)
+		}
+	}
+}
+
+// TestHostCookies: over HTTPS a setting's cookie has the __Host- prefix, which only this host's own pages can set,
+// and is read by that name only; over plain HTTP, the plain name.
+func TestHostCookies(t *testing.T) {
+	for _, tls := range []bool{false, true} {
+		r := httptest.NewRequest(http.MethodGet, "http://deck/", nil)
+		name := "theme"
+		if tls {
+			r = httptest.NewRequest(http.MethodGet, "https://deck/", nil)
+			name = "__Host-theme"
+		}
+		rec := httptest.NewRecorder()
+		setChoice(rec, r, "theme", "dark")
+		c := rec.Result().Cookies()
+		if len(c) != 1 || c[0].Name != name || c[0].Path != "/" || c[0].Domain != "" || c[0].Secure != tls {
+			t.Errorf("TLS %t: set %v", tls, c)
+		}
+		r.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
+		if got := theme(r); tls && got != "" || !tls && got != "light" {
+			t.Errorf("TLS %t: the plain cookie gave %q", tls, got)
+		}
+		if tls {
+			r.AddCookie(&http.Cookie{Name: "__Host-theme", Value: "dark"})
+			if got := theme(r); got != "dark" {
+				t.Errorf("the __Host- cookie gave %q", got)
+			}
+		}
+	}
+}
+
+// TestArtSignPooled: a pooled signer, used again, signs as a fresh one does.
+func TestArtSignPooled(t *testing.T) {
+	for range 3 {
+		for _, u := range []string{"", "http://192.168.8.10:1400/getaa?s=1&u=x", "https://example.com/a.jpg"} {
+			m := hmac.New(sha256.New, artKey)
+			io.WriteString(m, u)
+			if want := hex.EncodeToString(m.Sum(nil)[:16]); artSign(u) != want {
+				t.Errorf("artSign(%q) = %q, want %q", u, artSign(u), want)
+			}
 		}
 	}
 }

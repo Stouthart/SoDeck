@@ -1,8 +1,36 @@
-<!-- 5.1 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 5.2 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 5.2 - December 2026
+
+- **Qobuz:** link Qobuz in Settings, as Spotify, and your Qobuz library is a source beside it, with Play all, the ⋮ choices and Sort (Recently added is Spotify's alone: Qobuz's playlists are put together in their editors' order). A Sonos room plays it through Qobuz's own service for Sonos; a SoPlay room too, by SoDeck's own address, which sends the room on to Qobuz's stream, in the quality the room asks for, up to 24-bit 192 kHz; SoDeck keeps that address for an hour, so a seek asks Qobuz nothing. Move to… takes a Qobuz queue between Sonos rooms and SoPlay rooms, both ways. The heart saves a Qobuz track as a Sonos favorite, as the Sonos app does.
+- **A Qobuz or Spotify album or playlist goes in fast:** SoDeck adds it as the Sonos app does, by the speaker's newer local API, so "New in Jazz" (80 tracks) plays after about 2 seconds rather than 8; Play all, Play next and Add to end of queue alike, and a track tapped in one while it's in its own order (Custom), which starts there. A speaker that refuses it gets the older request.
+- **The progress line to the millisecond:** a Sonos room tells SoDeck its place in the track exactly, where it told whole seconds, so the bar moves with the music.
+- **The progress line starts with the music:** after Previous or Next it holds at the track's start while the speaker opens the track, read every quarter second meanwhile, rather than starting at once and again a moment later; and a reading within the second it shows no longer sets it back.
+- **No "isn't answering" while a playlist goes in:** a speaker that takes a Qobuz or Spotify album or playlist in whole answers nothing else until it's in; SoDeck now waits for it, rather than show the room not answering or the Queue page an error.
+- **Room for twice as many covers:** the copies SoDeck keeps may take 2 GB unless `-covers` says otherwise, rather than 1 GB, as Spotify's and Qobuz's covers are larger than a server's. Below 1 GB free on the drive, new covers still aren't saved. The Covers line in Settings turns orange from 90% of the limit, as the oldest covers then go early: time for a larger `-covers`.
+- **A withdrawn album says so:** an album, playlist, artist or track the service no longer has, as one a favorites list still holds, reads "Qobuz no longer has this album. It may have been withdrawn, or replaced by another edition." rather than "Qobuz didn't answer: Server.ServiceUnknownError."
+- **Mute as the heart:** muted, the crossed-out speaker is in the warning color, orange in dark and dark red in light, as nothing sounds, and brightens under the pointer; not muted, it turns blue under the pointer, as the Queue, − and + beside it do, rather than showing a gray circle; in the player's capsule and on Now Playing alike.
+- **Settings in plainer English:** every card's text is rewritten, and the covers SoDeck keeps have a card of their own, apart from Network.
+- **Three queue choices, Play all first:** a ⋮ offers Play all, Play next and Add to end of queue. Play all replaces the queue and plays, as the bar's Play all does; a track's plays its list from that track, as a tap on it. Play now, which put the tracks in the middle of the queue, and Replace queue, now Play all, are gone: Play next and then Next does what Play now did.
+- **Save an album or playlist to Favorites:** its ⋮ has Save to Favorites under Favorites, as the heart says it, for Spotify, Qobuz and the Music library (an album, or an imported playlist), saved as the Sonos app saves one, so it plays from Favorites here and in the Sonos app; while it is one, its heart is filled in green and the row says Remove from Favorites. A server's album (MinimServer) can't be one: Sonos has no link for it.
+
+- **A tapped track in a long playlist plays:** a speaker may take a long Qobuz or Spotify playlist in more than one step; a track tapped past the first step is now waited for and plays, rather than the playlist from its first track. A speaker that took a playlist in but answered late no longer gets it twice, and a Play or Clear made while the tapped track is looked for is the one that counts.
+- **A favorite plays though you leave the page:** tapped just before the page changes, it still plays, as Play all already did.
+- **Favorites saved as the Sonos app saves them:** an album or playlist saved from its ⋮ carries your account, as one saved in the Sonos app; two services' albums with the same number are two favorites, so Remove takes the right one; and saving one that's a favorite already, or removing one that's gone already, is done rather than an error.
+- **Pages don't wait on the hearts:** a page waits half a second at most for its ⋮s' hearts, so it doesn't hang while a speaker takes a playlist in.
+- **The exact place, more often:** the progress line keeps its millisecond place while a speaker takes a playlist in; a room that's stopped or on its TV is asked again at the next read, not a minute later; and a page opened while a track is still being opened shows it at its start.
+- **"No longer has" from Play and the ⋮ too:** a service's withdrawn album says so wherever it's asked for, not only on its page.
+- **Play all where folders come first:** a level with folders and then tracks has Play all for its tracks.
+- **Clear:** the Clear queue panel's button says Clear, as the Queue's own button does, not Clear all. The View and Clear queue panels start on their titles for the keyboard, as Queue does; Esc closes a ⋮ opened as its own page.
+- **Wording:** the Covers line in Settings, the shortcut list (on Windows, ⌥ is Alt and ⇧ is Shift) and Quick skip's Forward button ("10 seconds forward", where it said "10 seconds on") read as plain English.
+- **Faster:** a page's hearts are worked out four times as fast, a Qobuz or Spotify level about 20% faster, a list of tracks or albums about 18% faster, and every page a little.
+- **Safer:** another site's page can't have your browser fetch from SoDeck, as an image or a script would ("Not for another site's page."); a link to SoDeck still opens. Over HTTPS, SoDeck's cookies are ones only SoDeck itself can set (`__Host-`). An album or playlist id can't add to the link the speaker gets. A logo sent while another is on its way is refused before it's parsed or stored.
+
+Upgrading from 5.1: over HTTPS, each browser's choices (its room, theme, sorts, views and steps) start afresh once, as SoDeck's cookies have new names. For Qobuz on a Sonos room, add Qobuz in the Sonos app as well.
 
 ## 5.1 - December 2026
 

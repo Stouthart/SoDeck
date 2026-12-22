@@ -10,7 +10,7 @@
 {{else}}<meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#121314" media="(prefers-color-scheme: dark)">
-{{end}}{{if .SpotifyPage}}<noscript><meta http-equiv="refresh" content="3"></noscript>
+{{end}}{{if .Linking}}<noscript><meta http-equiv="refresh" content="3"></noscript>
 {{end}}<link rel="manifest" href="/static/manifest.json?v={{.V}}">
 <link rel="icon" href="/static/favicon.png?v={{.V}}" type="image/png" sizes="64x64">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png?v={{.V}}">
@@ -19,7 +19,7 @@
 <title>SoDeck › {{with .Parent}}{{.}} › {{end}}{{.Title}}</title>
 </head>
 <body>
-<a class="skip" href="#main">Skip to content</a>
+<a class="skip pill primary" href="#main">Skip to content</a>
 <div class="edge"></div>
 <div class="app">
 {{template "side" .}}
@@ -79,7 +79,7 @@
 <div class="lead"><a class="home phone" href="/" title="Favorites · ⌥⇧H" aria-label="Favorites" aria-keyshortcuts="Alt+Shift+H">{{template "mark" "bar"}}</a>{{with .Up}}<a class="icon desk up" href="{{.}}" title="{{or $.UpLabel "Up"}} · Esc" aria-label="{{or $.UpLabel "Up a level"}}" aria-keyshortcuts="Escape">{{icon "back"}}</a>{{end}}<h1>{{if not .Parent}}<a class="brand phone wide" href="/" tabindex="-1" title="Favorites · ⌥⇧H">SoDeck</a><span class="sep phone wide">&nbsp;›</span>{{end}}{{with .Parent}}<a class="parent wide up" href="{{$.Up}}">{{.}}</a><span class="sep wide">&nbsp;›</span>{{end}}<span class="title">{{.Title}}</span>{{with .Count}}<span class="count">{{num .}}</span>{{end}}{{with .Of}}<span class="count">{{.}}</span>{{end}}</h1></div>
 <div class="actions">
 {{if or .Library .Scanning}}<form class="desk" method="post" action="/library/scan"><input type="hidden" name="back" value="{{.Here}}"><button class="icon{{if .Scanning}} spin{{end}}" title="{{if .Scanning}}Scanning for new content…{{else}}Scan for new content{{end}}" aria-label="Scan for new content"{{if .Scanning}} disabled{{end}}>{{icon "refresh"}}</button></form>
-{{end}}{{if and .Entries (eq .Page "browse")}}<div class="capsule">{{if and (eq .Kind "tracks") (not .Fav)}}<button class="icon" form="play" accesskey="p" title="Play all · ⌃⌥P" aria-label="Play all">{{icon "playlist-play"}}</button>{{end}}{{if .Sorts}}<button class="icon desk" popovertarget="order" aria-haspopup="dialog" title="Sort" aria-label="Sort">{{icon "sort"}}</button>{{end}}<button class="icon phone" popovertarget="order" aria-haspopup="dialog" title="View{{if .Sorts}} and sort{{end}}" aria-label="View{{if .Sorts}} and sort{{end}}">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button><button class="icon desk" form="view" accesskey="v" title="{{if .Tiles}}List{{else}}Tiles{{end}} · ⌃⌥V" aria-label="Show as {{if .Tiles}}a list{{else}}tiles{{end}}">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button></div>
+{{end}}{{if and .Entries (eq .Page "browse")}}<div class="capsule">{{if and .HasTracks (not .Fav)}}<button class="icon" form="play" accesskey="p" title="Play all · ⌃⌥P" aria-label="Play all">{{icon "playlist-play"}}</button>{{end}}{{if .Sorts}}<button class="icon desk" popovertarget="order" aria-haspopup="dialog" title="Sort" aria-label="Sort">{{icon "sort"}}</button>{{end}}<button class="icon phone" popovertarget="order" aria-haspopup="dialog" title="View{{if .Sorts}} and sort{{end}}" aria-label="View{{if .Sorts}} and sort{{end}}">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button><button class="icon desk" form="view" accesskey="v" title="{{if .Tiles}}List{{else}}Tiles{{end}} · ⌃⌥V" aria-label="Show as {{if .Tiles}}a list{{else}}tiles{{end}}">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button></div>
 <form id="view" method="post" action="/view" hidden><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="kind" value="{{.Kind}}"></form>
 {{end}}{{if and (eq .Page "queue") .Entries}}<button class="pill" popovertarget="clear" aria-haspopup="dialog">Clear</button>
 {{end}}{{if and .Move (eq .Page "now")}}<button class="icon" popovertarget="move" aria-haspopup="dialog" title="Move to… · ⌥⇧M" aria-label="Move to…" aria-keyshortcuts="Alt+Shift+M"{{if or .Now.Failed (le .Now.Index 0)}} hidden{{end}}>{{icon "swap"}}</button>
@@ -93,8 +93,7 @@
 </div></header>
 {{end}}
 
-{{define "notes"}}{{with .Note}}<p class="note" role="status">{{.}}</p>
-{{end}}{{with .Err}}<p class="note err" role="alert">{{.}}</p>
+{{define "notes"}}{{with .Err}}<p class="note err" role="alert">{{.}}</p>
 {{end}}{{with .Problem}}<p class="note err standing" role="alert">{{.}}</p>
 {{end}}{{end}}
 
@@ -163,12 +162,12 @@
 {{/* A level's view and sort, as the Queue's panel: a card of rows, each with its glyph, the chosen one in the accent
    as the chosen room's; the head the first section's name and the ✕, the next sections' names above their cards, as
    the sidebar's lists. Sort, from the sort button in the header: Custom (as the service sends it), Title, and Artist
-   where rows have one, and for a Spotify playlist's songs Recently added; per device, once for lists of tracks, once
+   where rows have one, and for a service playlist's songs Recently added; per device, once for lists of tracks, once
    for a playlist's songs and once for the rest (OrderKind). On a phone or tablet, every
    level's view button (the view it would switch to, as the desktop's Tiles/List) opens it, with View (Tiles, then
    List) first, and on the Music library's top level its scan. */}}
 {{define "order-panel"}}{{if and .Entries (eq .Page "browse")}}<div class="pop" id="order" popover role="dialog" aria-labelledby="order-head">
-<div class="pop-head"><h2 id="order-head"><span class="phone">View</span>{{if .Sorts}}<span class="desk">Sort</span>{{end}}</h2>{{template "close" "order"}}</div>
+<div class="pop-head"><h2 id="order-head" tabindex="-1" autofocus><span class="phone">View</span>{{if .Sorts}}<span class="desk">Sort</span>{{end}}</h2>{{template "close" "order"}}</div>
 <form class="list phone" method="post" action="/view" aria-label="View"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="kind" value="{{.Kind}}">
 <button class="row{{if .Tiles}} on{{end}}" name="view" value="tiles" aria-pressed="{{.Tiles}}"><span class="art">{{icon "grid"}}</span><span class="txt"><span class="t">Tiles</span></span></button>
 <button class="row{{if not .Tiles}} on{{end}}" name="view" value="list" aria-pressed="{{not .Tiles}}"><span class="art">{{icon "list"}}</span><span class="txt"><span class="t">List</span></span></button>
@@ -187,24 +186,30 @@
 
 {{/* Clear queue, asked first, as the Sonos app asks: when the room plays its queue, the music stops. */}}
 {{define "clear-panel"}}{{if and (eq .Page "queue") .Entries}}<div class="pop confirm" id="clear" popover role="dialog" aria-labelledby="clear-title">
-<div class="pop-head"><h2 id="clear-title">Clear queue</h2>{{template "close" "clear"}}</div>
+<div class="pop-head"><h2 id="clear-title" tabindex="-1" autofocus>Clear queue</h2>{{template "close" "clear"}}</div>
 <p class="meta">Are you sure you want to remove all tracks in the queue?{{if .Plays}} Playback will stop.{{end}}</p>
-<div class="inline end"><button class="pill" popovertarget="clear" popovertargetaction="hide">Cancel</button><form method="post" action="/queue/clear"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="rev" value="{{.Rev}}"><button class="pill primary">Clear all</button></form></div>
+<div class="inline end"><button class="pill" popovertarget="clear" popovertargetaction="hide">Cancel</button><form method="post" action="/queue/clear"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="rev" value="{{.Rev}}"><button class="pill primary">Clear</button></form></div>
 </div>
 {{end}}{{end}}
 
-{{/* The Sonos app's queue choices for an album, a playlist or a track, from its ⋮: a panel titled Queue, the four
-   choices as rows under it, each with its glyph, as the rooms'; the script fills in the item and opens it; without
-   the script, the page with it open (?act=), and a way back. */}}
+{{/* The queue choices for an album, a playlist or a track, from its ⋮: a panel titled Queue, the three choices as
+   rows under it, each with its glyph, as the rooms'; Play all first, as the bar's, with its glyph (a track's: its list
+   from it, as a tap on its row; list is the list's name). For an album or playlist that can be a Sonos favorite
+   (ActHeart, a ⋮'s data-fav), Favorites after it, as the View panel's next sections: Save to or Remove from
+   Favorites, as the heart says it, its glyph filled in green while it is one. The script fills in the item and opens
+   it; without the script, the page with it open (?act=), and a way back. */}}
 {{define "act-panel"}}{{if and .Entries (eq .Page "browse") (not .Fav)}}{{if .Act}}<dialog class="pop ask act" open aria-labelledby="act-title">{{else}}<div class="pop act" id="act" popover role="dialog" aria-labelledby="act-title">{{end}}
 <div class="pop-head"><h2 id="act-title" tabindex="-1" autofocus>Queue</h2>{{if .Act}}<a class="close up" href="{{.ActBack}}" title="Close · Esc" aria-label="Close" aria-keyshortcuts="Escape">{{icon "close"}}</a>{{else}}{{template "close" "act"}}{{end}}</div>
-<form class="list acts" method="post" action="/queue/add"><input type="hidden" name="back" value="{{.ActBack}}"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="n" value="{{if .Act}}{{.ActN}}{{end}}"><input type="hidden" name="src" value="{{.Slug}}"><input type="hidden" name="level" value="{{.Level}}"><input type="hidden" name="id" value="{{with .Act}}{{.ID}}{{end}}"><input type="hidden" name="track" value="{{with .Act}}{{if .Container}}0{{else}}1{{end}}{{end}}"><input type="hidden" name="title" value="{{with .Act}}{{.Title}}{{end}}">
-<button class="row" name="how" value="now"><span class="art">{{icon "play"}}</span><span class="txt"><span class="t">Play now</span></span></button>
+<form class="list acts" method="post" action="/queue/add"><input type="hidden" name="back" value="{{.ActBack}}"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="n" value="{{if .Act}}{{.ActN}}{{end}}"><input type="hidden" name="src" value="{{.Slug}}"><input type="hidden" name="level" value="{{.Level}}"><input type="hidden" name="id" value="{{with .Act}}{{.ID}}{{end}}"><input type="hidden" name="track" value="{{with .Act}}{{if .Container}}0{{else}}1{{end}}{{end}}"><input type="hidden" name="title" value="{{with .Act}}{{.Title}}{{end}}"><input type="hidden" name="list" value="{{.Title}}">
+<button class="row" name="how" value="replace"><span class="art">{{icon "playlist-play"}}</span><span class="txt"><span class="t">Play all</span></span></button>
 <button class="row" name="how" value="next"><span class="art">{{icon "queue-next"}}</span><span class="txt"><span class="t">Play next</span></span></button>
 <button class="row" name="how" value="end"><span class="art">{{icon "playlist-add"}}</span><span class="txt"><span class="t">Add to end of queue</span></span></button>
-<button class="row" name="how" value="replace"><span class="art">{{icon "playlist-play"}}</span><span class="txt"><span class="t">Replace queue</span></span></button>
 </form>
-{{if .Act}}<div class="inline end"><a class="pill" href="{{.ActBack}}">Cancel</a></div>
+{{if .Hearts}}{{$on := eq .ActHeart "on"}}<h2 class="faves"{{if not .ActHeart}} hidden{{end}}>Favorites</h2>
+<form class="list acts faves" method="post" action="/favorite/item"{{if not .ActHeart}} hidden{{end}}><input type="hidden" name="back" value="{{.ActBack}}"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="n" value="{{if .Act}}{{.ActN}}{{end}}"><input type="hidden" name="src" value="{{.Slug}}"><input type="hidden" name="level" value="{{.Level}}"><input type="hidden" name="id" value="{{with .Act}}{{.ID}}{{end}}">
+<button class="row fav{{if $on}} saved{{end}}" name="do" value="{{if $on}}remove{{else}}save{{end}}"><span class="art">{{icon "heart"}}{{icon "heart-on"}}</span><span class="txt"><span class="t">{{if $on}}Remove from{{else}}Save to{{end}} Favorites</span></span></button>
+</form>{{end}}
+{{if .Act}}<div class="inline end"><a class="pill up" href="{{.ActBack}}">Cancel</a></div>
 </dialog>{{else}}</div>{{end}}
 {{end}}{{end}}
 

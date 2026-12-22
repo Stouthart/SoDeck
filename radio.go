@@ -115,7 +115,7 @@ func ownAddr(a netip.Addr) bool {
 	return own || !read
 }
 
-// radioClient is the internet's (spotify.go), dialing only what radioPublic allows, following up to five redirects.
+// radioClient is the internet's (service.go), dialing only what radioPublic allows, following up to five redirects.
 func radioClient() *http.Client {
 	d := &net.Dialer{Timeout: radioWait, Control: func(_, address string, _ syscall.RawConn) error {
 		if ap, err := netip.ParseAddrPort(address); err != nil || !radioPublic(ap.Addr()) || ownAddr(ap.Addr()) {

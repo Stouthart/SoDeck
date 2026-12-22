@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/xml"
 	"io"
 	"slices"
 	"strings"
@@ -173,6 +174,17 @@ func TestLabel(t *testing.T) {
 		got := label(d)
 		if len(got) > maxLabel || !utf8.ValidString(got) || !strings.HasPrefix(s, got) || len(s) <= maxLabel && got != s {
 			t.Errorf("%d bytes: %d bytes back", len(s), len(got))
+		}
+	}
+}
+
+// TestEscAsXML: esc's way around xml.EscapeText for plain text gives what it gives.
+func TestEscAsXML(t *testing.T) {
+	for _, s := range []string{"", "Living Room", "Tom & Jerry", `a "b" 'c'`, "<x>", "tab\there", "line\nbreak", "é", "~", "\x7f", "\x00"} {
+		var b strings.Builder
+		xml.EscapeText(&b, []byte(s))
+		if got := esc(s); got != b.String() {
+			t.Errorf("esc(%q) = %q, want %q", s, got, b.String())
 		}
 	}
 }
