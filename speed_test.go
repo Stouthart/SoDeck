@@ -621,3 +621,17 @@ func TestSearchKeepsFavorites(t *testing.T) {
 		t.Errorf("Search again kept favorites it didn't find: %+v", h.favorites)
 	}
 }
+
+// TestSearchKeepsModels: a search no player answered keeps the grouping it had, and with it its rooms' models: their
+// icons, and the TV's input (HDMI rather than TV).
+func TestSearchKeepsModels(t *testing.T) {
+	k := room{ID: "RINCON_K", Name: "Living Room", Host: "192.168.8.10:1400", Own: "192.168.8.10:1400"}
+	h := newHousehold()
+	h.topo, h.topoAt, h.player = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}},
+		time.Now(), k.Host
+	h.models = map[string]string{k.ID: "Arc"}
+	h.commit(houseRead{}, nil, nil, map[string]string{}, true) // no player answered: readModels had no rooms of its own
+	if m := h.snapshot(t.Context(), 0).Models[k.ID]; m != "Arc" {
+		t.Errorf("the Living Room's model %q after a search no player answered, want Arc", m)
+	}
+}

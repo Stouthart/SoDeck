@@ -51,6 +51,7 @@
   let volTo = null, volBusy = false, volTimer = 0; // Now Playing's volume slider (below)
   let heartBusy = false;     // the heart's tap on its way: another one waits for its answer
   const choosing = new Map(); // a room's setting ("room key") → its choice still to send, while one is on its way
+  const acting = new Set();   // a ⋮'s choice for its item (its form's address and fields), while it's on its way
 
   // sameItem: two states of the same thing playing, as far as the stream tells (it has no track's id).
   const sameItem = (a, b) => a === b || !!(a && b &&
@@ -197,9 +198,9 @@
     });
     each(".now-page .dev", e => {
       // For a room on a phone, on a line of its own: what its output does (green at the track's own rate, in the
-      // warning color when it resamples), the name of what it plays to, and in the warning color how many times that
-      // output ran out of sound: four parts, with the dots before the name and before the count.
-      const [out, name, dot, dry] = e.children;
+      // warning color when it resamples), in the warning color how many times that output ran out of sound, and last
+      // the name of what it plays to, as SoPlay's own screen: four parts, with the dots before the count and the name.
+      const [out, dot, dry, name] = e.children;
       e.hidden = !s.output && !s.outputDry;
       out.textContent = s.output || "";
       out.classList.toggle("warn", !!s.outputWarn);
@@ -244,6 +245,7 @@
       e.title = (s.repeat === "one" ? "Repeat one" : "Repeat") + " · ⌥R";
     });
     if (!heartBusy) hearts(s.heart); // a tap's heart stays until its answer
+    each("#save [name=key]", e => { e.value = s.key; }); // the track the heart is for, which Deck checks
     tick();
   }
 
@@ -696,8 +698,16 @@
     // the page has that ⋮ now (read again meanwhile), and while another ⋮ opened meanwhile, its panel stays.
     // The page's own panel alone: one of a page opened with it (?act=) sends its form as without the script.
     if (f.matches("[popover] .acts")) {
-      const p = f.closest("[popover]"), a = actFor;
-      const ok = await send(f.action, fields, b) !== null;
+      // The same choice for the same item while it's on its way, also from a panel the page read again meanwhile,
+      // would add the item twice: it's dropped; another choice, or another item's, goes. The item by its id, not its
+      // row (n), which a page read again may have moved.
+      const p = f.closest("[popover]"), a = actFor, key = new URLSearchParams(fields);
+      key.delete("n");
+      const id = f.action + "?" + key;
+      if (acting.has(id)) return;
+      acting.add(id);
+      const ok = await send(f.action, fields, b) !== null; // send doesn't throw: what went wrong is its note
+      acting.delete(id);
       if (ok && f.matches(".faves") && a) {
         const now = a.isConnected ? a :
           document.querySelector(`a.more[data-n="${CSS.escape(a.dataset.n)}"][data-id="${CSS.escape(a.dataset.id)}"]`);

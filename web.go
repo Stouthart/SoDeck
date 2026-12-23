@@ -128,6 +128,7 @@ type view struct {
 	InLibrary bool     // any level of it: whether a scan runs
 	Scanning  bool     // one runs: the scan's icon turns in the header, on every level and device
 	Chain     bool     // a music service's level: its links carry its path (Trail, see Link)
+	down      string   // what its links carry as their from: the pages of the levels above, and this one's (see Link)
 	Sorts     bool     // the level can be put in order: its order (Custom order, Title or Artist), and whether Artist can
 	Order     int
 	OrderKind string // the memory the order is kept in (orderKind), which the Sort form names
@@ -179,7 +180,7 @@ func (v view) SettingsLink() string {
 // for a container, the address it opens. Worked out once per page (items): the template reads fields alone, as a
 // method or function it calls costs a reflected call, and a list page draws a hundred rows of them.
 type item struct {
-	E        entry
+	E        *entry // in the view's Entries: a hundred copies of an entry would double the items' memory
 	N        int
 	Pos      int // its place from 1, as the queue's forms send it
 	No       int // its track number, shown before its name on an album's level (see albumLevel); 0 for none
@@ -225,7 +226,7 @@ func (v view) items(class string) []item {
 	covers := 0
 	for i, e := range v.Entries {
 		at := v.Start + i
-		it := item{E: e, N: at, Pos: at + 1, Class: class, Row: class == "row", Link: v.Link(e, at), Acts: e.Acts(),
+		it := item{E: &v.Entries[i], N: at, Pos: at + 1, Class: class, Row: class == "row", Link: v.Link(e, at), Acts: e.Acts(),
 			Detail: e.Detail(), Art: artPath(e.Thumb), Glyph: icon("music")}
 		it.Playable, it.TooHigh = e.fits()
 		if e.Container {
@@ -298,8 +299,60 @@ func albumLevel(es []entry) bool {
 	return tracks > 0
 }
 
+// trackNumbers numbers the tracks of level id of source s by their places from start, where neither the source nor
+// their tags do: a music service's album, which sends none, and a Music library album whose tags don't tell its tracks
+// apart, as a podcast's episodes, which all say 1, or nothing. Such a level is never put in another order (see
+// sorts): its places are its numbers. A service's discs aren't told apart: a second one's count on. Whether the level
+// is such an album, numbered here or by its tags.
+func trackNumbers(s *server, id string, es []entry, start int) bool {
+	service := s.Kind == kindService && s.sv.kind(id) == "album"
+	library := s.Kind == kindLibrary && oneAlbum(es)
+	if service || library && !numberedApart(es) {
+		n := start
+		for i := range es {
+			if !es[i].Container {
+				n++
+				es[i].Track = n
+			}
+		}
+	}
+	return service || library
+}
+
+// oneAlbum: es's tracks, one at least, are all of one album, by its name.
+func oneAlbum(es []entry) bool {
+	album := ""
+	for _, e := range es {
+		if e.Container {
+			continue
+		}
+		if e.Album == "" || album != "" && e.Album != album {
+			return false
+		}
+		album = e.Album
+	}
+	return album != ""
+}
+
+// numberedApart: each of es's tracks has a number of its own on its disc, as an album's tags give them.
+func numberedApart(es []entry) bool {
+	seen := map[[2]int]bool{}
+	for _, e := range es {
+		if e.Container {
+			continue
+		}
+		k := [2]int{e.Disc, e.Track}
+		if e.Track <= 0 || seen[k] {
+			return false
+		}
+		seen[k] = true
+	}
+	return true
+}
+
 // Link is a container's address; a music service's carries its path from the top (this level's, Trail, and its own
-// place here), so its page finds its title and the way back also when Deck doesn't remember them.
+// place here), so its page finds its title and the way back also when Deck doesn't remember them. Every one carries
+// the page each level above it was on (from), so its way back opens the page it was opened from.
 func (v view) Link(e entry, at int) string {
 	if !e.Container {
 		return ""
@@ -308,11 +361,67 @@ func (v view) Link(e entry, at int) string {
 	if v.Chain {
 		p += v.Trail + "&p=" + url.QueryEscape(strconv.Itoa(at)+":"+e.ID)
 	}
-	return p
+	return p + v.down
 }
 
 func levelPath(slug, id string) string {
 	return "/" + slug + "?id=" + url.QueryEscape(id)
+}
+
+// maxAbove is the levels above whose pages an address carries at most, the nearest ones: as many as a service's path.
+const maxAbove = 20
+
+// pagesAbove are an address's from, "200.0": the first place of the page each level above was on, the one right
+// above last; a level above the first given was on its first page. None for one that isn't that.
+func pagesAbove(s string) []int {
+	if s == "" {
+		return nil
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) > maxAbove {
+		return nil
+	}
+	out := make([]int, len(parts))
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 || n > 1<<20 || strconv.Itoa(n) != p {
+			return nil
+		}
+		out[i] = n
+	}
+	return out
+}
+
+// fromQuery is pages as an address's from, its first pages ahead of the others left out; "" when all are first pages,
+// as nearly every link's are.
+func fromQuery(pages []int) string {
+	pages = pages[max(0, len(pages)-maxAbove):]
+	for len(pages) > 0 && pages[0] == 0 {
+		pages = pages[1:]
+	}
+	if len(pages) == 0 {
+		return ""
+	}
+	parts := make([]string, len(pages))
+	for i, n := range pages {
+		parts[i] = strconv.Itoa(n)
+	}
+	return "&from=" + strings.Join(parts, ".")
+}
+
+// backTo is up, the level above's address, at the page it was on (the last of above), with the pages above it.
+func backTo(up string, above []int) string {
+	if len(above) == 0 {
+		return up
+	}
+	q := fromQuery(above[:len(above)-1])
+	if n := above[len(above)-1]; n > 0 {
+		q = "&start=" + strconv.Itoa(n) + q
+	}
+	if q != "" && !strings.Contains(up, "?") {
+		q = "?" + q[1:]
+	}
+	return up + q
 }
 
 func newWeb(h *household, st *store, poll time.Duration) *web {
@@ -653,6 +762,7 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	start, _ := strconv.Atoi(q.Get("start"))
 	start = max(start, 0)
+	above := pagesAbove(q.Get("from"))
 	var s *server
 	var p page
 	var err error
@@ -759,7 +869,18 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 		w.render(rw, r, "browse", v)
 		return
 	}
+	// A page past the level's end, as a way back can ask of a level other than the one it was opened from (the Music
+	// library's album names its own level above, not Albums): the level's first page.
+	if err == nil && start > 0 && p.Total > 0 && start >= p.Total {
+		u := *r.URL
+		qq := u.Query()
+		qq.Del("start")
+		u.RawQuery = qq.Encode()
+		http.Redirect(rw, r, u.RequestURI(), http.StatusSeeOther)
+		return
+	}
 	v.Slug, v.Title, v.Entries, v.Start, v.Fav, v.Level = s.Slug, title, p.Entries, start, s.Kind == kindFavorites, level
+	v.down = fromQuery(append(slices.Clone(above), start))
 	for i := range v.Sources {
 		v.Sources[i].On = v.Sources[i].Path == "/"+s.Slug
 	}
@@ -771,6 +892,7 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 				v.Up += chain[:len(chain)-1].query()
 			}
 		}
+		v.Up = backTo(v.Up, above) // at the page this level was opened from
 	}
 	if s.Kind == kindService { // this level's path, which its links carry on (see Link)
 		v.Chain, v.Trail = true, chain.query()
@@ -779,7 +901,7 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 		log.Printf("browse %q: %v", s.Name, err)
 		v.Problem = sourceNoAnswer(s, level, err)
 	}
-	v.album = albumLevel(p.Entries)
+	v.album = trackNumbers(s, level, p.Entries, start) || albumLevel(p.Entries)
 	v.HasTracks = slices.ContainsFunc(p.Entries, func(e entry) bool { return !e.Container })
 	v.Kind = "items"
 	if len(p.Entries) > 0 && !p.Entries[0].Container {
@@ -853,7 +975,10 @@ func (w *web) hearts(ctx context.Context, fav, s *server, es []entry) []string {
 	out := make([]string, len(es))
 	for i, e := range es {
 		if key := w.h.itemKey(s, e); key != "" {
-			out[i] = map[bool]string{true: "on", false: "off"}[ids[key] != ""]
+			out[i] = "off"
+			if ids[key] != "" {
+				out[i] = "on"
+			}
 		}
 	}
 	return out
@@ -1048,19 +1173,31 @@ func loadArtKey(st *store) []byte {
 	return k
 }
 
-// artSigners are keyed HMACs, made once each and Reset between uses: keying one costs two SHA-256 blocks and its
-// allocations, at every cover of a page.
-var artSigners = sync.Pool{New: func() any { return hmac.New(sha256.New, artKey) }}
+// artSigner is a keyed HMAC, made once and Reset between uses (keying one costs two SHA-256 blocks and its
+// allocations, at every cover of a page), with room for what it signs and its sum: an HMAC takes bytes alone.
+type artSigner struct {
+	mac hash.Hash
+	buf []byte
+}
+
+var artSigners = sync.Pool{New: func() any { return &artSigner{mac: hmac.New(sha256.New, artKey)} }}
+
+// artSignTo puts u's signature, as its address has it, in sig.
+func artSignTo(sig *[32]byte, u string) {
+	s := artSigners.Get().(*artSigner)
+	s.mac.Reset()
+	s.buf = append(s.buf[:0], u...)
+	s.mac.Write(s.buf)
+	s.buf = s.mac.Sum(s.buf[:0])
+	hex.Encode(sig[:], s.buf[:16])
+	artSigners.Put(s)
+}
 
 // artSign is u's signature in its address.
 func artSign(u string) string {
-	m := artSigners.Get().(hash.Hash)
-	m.Reset()
-	io.WriteString(m, u)
-	var sum [sha256.Size]byte
-	s := hex.EncodeToString(m.Sum(sum[:0])[:16])
-	artSigners.Put(m)
-	return s
+	var sig [32]byte
+	artSignTo(&sig, u)
+	return string(sig[:])
 }
 
 // artPath is a device's image as the pages ask for it, signed.
@@ -1068,7 +1205,9 @@ func artPath(u string) string {
 	if u == "" {
 		return ""
 	}
-	return "/art?u=" + url.QueryEscape(u) + "&s=" + artSign(u)
+	var sig [32]byte
+	artSignTo(&sig, u)
+	return "/art?u=" + url.QueryEscape(u) + "&s=" + string(sig[:])
 }
 
 func (w *web) render(rw http.ResponseWriter, r *http.Request, name string, v view) {

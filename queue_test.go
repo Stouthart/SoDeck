@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -393,5 +394,210 @@ func TestQueueOpensWhereItPlays(t *testing.T) {
 				t.Errorf("%s (plays %v, %v tracks): %q in\n%.1500s", c.target, c.plays, c.totals, s, body)
 			}
 		}
+	}
+}
+
+// shortQueue is a fake room's queue Browse that sends at most most tracks per page, whatever was asked, as SoPlay
+// does when the escaped reply would pass its cap; NumberReturned says how many, TotalMatches the queue's length.
+// item gives track i's (from 0) DIDL item.
+func shortQueueBrowse(rw http.ResponseWriter, body string, total, most int, item func(i int) string) {
+	arg := func(name string) int {
+		_, v, _ := strings.Cut(body, "<"+name+">")
+		v, _, _ = strings.Cut(v, "<")
+		n, _ := strconv.Atoi(v)
+		return n
+	}
+	from, count := arg("StartingIndex"), arg("RequestedCount")
+	to := min(from+min(count, most), total)
+	var items strings.Builder
+	for i := from; i < to; i++ {
+		items.WriteString(item(i))
+	}
+	rw.Write(reply("ContentDirectory", "Browse", "<Result>"+esc(didlHead+items.String()+"</DIDL-Lite>")+
+		"</Result><NumberReturned>"+strconv.Itoa(max(to-from, 0))+"</NumberReturned><TotalMatches>"+
+		strconv.Itoa(total)+"</TotalMatches><UpdateID>7</UpdateID>"))
+}
+
+// TestQueueOpensWhereItPlaysShortPages: a room that sends fewer tracks per page than asked (31 of 100) still opens
+// the Queue on the page holding the track that plays, its row #now; with full pages, no more reads than before.
+func TestQueueOpensWhereItPlaysShortPages(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	k := room{ID: "RINCON_K", Name: "Legion"}
+	var mu sync.Mutex
+	most, playing, browses := 31, 50, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_, action, _ := strings.Cut(strings.Trim(r.Header.Get("SOAPACTION"), `"`), "#")
+		svc := strings.Split(r.URL.Path, "/")[2]
+		mu.Lock()
+		defer mu.Unlock()
+		switch action {
+		case "Browse":
+			browses++
+			shortQueueBrowse(rw, string(b), 250, most, func(i int) string {
+				return fmt.Sprintf(`<item id="Q:0/%d" parentID="Q:0" restricted="true"><dc:title>Track %d</dc:title>`+
+					`<upnp:class>object.item.audioItem.musicTrack</upnp:class></item>`, i+1, i+1)
+			})
+		case "GetMediaInfo":
+			rw.Write(reply(svc, action, "<CurrentURI>"+esc(queueURI(k))+"</CurrentURI>"))
+		case "GetPositionInfo":
+			rw.Write(reply(svc, action, "<Track>"+strconv.Itoa(playing)+"</Track><TrackMetaData></TrackMetaData>"+
+				"<TrackDuration>0:03:00</TrackDuration><RelTime>0:00:10</RelTime><TrackURI>x-file-cifs://nas/Music/a.flac</TrackURI>"))
+		case "GetTransportInfo":
+			rw.Write(reply(svc, action, "<CurrentTransportState>PLAYING</CurrentTransportState>"+
+				"<CurrentTransportStatus>OK</CurrentTransportStatus>"))
+		default:
+			rw.Write(reply(svc, action, ""))
+		}
+	}))
+	defer srv.Close()
+	k.Host, k.Own = srv.Listener.Addr().String(), srv.Listener.Addr().String()
+	h := newHousehold()
+	close(h.ready)
+	h.topo, h.topoAt = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}}, time.Now()
+	app := newWeb(h, testStore(t), pollDefault).routes()
+	for _, c := range []struct {
+		most, playing, browses int
+	}{
+		{31, 50, 0},  // past the first short page, before the second full page would start
+		{31, 150, 0}, // past the full page's start: the page from 100 holds 101-131
+		{100, 150, 2},
+		{100, 50, 1},
+	} {
+		mu.Lock()
+		most, playing, browses = c.most, c.playing, 0
+		mu.Unlock()
+		req := httptest.NewRequest(http.MethodGet, "/queue", nil)
+		req.AddCookie(&http.Cookie{Name: "room", Value: k.ID})
+		page := httptest.NewRecorder()
+		app.ServeHTTP(page, req)
+		body := page.Body.String()
+		if want := `id="now"><button class="pick" name="n" value="` + strconv.Itoa(c.playing) + `"`; !strings.Contains(body, want) {
+			t.Errorf("%d a page, playing %d: no row #now for it", c.most, c.playing)
+		}
+		mu.Lock()
+		if c.browses > 0 && browses != c.browses {
+			t.Errorf("%d a page, playing %d: %d Browses, want %d", c.most, c.playing, browses, c.browses)
+		}
+		mu.Unlock()
+	}
+}
+
+// TestQueuedAtShortPages: the tapped track, not at its place in the list (the speaker left one out), is found among
+// those that came though the room sends fewer per page than asked.
+func TestQueuedAtShortPages(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	link := func(i int) string {
+		return "x-sonos-spotify:spotify%3atrack%3aT" + strconv.Itoa(i) + "?sid=9&flags=8224&sn=2"
+	}
+	var queue []string // T1…T100 but T3, which the speaker left out
+	for i := 1; i <= 100; i++ {
+		if i != 3 {
+			queue = append(queue, link(i))
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		shortQueueBrowse(rw, string(b), len(queue), 31, func(i int) string {
+			return "<item><res>" + esc(queue[i]) + "</res></item>"
+		})
+	}))
+	defer srv.Close()
+	g := room{ID: "RINCON_K", Name: "Kitchen", Host: srv.Listener.Addr().String()}
+	// T60 was the 60th of the list (place 59), and is the 59th in the queue: queue place 59.
+	if got := queuedAt(t.Context(), g, 1, len(queue), 59, "spotify:track:T60"); got != 59 {
+		t.Errorf("tapped T60: queue place %d, want 59", got)
+	}
+}
+
+// TestLoneQueueServiceDetail: a Qobuz track in a SoPlay room's queue, by Deck's own address as the room gives it back,
+// shows no format on the Queue page, over HTTPS as over HTTP: Deck hands a room on its own its own scheme and name
+// (forRoom), so over HTTPS the link comes back https://<Deck's name>/file?….
+func TestLoneQueueServiceDetail(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	link := "x-sonos-http:track%3a1%3a5.mp3?sid=31&flags=8232&sn=6"
+	for _, base := range []string{"https://deck.home.example:8788", "http://192.168.8.2:8788"} {
+		file := base + "/file?u=" + url.QueryEscape(link) + "&s=" + fileSign(link)
+		srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			_, action, _ := strings.Cut(strings.Trim(r.Header.Get("SOAPACTION"), `"`), "#")
+			svc := strings.Split(r.URL.Path, "/")[2]
+			switch action {
+			case "Browse":
+				shortQueueBrowse(rw, string(b), 1, 100, func(int) string {
+					return `<item id="Q:0/1" parentID="Q:0" restricted="true"><dc:title>Song</dc:title><dc:creator>Someone</dc:creator>` +
+						`<upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo="http-get:*:audio/mpeg:*" ` +
+						`duration="0:03:00">` + esc(file) + `</res></item>`
+				})
+			default:
+				rw.Write(reply(svc, action, ""))
+			}
+		}))
+		host := srv.Listener.Addr().String()
+		k := room{ID: "SOPLAY_1", Name: "Legion", Own: host}
+		h := newHousehold()
+		close(h.ready)
+		h.topo, h.topoAt, h.player = topology{GroupOf: map[string]string{}}, time.Now(), ""
+		h.lone = []room{k}
+		app := newWeb(h, testStore(t), pollDefault).routes()
+		req := httptest.NewRequest(http.MethodGet, "/queue?start=0", nil)
+		req.AddCookie(&http.Cookie{Name: "room", Value: k.ID})
+		page := httptest.NewRecorder()
+		app.ServeHTTP(page, req)
+		body := page.Body.String()
+		if !strings.Contains(body, `<span class="meta">Someone · 3:00</span>`) {
+			i := strings.Index(body, `<span class="t">Song</span>`)
+			t.Errorf("%s: the Qobuz row's line isn't \"Someone · 3:00\": %.120s", base, body[max(i, 0):])
+		}
+		srv.Close()
+	}
+}
+
+// TestUnqueueSoPlayStale: a SoPlay room takes RemoveTrackFromQueue by place alone, its UpdateID passed over, so a ⊖
+// from a page whose queue changed since must be refused by Deck itself: here a track put in at place 2 by another
+// device moved the row the page showed at 3 to 4, and the ⊖ of that row must not take the track now at 3.
+func TestUnqueueSoPlayStale(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	var mu sync.Mutex
+	queue, version := []string{"A", "X", "B", "C"}, 6 // the page read A, B, C at version 5; X went in after
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_, action, _ := strings.Cut(strings.Trim(r.Header.Get("SOAPACTION"), `"`), "#")
+		mu.Lock()
+		defer mu.Unlock()
+		switch action {
+		case "Browse":
+			rw.Write(reply("ContentDirectory", "Browse", "<Result>"+esc(`<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"></DIDL-Lite>`)+
+				"</Result><NumberReturned>0</NumberReturned><TotalMatches>"+strconv.Itoa(len(queue))+
+				"</TotalMatches><UpdateID>"+strconv.Itoa(version)+"</UpdateID>"))
+			return
+		case "RemoveTrackFromQueue": // SoPlay: the place alone, whatever UpdateID says
+			m := tagRE.FindAllStringSubmatch(string(b), -1)
+			for _, x := range m {
+				if x[1] == "ObjectID" {
+					n, _ := strconv.Atoi(strings.TrimPrefix(x[2], "Q:0/"))
+					if n >= 1 && n <= len(queue) {
+						queue = slices.Delete(queue, n-1, n)
+						version++
+					}
+				}
+			}
+		}
+		rw.Write(reply("AVTransport", action, ""))
+	}))
+	defer srv.Close()
+	k := room{ID: "soplay-legion", Name: "Legion Tab", Lone: true, Host: srv.Listener.Addr().String(),
+		Own: srv.Listener.Addr().String()}
+	h := newHousehold()
+	close(h.ready)
+	h.topo, h.topoAt = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}}, time.Now()
+	app := newWeb(h, testStore(t), pollDefault).routes()
+	rec := post(app, "/queue/remove", k.ID, url.Values{"n": {"3"}, "rev": {"5"}, "back": {"/queue"}})
+	note, _ := cookie(rec, "note")
+	note, _ = url.QueryUnescape(note)
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(queue, []string{"A", "X", "B", "C"}) || !strings.Contains(note, "changed") {
+		t.Errorf("a stale ⊖ on a SoPlay room: queue now %v, note %q (want it untouched, and told why)", queue, note)
 	}
 }

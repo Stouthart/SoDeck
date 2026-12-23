@@ -499,7 +499,8 @@ func (h *household) commit(house houseRead, lone []room, servers []*server, mode
 	keepWaiting bool) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if house.player != "" && !house.at.Before(h.topoAt) {
+	took := house.player != "" && !house.at.Before(h.topoAt)
+	if took {
 		if keepWaiting && house.favorites == nil {
 			house.favorites = repoint(h.favorites, house.player)
 		}
@@ -520,6 +521,16 @@ func (h *household) commit(house houseRead, lone []room, servers []*server, mode
 	h.lone = lone
 	h.servers = keepSources(servers, h.servers, h.missed, keepWaiting)
 	repointLibrary(h.servers, h.player, h.favorites)
+	if !took { // the grouping kept isn't this search's: its rooms keep their models
+		for _, r := range h.topo.Rooms {
+			if m, ok := h.models[r.ID]; ok && models[r.ID] == "" {
+				if models == nil {
+					models = map[string]string{}
+				}
+				models[r.ID] = m
+			}
+		}
+	}
 	h.models = models
 	h.scanned = time.Now()
 	return len(h.servers)

@@ -1046,3 +1046,147 @@ func TestArtSignPooled(t *testing.T) {
 		}
 	}
 }
+
+// TestPagesAbove: a level's links carry the page each level above was on, and its way back opens the page it was
+// opened from, two levels up too; first pages, as nearly every link's are, add nothing to an address.
+func TestPagesAbove(t *testing.T) {
+	for s, want := range map[string][]int{"": nil, "200": {200}, "200.0": {200, 0}, "a": nil, "-1": nil, "+5": nil,
+		"01": nil, "1.": nil, strings.Repeat("1.", maxAbove) + "1": nil} {
+		if got := pagesAbove(s); !slices.Equal(got, want) {
+			t.Errorf("pagesAbove(%q): %v, want %v", s, got, want)
+		}
+	}
+	long := make([]int, maxAbove+5)
+	long[0], long[len(long)-1] = 100, 300
+	for _, c := range []struct {
+		pages []int
+		want  string
+	}{
+		{nil, ""}, {[]int{0, 0}, ""}, {[]int{0, 100}, "&from=100"}, {[]int{200, 0}, "&from=200.0"},
+		{long, "&from=300"}, // the nearest maxAbove alone: the 100 beyond them is taken as a first page
+	} {
+		if got := fromQuery(c.pages); got != c.want {
+			t.Errorf("fromQuery(%v): %q, want %q", c.pages, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		up    string
+		above []int
+		want  string
+	}{
+		{"/library?id=A", nil, "/library?id=A"}, {"/library?id=A", []int{0}, "/library?id=A"},
+		{"/library?id=A", []int{200}, "/library?id=A&start=200"}, {"/spotify", []int{200}, "/spotify?start=200"},
+		{"/library?id=A", []int{300, 0}, "/library?id=A&from=300"},
+		{"/server", []int{300, 100}, "/server?start=100&from=300"},
+	} {
+		if got := backTo(c.up, c.above); got != c.want {
+			t.Errorf("backTo(%q, %v): %q, want %q", c.up, c.above, got, c.want)
+		}
+	}
+	// Artists, page 3 → an artist → an album → Back → Back: Artists, page 3.
+	artists := view{Slug: "library", Start: 200}
+	artists.down = fromQuery([]int{artists.Start})
+	toArtist := artists.Link(entry{ID: "A:ALBUMARTIST/Band", Container: true}, 205)
+	u, _ := url.Parse(toArtist)
+	artist := view{Slug: "library", down: fromQuery(append(pagesAbove(u.Query().Get("from")), 0))}
+	toAlbum := artist.Link(entry{ID: "A:ALBUMARTIST/Band/LP", Container: true}, 0)
+	if toArtist != "/library?id=A%3AALBUMARTIST%2FBand&from=200" || !strings.HasSuffix(toAlbum, "&from=200.0") {
+		t.Fatalf("links %q, %q", toArtist, toAlbum)
+	}
+	u, _ = url.Parse(toAlbum)
+	backToArtist := backTo(levelPath("library", "A:ALBUMARTIST/Band"), pagesAbove(u.Query().Get("from")))
+	u, _ = url.Parse(backToArtist)
+	if got := backTo(levelPath("library", "A:ALBUMARTIST"), pagesAbove(u.Query().Get("from"))); backToArtist !=
+		"/library?id=A%3AALBUMARTIST%2FBand&from=200" || got != "/library?id=A%3AALBUMARTIST&start=200" {
+		t.Errorf("back %q, then %q", backToArtist, got)
+	}
+}
+
+// TestServiceAlbumNumbers: a service's album, which sends no track numbers, shows its tracks numbered by their place
+// on it, on any page of it; its way back opens the page it was opened from.
+func TestServiceAlbumNumbers(t *testing.T) {
+	_, _, h := newFakeHouse(t)
+	w := newWeb(h, testStore(t), pollDefault)
+	app := w.routes()
+	linkSpotify(t, w, nil)
+	internet = &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(r.Body)
+		f := fields(body, "id", "index")
+		out := `<index>` + f["index"] + `</index><count>1</count><total>1</total><mediaCollection><id>spotify:album:A` +
+			`</id><itemType>album</itemType><title>LP</title></mediaCollection>`
+		if f["id"] == "spotify:album:A" {
+			out = `<index>` + f["index"] + `</index><count>3</count><total>103</total>`
+			for _, name := range []string{"One", "Two", "Three"} {
+				out += `<mediaMetadata><id>spotify:track:` + name + `</id><itemType>track</itemType><title>` + name +
+					`</title><trackMetadata><artist>Band</artist><album>LP</album><duration>200</duration>` +
+					`</trackMetadata></mediaMetadata>`
+			}
+		}
+		b := `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><getMetadataResponse ` +
+			`xmlns="http://www.sonos.com/Services/1.1"><getMetadataResult>` + out + `</getMetadataResult>` +
+			`</getMetadataResponse></s:Body></s:Envelope>`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(b)), Header: http.Header{},
+			Request: r}, nil
+	})}
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet,
+		"http://192.168.8.147:8788/spotify?id=spotify%3Aalbum%3AA&p=207%3Aspotify%3Aalbum%3AA&start=100&from=200", nil))
+	page := rec.Body.String()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d", rec.Code)
+	}
+	for _, want := range []string{`<span class="no">101</span>One`, `<span class="no">103</span>Three`,
+		`class="parent wide up" href="/spotify?start=200"`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the album's page lacks %s", want)
+		}
+	}
+	// Past its end, as a way back to a smaller level than the one it came from: its first page.
+	rec = httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest(http.MethodGet,
+		"http://192.168.8.147:8788/spotify?id=spotify%3Aalbum%3AA&start=200&from=300", nil))
+	if loc := rec.Header().Get("Location"); rec.Code != http.StatusSeeOther || strings.Contains(loc, "start=") ||
+		!strings.Contains(loc, "from=300") {
+		t.Errorf("past the end: %d %q", rec.Code, loc)
+	}
+}
+
+// TestTrackNumbers: a Music library album keeps its tags' numbers where they tell its tracks apart, discs too, and is
+// numbered by place where they don't, as a podcast's episodes; a list of more than one album, or another source's
+// level, gets none of its own; a service's album is numbered by place, from the page's start.
+func TestTrackNumbers(t *testing.T) {
+	tr := func(album string, disc, n int) entry { return entry{Album: album, Disc: disc, Track: n} }
+	library, minim := &server{Kind: kindLibrary}, &server{Kind: kindServer}
+	spotify := &server{Kind: kindService, sv: spotifyOf(nil)}
+	numbers := func(es []entry) []int {
+		var out []int
+		for _, e := range es {
+			out = append(out, e.Track)
+		}
+		return out
+	}
+	for _, c := range []struct {
+		name  string
+		s     *server
+		id    string
+		es    []entry
+		start int
+		album bool
+		want  []int
+	}{
+		{"an album's own", library, "A:ALBUM/LP", []entry{tr("LP", 0, 3), tr("LP", 0, 1)}, 0, true, []int{3, 1}},
+		{"two discs", library, "A:ALBUM/LP", []entry{tr("LP", 1, 1), tr("LP", 2, 1)}, 0, true, []int{1, 1}},
+		{"episodes all 1", library, "A:ALBUM/Show", []entry{tr("Show", 0, 1), tr("Show", 0, 1)}, 0, true, []int{1, 2}},
+		{"episodes, none", library, "A:ALBUM/Show", []entry{tr("Show", 0, 0), tr("Show", 0, 0)}, 100, true,
+			[]int{101, 102}},
+		{"songs of two albums", library, "A:TRACKS", []entry{tr("A", 0, 0), tr("B", 0, 0)}, 0, false, []int{0, 0}},
+		{"a server's", minim, "1$2", []entry{tr("Show", 0, 0), tr("Show", 0, 0)}, 0, false, []int{0, 0}},
+		{"a service's album", spotify, "spotify:album:A", []entry{{}, {}}, 50, true, []int{51, 52}},
+		{"a service's playlist", spotify, "spotify:playlist:P", []entry{{}, {}}, 0, false, []int{0, 0}},
+	} {
+		es := slices.Clone(c.es)
+		if album := trackNumbers(c.s, c.id, es, c.start); album != c.album || !slices.Equal(numbers(es), c.want) {
+			t.Errorf("%s: album %v, numbers %v; want %v, %v", c.name, album, numbers(es), c.album, c.want)
+		}
+	}
+}

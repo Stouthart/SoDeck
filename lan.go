@@ -108,6 +108,20 @@ func ownAddrs(a netip.Addr) (own, read bool) {
 	return slices.Contains(subnets.own, a.Unmap()), subnets.read
 }
 
+// homeNet6: a is an IPv6 address in the /64 of one of this machine's own global ones: a network it is on, where SLAAC
+// gives each device an address, the home network's speakers and NAS among them, that is global all the same.
+func homeNet6(a netip.Addr) bool {
+	a = a.Unmap()
+	p, err := a.Prefix(64)
+	if !a.Is6() || err != nil {
+		return false
+	}
+	subnets.Lock()
+	defer subnets.Unlock()
+	interfaces()
+	return slices.ContainsFunc(subnets.own, func(o netip.Addr) bool { return o.Is6() && o.IsGlobalUnicast() && p.Contains(o) })
+}
+
 // homeNets are the private and link-local networks among a machine's interface addresses: never loopback, never a
 // public address, whatever its mask.
 func homeNets(addrs []net.Addr) []netip.Prefix {

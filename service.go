@@ -581,7 +581,8 @@ func (sv *musicService) call(ctx context.Context, action, args string) ([]byte, 
 }
 
 // learn finds the household's account, as its number in the speakers' own links of the service (sn=2): in the
-// queue of the player at host, else its favorites. Kept once found; while none has one, Sonos puts its own in.
+// queue of the player at host, else its favorites. Kept once found; while none has one, Sonos puts its own in. Not
+// accountFallback, the number Deck's own links have meanwhile, which a speaker may keep as it was given.
 func (sv *musicService) learn(ctx context.Context, host string, l serviceLogin) {
 	re := regexp.MustCompile(`[?&](?:amp;)?sid=` + strconv.Itoa(l.Service) + `&(?:amp;)?flags=\d+&(?:amp;)?sn=(\d{1,5})(?:\D|$)`)
 	for _, where := range []string{"Q:0", "FV:2"} {
@@ -591,14 +592,20 @@ func (sv *musicService) learn(ctx context.Context, host string, l serviceLogin) 
 		if err != nil {
 			continue
 		}
-		m := re.FindStringSubmatch(out[0])
-		if m == nil {
-			continue
+		for _, m := range re.FindAllStringSubmatch(out[0], -1) {
+			if n, _ := strconv.Atoi(m[1]); n > 0 && n != accountFallback {
+				sv.still(l, func(k *serviceLogin) { k.Account = n })
+				return
+			}
 		}
-		if n, _ := strconv.Atoi(m[1]); n > 0 {
-			sv.still(l, func(k *serviceLogin) { k.Account = n })
-			return
-		}
+	}
+}
+
+// relearn is learn from the queue of the player at host, while the account isn't known: there an album or playlist
+// just queued (the older way, loadContainer) has the household's own number.
+func (sv *musicService) relearn(ctx context.Context, host string) {
+	if l, ok := sv.login(); ok && l.Account <= 0 {
+		sv.learn(ctx, host, l)
 	}
 }
 
@@ -732,6 +739,19 @@ func linkProtocol(link string) string {
 
 // serviceRes: r is a track of a service the speaker opens itself, as Deck queues one (sonos.com-spotify, sonos.com-http).
 func serviceRes(r *res) bool { return strings.HasPrefix(r.ProtocolInfo, "sonos.com-") }
+
+// serviceFormatless: r is a music service's track, as Deck queues one for a speaker (serviceRes), or for a room on its own
+// by Deck's own address for its x-sonos-http link (/file), as a SoPlay room's queue gives it back.
+func serviceFormatless(r *res) bool {
+	if serviceRes(r) {
+		return true
+	}
+	if !strings.Contains(r.URL, "/file?") || !strings.Contains(r.URL, "x-sonos-http") { // a track's link, not parsed
+		return false
+	}
+	u, err := url.Parse(r.URL)
+	return err == nil && u.Path == "/file" && strings.HasPrefix(u.Query().Get("u"), "x-sonos-http:")
+}
 
 // serviceItem is a queued service track's id, as the Sonos app gives it: its kind's prefix, then its escaped id.
 func serviceItem(id string) string { return "10032020" + strings.ReplaceAll(id, ":", "%3a") }

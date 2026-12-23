@@ -46,8 +46,8 @@ func favKey(uri string) string {
 		strings.HasPrefix(uri, "x-rincon-cpcontainer:"):
 		k, _, _ := strings.Cut(uri, "?")
 		k = strings.ReplaceAll(k, "%3A", "%3a")
-		if m := sidRE.FindStringSubmatch(uri); m != nil {
-			k += "?sid=" + m[1]
+		if sid := sidOf(uri); sid != "" {
+			k += "?sid=" + sid
 		}
 		return k
 	case strings.HasPrefix(uri, "x-rincon-playlist:"):
@@ -305,8 +305,8 @@ type favs struct {
 // names it, learned as the favorites are read: "0" while none does, as the queue takes it.
 func (f *favs) account(uri string) string {
 	sid := 0
-	if m := sidRE.FindStringSubmatch(uri); m != nil { // any service link's, an album's x-rincon-cpcontainer too
-		sid, _ = strconv.Atoi(m[1])
+	if s := sidOf(uri); s != "" { // any service link's, an album's x-rincon-cpcontainer too
+		sid, _ = strconv.Atoi(s)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -604,6 +604,17 @@ func (w *web) favoriteItem(rw http.ResponseWriter, r *http.Request) {
 	done(rw, r, "")
 }
 
+// sameTrack: keys a and b (trackKeys) name one track, by its address where either has one (a station's stays as its
+// songs change), else by its names.
+func sameTrack(a, b string) bool {
+	aa, _, _ := strings.Cut(a, ".")
+	ba, _, _ := strings.Cut(b, ".")
+	if aa != "" || ba != "" {
+		return aa == ba
+	}
+	return a == b
+}
+
 // favorite saves what plays in the device's room as a favorite (do=save), or removes it (do=remove): what the heart
 // showed, so a change made elsewhere meanwhile isn't undone. Then the room's pages hear of it; the page's script gets
 // the heart as the favorites are after it ("on", "off", or "" when they can't be read), so its heart is never one
@@ -625,6 +636,12 @@ func (w *web) favorite(rw http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	now := readNow(ctx, g, snap.Names, snap.Models[g.ID], false, nil)
+	// The track the heart was for (key, as its page or stream named it): another playing by now is neither saved nor
+	// removed in its place, as the next track, a favorite too, would lose its favorite to a heart tapped for the last.
+	if r.Form.Has("key") && !sameTrack(r.Form.Get("key"), now.Key) {
+		fail(rw, r, "Another track plays now; its heart shows whether it's a favorite.")
+		return
+	}
 	if sv := w.trackOf(now.item.uri); sv != nil && do == "save" {
 		// Its cover on the service's servers, as the Sonos app saves one: from the speaker (quality.go), which has it only
 		// for some queues, as the Sonos app's; else from the service, as for one Deck queued.

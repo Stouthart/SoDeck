@@ -261,3 +261,52 @@ func TestItemKeyAgrees(t *testing.T) {
 	})
 	check("linked")
 }
+
+// TestHeartActsOnWhatItShowed: the heart's form names what it showed (key, the track's address in short); when
+// another track plays by the time it arrives, nothing is saved or removed. Here the page showed A, a favorite, with
+// its heart filled; B, a favorite too, plays when Remove arrives: B's favorite must stay.
+func TestHeartActsOnWhatItShowed(t *testing.T) {
+	f, app, h := newFakeHouse(t)
+	didl := func(uri, title string) string {
+		return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">` +
+			`<item id="-1" parentID="-1"><dc:title>` + title + `</dc:title><res protocolInfo="http-get:*:audio/flac:*">` +
+			uri + `</res></item></DIDL-Lite>`
+	}
+	a, b := "http://192.168.8.2:9790/minimserver/a.flac", "http://192.168.8.2:9790/minimserver/b.flac"
+	f.mu.Lock()
+	f.uri, f.meta, f.track = a, didl(a, "Song A"), 1
+	f.favs["FV:2/7"], f.favs["FV:2/8"] = a, b
+	f.mu.Unlock()
+	h.favorites = &server{Name: "Favorites", Kind: kindFavorites, Control: "http://" + f.host + "/MediaServer/ContentDirectory/Control"}
+	g, _ := h.snapshot(t.Context(), lanDeadline).Topo.group("RINCON_K")
+	shown := readNow(t.Context(), g, nil, "", false, nil).Key // the page's own read, with A playing
+	if shown == "" {
+		t.Fatal("no key for what plays")
+	}
+	// The page names it in the heart's form (the script keeps it as the stream tells what plays).
+	get := httptest.NewRequest("GET", "http://192.168.8.147:8788/now", nil)
+	get.AddCookie(&http.Cookie{Name: "room", Value: "RINCON_K"})
+	page := httptest.NewRecorder()
+	app.ServeHTTP(page, get)
+	if !strings.Contains(page.Body.String(), `<input type="hidden" name="key" value="`+shown+`">`) {
+		t.Errorf("the heart's form doesn't name the track it is for (%s)", shown)
+	}
+	f.mu.Lock()
+	f.uri, f.meta, f.track = b, didl(b, "Song B"), 2 // the next track plays as the heart is tapped
+	f.mu.Unlock()
+	f.took()
+	rec := post(app, "/favorite", "RINCON_K", url.Values{"do": {"remove"}, "room": {"RINCON_K"}, "key": {shown},
+		"back": {"/"}})
+	f.mu.Lock()
+	_, kept := f.favs["FV:2/8"]
+	f.mu.Unlock()
+	if took := f.took(); !kept || strings.Contains(took, "DestroyObject") {
+		t.Errorf("a heart tapped for A removed B's favorite: %d, %q, favorites %v", rec.Code, took, f.favs)
+	}
+	// The heart for what does play still acts.
+	now := readNow(t.Context(), g, nil, "", false, nil).Key
+	post(app, "/favorite", "RINCON_K", url.Values{"do": {"remove"}, "room": {"RINCON_K"}, "key": {now}, "back": {"/"}})
+	if took := f.took(); !strings.Contains(took, "DestroyObject FV:2/8") {
+		t.Errorf("the heart of what plays: %q", took)
+	}
+}

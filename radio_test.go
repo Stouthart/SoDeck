@@ -221,3 +221,33 @@ func TestOwnAddr(t *testing.T) {
 		t.Error("a documentation address taken for this machine's")
 	}
 }
+
+// TestRadioNotToHomeIPv6: a station, or a redirect it sends, at a global IPv6 address of the home network (in the
+// /64 of one of this machine's own addresses, as SLAAC gives every LAN device one) isn't on the internet: the radio
+// probe mustn't dial it, as it doesn't dial a private IPv4 one.
+func TestRadioNotToHomeIPv6(t *testing.T) {
+	subnets.Lock()
+	subnets.at, subnets.read = time.Now(), true
+	subnets.own = []netip.Addr{netip.MustParseAddr("192.168.8.2"), netip.MustParseAddr("2a02:a46f:1:8::2")}
+	subnets.Unlock()
+	t.Cleanup(func() {
+		subnets.Lock()
+		subnets.at = time.Time{} // read again from the interfaces
+		subnets.Unlock()
+	})
+	for _, c := range []struct {
+		addr string
+		dial bool
+	}{
+		{"2a02:a46f:1:8::2", false},      // this machine
+		{"2a02:a46f:1:8::10", false},     // a speaker or NAS beside it
+		{"2a02:a46f:1:8:1:2:3:4", false}, // any device of that LAN
+		{"2a02:a46f:1:9::10", true},      // another network
+		{"2a00:1450:4001::1", true},      // the internet
+	} {
+		a := netip.MustParseAddr(c.addr)
+		if got := radioPublic(a) && !ownAddr(a); got != c.dial {
+			t.Errorf("%s: dialed %v, want %v", c.addr, got, c.dial)
+		}
+	}
+}

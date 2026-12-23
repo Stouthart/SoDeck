@@ -218,7 +218,7 @@
 {{template "order-panel" .}}
 {{template "act-panel" .}}
 {{template "clear-panel" .}}
-{{if .HasRoom}}<form id="save" method="post" action="/favorite" hidden><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}"></form>
+{{if .HasRoom}}<form id="save" method="post" action="/favorite" hidden><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="key" value="{{.Now.Key}}"></form>
 {{end}}{{template "rooms-panel" .}}
 {{template "move-panel" .}}
 {{template "ask" .}}

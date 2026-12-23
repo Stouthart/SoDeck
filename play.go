@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"html"
 	"log"
 	"net/http"
 	"net/url"
@@ -110,6 +111,8 @@ func loneWhy(link string) string {
 		return loneSpotify
 	case has("x-sonosapi-", "x-sonos-http:", "x-sonosprog-http:", "x-rincon-cpcontainer:"):
 		return loneService
+	case has(cifs) && listExts[strings.ToLower(path.Ext(link))]:
+		return loneAlbum // a playlist file, which isn't a song to hand out, as the Music library's own (listFile)
 	case has(cifs):
 		return loneShare
 	case has("x-rincon-playlist:", "file:"):
@@ -216,6 +219,7 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 				anchor = "e" + at
 			}
 			w.played(rw, r, anchor)
+			s.sv.relearn(ctx, g.Host) // the account, from what the speaker queued, while Deck knows none
 			return
 		}
 	}
@@ -287,6 +291,19 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 	w.played(rw, r, anchor)
 }
 
+// listFile is the Music library's id of f where f is a playlist file of the library: a share's file (such as
+// x-file-cifs://…/name.m3u) described as a playlist, by its id there (S://…/name.m3u). A room on its own can't open
+// the file itself, as a speaker does, so it gets the playlist's tracks as the Music library lists them.
+func listFile(f favorite) (string, bool) {
+	if !strings.HasPrefix(f.URI, cifs) || !f.whole() {
+		return "", false
+	}
+	_, rest, ok := strings.Cut(f.Meta, ` id="`)
+	id, _, closed := strings.Cut(rest, `"`)
+	id = html.UnescapeString(id)
+	return id, ok && closed && strings.HasPrefix(id, "S://")
+}
+
 // toldFavorite is e's favorite as g is to play it. A speaker looks a library file's title, artist and cover up in
 // its own index, so such a favorite's details name none; a room on its own has no index: it is told what the
 // favorite itself says, as Favorites shows it.
@@ -330,6 +347,27 @@ func (w *web) playFav(rw http.ResponseWriter, r *http.Request) {
 				return
 			}
 			fail(rw, r, e.Title+" is a shortcut to a page of a service, which only the Sonos app can open.")
+			return
+		}
+		lib := slices.IndexFunc(snap.Servers, func(s *server) bool { return s.Kind == kindLibrary })
+		if list, ok := listFile(*e.Fav); ok && g.Lone && lib >= 0 && w.sharing() != nil {
+			// A Music library playlist's file: its tracks, by Deck's own address, from the first, as on a Sonos room
+			tracks, _, err := allTracks(ctx, snap.Servers[lib], list, 0, w.h.known)
+			if err != nil {
+				log.Printf("favorite %q: %v", e.Title, err)
+				fail(rw, r, noAnswer(snap.Servers[lib].Name, err))
+				return
+			}
+			if len(tracks) == 0 {
+				fail(rw, r, "Nothing in "+e.Title+" can be played.")
+				return
+			}
+			if err := playTracks(ctx, g, tracks, 0, wanted); err != nil {
+				log.Printf("favorite on %q: %v", g.Name, err)
+				fail(rw, r, refused(g, "play", e.Title, err))
+				return
+			}
+			w.played(rw, r, "e"+strconv.Itoa(i))
 			return
 		}
 		if err := playFavorite(ctx, g, toldFavorite(g, e), wanted); err != nil {
@@ -494,6 +532,9 @@ func (w *web) queue(rw http.ResponseWriter, r *http.Request) {
 		ctx := w.forRoom(r.Context(), r, g)
 		control := "http://" + g.Host + "/MediaServer/ContentDirectory/Control"
 		check := queueCheck(g, w.h.known)
+		if g.Lone { // a room on its own's tracks by Deck's own address too, which no Sonos room's queue holds
+			check = moveCheck(check)
+		}
 		read = func(from int) {
 			p, err = browse(ctx, control, "Q:0", browseFilter, from, pageSize,
 				func(doc string) []entry { return parseDIDL(doc, check) })
@@ -506,11 +547,13 @@ func (w *web) queue(rw http.ResponseWriter, r *http.Request) {
 	})
 	// The track that plays past the first page: its page, read once the room's reading told where it is, as that
 	// reading goes beside the page's own. A read that fails says so, as the first page's would; one that finds the
-	// queue shorter by then, its last page (settle).
-	if at := (v.Now.Index - 1) / pageSize * pageSize; read != nil && !r.URL.Query().Has("start") && isQueued &&
-		err == nil && v.Now.Index > pageSize && at < p.Total {
-		start = at
-		read(start)
+	// queue shorter by then, its last page (settle). A room may send fewer tracks than asked (SoPlay, with long
+	// descriptions): on from what came, till the page holds it.
+	if i := v.Now.Index - 1; read != nil && !r.URL.Query().Has("start") && isQueued {
+		for n := len(p.Entries); err == nil && n > 0 && i >= start+n && start+n < p.Total; n = len(p.Entries) {
+			start = max(start+n, i/pageSize*pageSize)
+			read(start)
+		}
 		settle()
 	}
 	// Up a level, Now Playing, with its own way back if it had one; opened from another page (⌥⇧Q), back to that,
@@ -590,6 +633,7 @@ func (w *web) queueAdd(rw http.ResponseWriter, r *http.Request) {
 				return
 			}
 			w.played(rw, r, "")
+			s.sv.relearn(ctx, g.Host)
 			return
 		}
 	}
@@ -685,6 +729,10 @@ func (w *web) unqueue(rw http.ResponseWriter, r *http.Request) {
 	rev, revErr := strconv.ParseUint(r.FormValue("rev"), 10, 32)
 	if err != nil || n < 1 || revErr != nil || rev < 1 {
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	// A room on its own (SoPlay) removes by the place alone, its UpdateID passed over: Deck checks the queue first.
+	if g.Lone && !w.queueAsShown(rw, r, g) {
 		return
 	}
 	if _, err := avt(r.Context(), g.Host, "RemoveTrackFromQueue", "<ObjectID>Q:0/"+strconv.Itoa(n)+

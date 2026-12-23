@@ -586,6 +586,47 @@ func TestTapOvertaken(t *testing.T) {
 	}
 }
 
+// TestLoadUnknownAccount: a service's album whose link has the account Deck uses while it knows none goes in by
+// AddURIToQueue, where the speaker puts the household's own in; the newer API took that number and loaded nothing.
+// Then the account is learned from the queue: not from a link with that number still in it, from the speaker's own.
+func TestLoadUnknownAccount(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	list, meta, ok := qobuzOf(nil).containerOf("album:x1", "LP", 31, accountFallback)
+	f := &fakePlayer{mode: "NORMAL", track: 1, queue: []string{"a"}, api: 1}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	g := room{ID: "RINCON_K", Name: "Kitchen", Host: srv.Listener.Addr().String()}
+	if err := queueContainer(t.Context(), g, list, meta, "end", "", 0, always); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	f.mu.Lock()
+	if f.loaded != "" || f.added != list {
+		t.Errorf("loaded %q, added %q", f.loaded, f.added)
+	}
+	f.mu.Unlock()
+
+	st := testStore(t)
+	if err := st.update(func(s *settings) {
+		s.Qobuz = &serviceLogin{Service: 31, URI: "https://www.qobuz.com/api.xml/0.3/sonos", Token: "t", Key: "k"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sv := qobuzOf(st)
+	link := func(sn string) string {
+		return "<res>x-sonos-http:track%3a1%3a6.flac?sid=31&amp;flags=8232&amp;sn=" + sn + "</res>"
+	}
+	queue := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		rw.Write(reply("ContentDirectory", "Browse", "<Result>"+esc("<DIDL-Lite><item>"+link("1")+"</item><item>"+
+			link("6")+"</item></DIDL-Lite>")+"</Result>"))
+	}))
+	defer queue.Close()
+	sv.relearn(t.Context(), queue.Listener.Addr().String())
+	if l, _ := sv.login(); l.Account != 6 {
+		t.Errorf("account learned: %d, want 6", l.Account)
+	}
+}
+
 // TestLoadTakenUnanswered: a speaker that took a list in but didn't answer in time has it once, also where the first
 // read of the queue finds it as it was: it isn't asked again the older way (AddURIToQueue), which would queue it twice.
 func TestLoadTakenUnanswered(t *testing.T) {
@@ -646,5 +687,92 @@ func TestFavoritePlaysOn(t *testing.T) {
 	app.ServeHTTP(httptest.NewRecorder(), r)
 	if took := f.took(); !strings.Contains(took, "Play") {
 		t.Errorf("the favorite didn't play: %q", took)
+	}
+}
+
+// TestMuteUnread: Mute toggles from the state read right before; a read that fails sends nothing, rather than mute a
+// room that may be muted already (a tap meant to unmute it would then leave it muted, and say nothing). An answer
+// without the state, or with a word that isn't one, is as unread; a state as UPnP may spell it is read.
+func TestMuteUnread(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	for _, c := range []struct {
+		name, answer, set string // answer "": the read fails; set "": nothing may be sent
+	}{
+		{"failed", "", ""},
+		{"no state", "<Other>0</Other>", ""},
+		{"another word", "<CurrentMute>unknown</CurrentMute>", ""},
+		{"muted", "<CurrentMute>1</CurrentMute>", "<DesiredMute>0</DesiredMute>"},
+		{"not muted, as a word", "<CurrentMute>False</CurrentMute>", "<DesiredMute>1</DesiredMute>"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var sent []string
+			srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				_, action, _ := strings.Cut(strings.Trim(r.Header.Get("SOAPACTION"), `"`), "#")
+				mu.Lock()
+				sent = append(sent, action+" "+string(body))
+				mu.Unlock()
+				if action == "GetMute" {
+					if c.answer == "" {
+						http.Error(rw, "busy", http.StatusInternalServerError)
+						return
+					}
+					rw.Write(reply("RenderingControl", action, c.answer))
+					return
+				}
+				rw.Write(reply("RenderingControl", action, ""))
+			}))
+			defer srv.Close()
+			g := room{ID: "RINCON_K", Name: "Kitchen", Host: srv.Listener.Addr().String(), Own: srv.Listener.Addr().String()}
+			err := toggleMute(t.Context(), g)
+			mu.Lock()
+			defer mu.Unlock()
+			set := slices.IndexFunc(sent, func(s string) bool { return strings.HasPrefix(s, "SetMute ") })
+			if c.set == "" && (err == nil || set >= 0) {
+				t.Errorf("toggle with the mute unread: %v, sent %v", err, sent)
+			}
+			if c.set != "" && (err != nil || set < 0 || !strings.Contains(sent[set], c.set)) {
+				t.Errorf("toggle with the mute read: %v, sent %v, want %s", err, sent, c.set)
+			}
+		})
+	}
+}
+
+// TestPlayFavoriteListFile: a favorite that is a music library's playlist file (x-file-cifs://…/name.m3u), an album
+// or a playlist by its description, goes into the queue, which it replaces, and plays from its first track; given to
+// the speaker to play, it stepped through its tracks with the queue empty. A track's file still plays as it is.
+func TestPlayFavoriteListFile(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	meta := func(link, class string) string {
+		return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" ` +
+			`xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">` +
+			`<item id="S:` + link + `" parentID="" restricted="true">` +
+			`<dc:title>+Podcasts</dc:title><upnp:class>` + class + `</upnp:class></item></DIDL-Lite>`
+	}
+	list := "x-file-cifs://192.168.8.2/podcasts/+Podcasts.m3u"
+	track := "x-file-cifs://192.168.8.2/podcasts/Episode.mp3"
+	for _, c := range []struct {
+		f      favorite
+		queued bool
+	}{
+		{favorite{URI: list, Meta: meta(list, "object.container.playlistContainer")}, true},
+		{favorite{URI: track, Meta: meta(track, "object.item.audioItem.musicTrack")}, false},
+	} {
+		f := &fakePlayer{queue: []string{"old"}}
+		srv := httptest.NewServer(f)
+		g := room{ID: "RINCON_K", Name: "Living Room", Host: srv.Listener.Addr().String()}
+		if err := playFavorite(t.Context(), g, c.f, always); err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		queued := f.added == c.f.URI && slices.Equal(f.queue, []string{"C1", "C2", "C3"})
+		direct := slices.Contains(f.actions, "SetAVTransportURI") && !slices.Contains(f.actions, "AddURIToQueue") &&
+			slices.Equal(f.queue, []string{"old"})
+		if queued != c.queued || direct == c.queued {
+			t.Errorf("%s: queue %v, actions %v", c.f.URI, f.queue, f.actions)
+		}
+		f.mu.Unlock()
+		srv.Close()
 	}
 }

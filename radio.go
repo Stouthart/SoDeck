@@ -109,10 +109,11 @@ func radioPublic(a netip.Addr) bool {
 
 var errNotPublic = errors.New("not a station on the internet")
 
-// ownAddr: a is an address of this machine's own (ownAddrs); all are, while its interfaces can't be read.
+// ownAddr: a is an address of this machine's own (ownAddrs), or a global IPv6 one on a network it is on (homeNet6),
+// as the home network's devices have; all are, while its interfaces can't be read.
 func ownAddr(a netip.Addr) bool {
 	own, read := ownAddrs(a)
-	return own || !read
+	return own || !read || homeNet6(a)
 }
 
 // radioClient is the internet's (service.go), dialing only what radioPublic allows, following up to five redirects.

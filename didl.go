@@ -154,7 +154,7 @@ func (r res) lossy(quality string) bool {
 // Music that isn't lossless has its bit rate, where the server tells it, and no depth, which is only what its decoder
 // puts out: "MP3 320 kb/s 44.1 kHz", as a radio station's, or "MP3 44.1 kHz" without a bit rate.
 func (r res) format(quality string) string {
-	parts := []string{r.codec(), quality}
+	parts := append(make([]string, 0, 5), r.codec(), quality) // the most it has: on the stack, not grown
 	rated := r.Kbps > 0 && !r.lossless(quality)
 	if rated {
 		parts = append(parts, strconv.Itoa(r.Kbps)+" kb/s")
@@ -214,6 +214,16 @@ type entry struct {
 // favorite is what plays a Sonos favorite: its URI and description. A shortcut, to a page in a music service, has
 // no URI: it can't be played over UPnP.
 type favorite struct{ URI, Meta string }
+
+// whole: the favorite is an album or a playlist by its description (its class), whatever its link: a music library's
+// playlist file (x-file-cifs://…/name.m3u) too, which a speaker given it to play steps through with its queue empty.
+func (f favorite) whole() bool {
+	_, c, ok := strings.Cut(f.Meta, "<upnp:class>")
+	c, _, _ = strings.Cut(c, "<")
+	c = strings.TrimSpace(c)
+	return ok && (strings.HasPrefix(c, "object.container.album") ||
+		strings.HasPrefix(c, "object.container.playlistContainer"))
+}
 
 // A favorite plays its own URI, not another resource its saved metadata may also name.
 func (f favorite) dsd() bool {
@@ -313,7 +323,7 @@ func (r res) dsd() bool {
 }
 
 // Detail is a row's line under its title: the artist, or a container's size, or for a track also its format and
-// length.
+// length; a music service's track has no format, as which one comes is settled as it plays (serviceFormatless).
 func (e entry) Detail() string {
 	if e.Container {
 		switch {
@@ -333,7 +343,11 @@ func (e entry) Detail() string {
 	if s := seconds(e.Res.Duration); s > 0 {
 		length = clock(s)
 	}
-	return join(" · ", e.Artist, length, e.Res.format(""))
+	format := ""
+	if !serviceFormatless(e.Res) {
+		format = e.Res.format("")
+	}
+	return join(" · ", e.Artist, length, format)
 }
 
 // TooHigh: a track above what Sonos plays over UPnP (48 kHz), listed for a room held to that. Its format is why it
@@ -398,7 +412,9 @@ func coverSize(profile string) int {
 var tileRank = [5]int{0: 1, 1: 2, 2: 5, 3: 4, 4: 3}
 
 // parseDIDL reads the entries of a DIDL-Lite document. check vets every cover and track URL; a refused track URL
-// keeps the track's format and length but makes it unplayable.
+// keeps the track's format and length but makes it unplayable. A cover check refuses is kept when it is a music
+// service's, on its image servers (internetURL), as a room on a phone or tablet holds a Qobuz track's: /art fetches
+// those.
 func parseDIDL(doc string, check func(string) string) []entry {
 	if strings.TrimSpace(doc) == "" {
 		return nil
@@ -466,7 +482,11 @@ func parseDIDL(doc string, check func(string) string) []entry {
 				}
 			case "albumArtURI":
 				k := coverSize(attr(t, "profileID"))
-				u := check(strings.TrimSpace(text(d)))
+				raw := strings.TrimSpace(text(d))
+				u := check(raw)
+				if _, ok := internetURL(raw); ok && u == "" { // a music service's cover, from its own image servers
+					u = raw
+				}
 				if u == "" {
 					continue
 				}
@@ -501,8 +521,8 @@ func parseDIDL(doc string, check func(string) string) []entry {
 
 // fileTitle: a title that is no more than its file's name, the last part of its address (addr) with or without the
 // extension, as a server gives a file without a title tag, as a name: without the extension, spaces for its
-// underscores. Any other title is as it is. Only an audio file's or a playlist's extension goes (mediaExts), so
-// "Episode_5.1" keeps its ".1"; an address without a path, as a host's name alone, has no file.
+// underscores. Any other title is as it is. Only an audio file's or a playlist's extension goes (mediaExts,
+// listExts), so "Episode_5.1" keeps its ".1"; an address without a path, as a host's name alone, has no file.
 func fileTitle(title, addr string) string {
 	u, err := url.Parse(addr)
 	if title == "" || err != nil || u.Host == "" || u.Path == "" || strings.HasSuffix(u.Path, "/") {
@@ -510,7 +530,7 @@ func fileTitle(title, addr string) string {
 	}
 	file := path.Base(u.Path)
 	ext := path.Ext(file)
-	if !mediaExts[strings.ToLower(ext)] {
+	if !mediaExts[strings.ToLower(ext)] && !listExts[strings.ToLower(ext)] {
 		ext = ""
 	}
 	stem := strings.TrimSuffix(file, ext)
@@ -520,13 +540,15 @@ func fileTitle(title, addr string) string {
 	return cmp.Or(strings.Join(strings.Fields(strings.ReplaceAll(stem, "_", " ")), " "), title)
 }
 
-// mediaExts are the audio files' and playlists' extensions fileTitle takes off.
+// mediaExts are the audio files' extensions fileTitle takes off, with the playlists' (listExts).
 var mediaExts = map[string]bool{
 	".aac": true, ".aif": true, ".aifc": true, ".aiff": true, ".alac": true, ".ape": true, ".dff": true, ".dsf": true,
 	".flac": true, ".m4a": true, ".m4b": true, ".mp2": true, ".mp3": true, ".mp4": true, ".mpc": true, ".oga": true,
 	".ogg": true, ".opus": true, ".wav": true, ".wma": true, ".wv": true,
-	".asx": true, ".m3u": true, ".m3u8": true, ".pls": true, ".wpl": true, ".xspf": true,
 }
+
+// listExts are the playlists' extensions: a playlist file's, as the Music library's.
+var listExts = map[string]bool{".asx": true, ".m3u": true, ".m3u8": true, ".pls": true, ".wpl": true, ".xspf": true}
 
 // text is the text of the element just entered, or "" for one with elements inside.
 func text(d *xmlDoc) string {

@@ -88,6 +88,7 @@ func TestReason(t *testing.T) {
 		"x-sonosapi-radio:sonos%3a1?sid=303":                        loneService,
 		"x-rincon-cpcontainer:1006206clibrary%2fplaylists":          loneService,
 		"x-file-cifs://192.168.1.9/music/a.flac":                    loneShare,
+		"x-file-cifs://192.168.1.9/podcasts/List.m3u":               loneAlbum,
 		"x-rincon-playlist:RINCON_000E58000000001400#A:ALBUM/Album": loneAlbum,
 		"x-rincon-stream:RINCON_000E58000000001400":                 loneOther,
 	} {

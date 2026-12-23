@@ -20,13 +20,13 @@ import (
 )
 
 // version is Deck's version, shown in Settings.
-const version = "5.2"
+const version = "5.3"
 
 func main() {
 	addr := flag.String("addr", ":8788", "listen `address`")
 	eventsAt := flag.String("events", eventsDefault, "`address` the speakers send their events to: plain HTTP, on the home network")
-	data := flag.String("data", "data.nosync", "`folder` for SoDeck's own data: the settings and the logo")
-	poll := flag.Duration("poll", pollDefault, "how often a room open in a page is asked what plays: the polling `interval`, 1s to 10s")
+	data := flag.String("data", "data.nosync", "`folder` for SoDeck's own data: the settings, the logo and the cover copies")
+	poll := flag.Duration("poll", pollDefault, "how often a room open in a page is asked what plays while its speaker sends no events: the polling `interval`, 1s to 10s")
 	coverSize := flag.String("covers", coverLimit, "what the covers' copies may take in the data folder: a `size` such as 1GB or 500MB, or 0 for none")
 	cert := flag.String("cert", "", "TLS certificate `file` (PEM); plain HTTP without it")
 	key := flag.String("key", "", "TLS private key `file` (PEM)")

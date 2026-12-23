@@ -181,6 +181,14 @@ func TestQobuzOnItsOwn(t *testing.T) {
 	if !slices.Equal(asked, []string{"track:1:5", "track:1:27"}) {
 		t.Errorf("asked the service for %q", asked)
 	}
+	// A room's output rate, as SoPlay tells it: the quality SoDeck picks by it (roomQuality), its address kept.
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", u, nil)
+	r.Header.Set("X-Deck-Rate", "192000")
+	w.routes().ServeHTTP(rec, r)
+	if rec.Header().Get("Location") != "https://streaming.example/file?eid=track:1:27&hmac=x" {
+		t.Errorf("sent on, rate 192000: %d %v", rec.Code, rec.Header())
+	}
 	header = `<httpHeaders><httpHeader><header>Cookie</header><value>x</value></httpHeader></httpHeaders>`
 	if rec := ask("7"); rec.Code != http.StatusBadGateway {
 		t.Errorf("an address that wants a header: %d", rec.Code)
@@ -453,5 +461,25 @@ func TestSourceNoAnswer(t *testing.T) {
 	lib := &server{Name: "Music library", Kind: kindLibrary}
 	if got := sourceNoAnswer(lib, "A:ALBUM/X", withdrawn); !strings.HasPrefix(got, "Music library didn't answer: ") {
 		t.Errorf("library: %q", got)
+	}
+}
+
+// TestRoomQuality: the highest rate a room's output takes picks the quality, above 96 kHz up to 24-bit 192 kHz, else
+// up to 24-bit 96 kHz, over a quality an older SoPlay names; neither, or a rate that isn't one, is the service's own.
+func TestRoomQuality(t *testing.T) {
+	for _, c := range []struct{ rate, quality, want string }{
+		{"384000", "", "27"}, {"192000", "", "27"}, {"176400", "", "27"}, {"96000", "", "7"}, {"48000", "", "7"},
+		{"96000", "27", "7"}, {"", "27", "27"}, {"", "7", "7"}, {"", "", ""}, {"x", "", ""}, {"0", "", ""},
+	} {
+		h := http.Header{}
+		if c.rate != "" {
+			h.Set("X-Deck-Rate", c.rate)
+		}
+		if c.quality != "" {
+			h.Set("X-Deck-Quality", c.quality)
+		}
+		if got := roomQuality(h); got != c.want {
+			t.Errorf("rate %q, quality %q: %q, want %q", c.rate, c.quality, got, c.want)
+		}
 	}
 }

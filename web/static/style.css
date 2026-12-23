@@ -16,6 +16,7 @@
   --chosen: light-dark(#E6EEF9, #1D2F38);
   --chosen-green: light-dark(#EAF2EA, #212E27); /* --chosen in green, for Favorites: the green at 10%, 15% */
   --glass: light-dark(#FFFFFFB8, #121314B8); /* --bg at 72%, for the frosted header and player */
+  --side-glass: light-dark(#FAFAFDB8, #191A1BB8); /* --card at 72%, for the sidebar's frosted head and foot */
   --green: light-dark(#2E7D32, #73C991);
   --warning: light-dark(#AD0707, #F48771);
   --scrim: rgb(0 0 0 / .35); /* what a pop-up dims the page with */
@@ -111,14 +112,17 @@ form { margin: 0; }
 .pane > main { flex: 1; }
 
 /* The sidebar: the name at the top, the rooms and the sources as lists, and Settings at the foot; it stays while
-   the pane scrolls, and scrolls on its own when it's longer than the screen. Fixed to the window's height, over the
-   grid's first column, which keeps its place. */
+   the pane scrolls, and scrolls on its own when it's longer than the screen, as a whole: the lists pass under its
+   head and foot, which stay (sticky), frosted as the header is (below), and keep its place as the page's live
+   updates bring a new body. Fixed to the window's height, over the grid's first column, which keeps its place. */
 .side {
   position: fixed;
   inset: 0 auto 0 0;
   width: var(--side);
   display: flex;
   flex-direction: column;
+  overflow-y: auto;
+  scroll-padding: var(--head) 0 calc(var(--gap) + 48px + var(--foot)); /* a row the keyboard moves to: clear of both */
   background: var(--card);
   border-right: 1px solid transparent; /* no line: its ground sets it apart; the 1px kept, as --side counts it */
 }
@@ -127,8 +131,12 @@ form { margin: 0; }
    sidebar; under the sidebar's head a line in its own ground, which doesn't show. --head counts the 1px. */
 .side-head, .bar { padding: var(--top) var(--r) 10px var(--pl); border-bottom: 1px solid var(--card); }
 
+/* Above the lists as they pass under it. */
+.side-head, .side-foot { position: sticky; z-index: 2; background: var(--card); }
+
 .side-head {
   flex: none;
+  top: 0;
   display: flex;
   align-items: center;
   height: var(--head); /* the header's: 40px icons, 10px under them, the 1px kept below */
@@ -136,9 +144,9 @@ form { margin: 0; }
   padding-right: var(--gap);
 }
 
-.side-body { flex: 1; display: flex; flex-direction: column; overflow-y: auto; padding: 0 var(--gap) 0 var(--l); }
+.side-body { flex: 1 0 auto; display: flex; flex-direction: column; padding: 0 var(--gap) 0 var(--l); }
 
-.side-body > * { flex: none; } /* each list keeps its height: the body scrolls, rather than squeeze them */
+.side-body > * { flex: none; } /* each list keeps its height: the sidebar scrolls, rather than squeeze them */
 
 .plus { display: none; } /* a group's "+ 1" after its leading room: the sidebar's alone */
 
@@ -161,7 +169,7 @@ form { margin: 0; }
 /* The player and Settings at the sidebar's foot: a gap above and below the 48px picture, so the pictures line up. */
 .dock, .now-foot { padding: var(--gap) var(--r) var(--foot) var(--pl); }
 
-.side-foot { flex: none; padding: var(--gap) var(--gap) var(--foot) var(--l); }
+.side-foot { flex: none; bottom: 0; padding: var(--gap) var(--gap) var(--foot) var(--l); }
 
 .side-foot .row { padding: 0; }
 
@@ -245,7 +253,7 @@ h1 > :first-child { margin-left: 0; }
 
 h1 .sep { flex: none; }
 
-h1 .count { flex: none; color: var(--text2); font-size: 15px; font-weight: 400; margin-left: 4px; }
+h1 .count { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text2); font-size: 15px; font-weight: 400; margin-left: 4px; }
 
 .brand { color: var(--green); font-size: 22px; font-weight: 500; }
 
@@ -594,7 +602,8 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
   display: grid;
   align-self: stretch;
   place-items: center;
-  margin-right: calc(var(--gap) - 22px * 8 / 24);
+  margin-right: 0;
+  padding-right: calc(var(--gap) - 22px * 8 / 24); /* the link to the row's edge */
 }
 
 /* A tile's ⋮: at its foot's end, on the last line of its text, which leaves room for it; its dots on the tile's edge
@@ -616,6 +625,17 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
 .act > .inline { margin-top: var(--gap); }
 
 .busy-x .x { pointer-events: none; opacity: .6; } /* a queue's ⊖ rests while the one before goes */
+
+/* A row's ⊖, a favorite's or a queue track's, with the sidebar and a mouse: shown while the pointer is over its row
+   or the keyboard is in it, as a sidebar room's settings button; its place kept, so the row's text stays put. One
+   resting while a removal goes stays dimmed. Without a mouse, as on a tablet with the sidebar, always. */
+@media (hover: hover) {
+  @container not (max-width: 862.98px) {
+    .row .x { opacity: 0; transition: opacity var(--quick); }
+    .row:is(:hover, :focus-within) .x { opacity: 1; }
+    .busy-x .row:is(:hover, :focus-within) .x { opacity: .6; }
+  }
+}
 
 .check.in { color: var(--text); }
 
@@ -699,9 +719,10 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
 .dock progress::-webkit-progress-bar { background: none; }
 
 /* Frosted glass where the browser can blur what's behind it: the header and the player alike,
-   with the tiles and rows scrolling on underneath. */
+   with the tiles and rows scrolling on underneath, and the sidebar's head and foot on its own ground. */
 @supports (backdrop-filter: blur(1px)) {
   .bar, .dock { background: var(--glass); backdrop-filter: blur(20px) saturate(1.8); }
+  .side-head, .side-foot { background: var(--side-glass); backdrop-filter: blur(20px) saturate(1.8); }
 }
 
 /* Spacing, everywhere: 8px between controls in a row, 16 (--gap) between blocks and two gaps between groups of
@@ -928,8 +949,9 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
   position: relative;
   z-index: 1; /* its name over the pill */
   flex: 0 0 var(--seg);
+  min-width: 0;
   height: 40px;
-  padding: 0 6px;
+  padding: 0 2px;
   border-radius: 20px;
   font-size: 14px;
   text-align: center;
@@ -946,6 +968,7 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
   border-radius: 12px;
   background: var(--card);
   color: var(--green);
+  overflow-wrap: anywhere; /* an error's address has no spaces */
   transition: opacity var(--quick);
 }
 
@@ -954,6 +977,8 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 .note.going { opacity: 0; }
 
 .rows > .note, .tiles > .note { margin-bottom: var(--gap); grid-column: 1 / -1; }
+
+.section > .note { margin-bottom: var(--gap); padding: 0; border: 0; } /* in a card already: its text in line with the card's */
 
 /* The logo, at the foot of the sidebar's lists, just above Settings: the sidebar's full width (two tiles), its height
    its own up to one tile; two gaps from the lists above, as Sources from the rooms, and two from Settings below (its
@@ -1171,11 +1196,12 @@ p.label { margin: 0 0 8px; }
 /* The switches (Shuffle, Repeat): their color alone says on, so a pointer over one doesn't turn it blue, or it would
    still look on right after it was switched off: an off one gets the round buttons' ground, an on one brightens. The
    heart, whose fill says on, turns green under the pointer instead, as Favorites and Courant's hearts do, outlined
-   while it's off; an on one brightens. Mute, whose glyph says on (the speaker crossed out), is as the heart: its own
-   color while on (the warning's), which brightens under the pointer; off, blue under the pointer, as the Queue and
-   every glyph beside it, with no circle. */
+   while it's off; an on one brightens; and a ⋮'s Save to or Remove from Favorites, its name. Mute, whose glyph says on
+   (the speaker crossed out), is as the heart: its own color while on (the warning's), which brightens under the
+   pointer; off, blue under the pointer, as the Queue and every glyph beside it, with no circle. */
 @media (hover: hover) {
   .icon.flat.fave:not(:disabled):hover { color: var(--green); }
+  .row.fav:hover .t { color: var(--green); }
   .icon.flat.fave.on:hover { filter: brightness(1.15); }
   .icon.flat:is(.shuffle, .repeat):not(.on, :disabled):hover {
     color: var(--text);

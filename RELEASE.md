@@ -1,8 +1,30 @@
-<!-- 5.2 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 5.3 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 5.3 - December 2026
+
+- **A playlist file in Favorites fills the queue:** a favorite that is a playlist file of the music library, as an `.m3u`, goes into the queue and plays from its first track, as an album or playlist favorite does. It played as one stream before: Previous and Next stepped through its tracks, and the queue stayed empty. A SoPlay room plays it the same way, where SoDeck hands out the shared files.
+- **Track numbers on every album:** Spotify's and Qobuz's albums, and the Music library's, show each track's number before its name, as a music server's albums do: by its place where the service sends none, or where the files' tags don't tell the tracks apart, as a podcast's episodes, which all say 1.
+- **⊖ under the pointer:** in Favorites' List view and the Queue, beside the sidebar and with a mouse, a row's ⊖ shows while the pointer is over its row or the keyboard is in it, as a room's settings button in the sidebar does. On a phone or a tablet it stays.
+- **A frosted sidebar:** the sidebar's head and foot are frosted glass, as the header and the player are, with the lists scrolling on underneath.
+- **Qobuz in the quality the output takes:** a SoPlay room tells SoDeck the highest sample rate its output takes as it is, and SoDeck asks Qobuz for up to 24-bit 192 kHz above 96 kHz, else up to 24-bit 96 kHz. A room that asks in Qobuz's numbers, as before, still gets them.
+- **Qobuz covers in a SoPlay room:** Now Playing, the player and the Queue show a Qobuz track's cover, from Qobuz's image servers, as the Qobuz pages do, and a Move to… takes the covers along.
+- **A Qobuz album on a Sonos room from the first play:** while SoDeck doesn't know the number Sonos gives the household's Qobuz account yet, as after linking Qobuz, an album or playlist goes in the older way, where the speaker fills in its own, rather than ending in "nothing came in"; SoDeck then reads the number from that queue.
+- **A SoPlay room's queue opens where it plays:** a room that sends its queue in shorter pages than asked still has its Queue open on the page with the track that plays, scrolled to it and marked.
+- **No format for a Qobuz track in a SoPlay room's queue:** as in a Sonos room's, the queue shows none, as a service's track's format is known only once it plays; it read "MP3".
+- **The output line, warning first:** in a SoPlay room, the output's name comes last, after the rate and any underruns, so a long name never hides the warning.
+- **A stale ⊖ or heart does nothing:** in a SoPlay room, a ⊖ on a Queue page whose queue has changed since is refused with a note, rather than taking out the track now in that place. A heart tapped just as the track changes neither saves nor removes the next track's favorite.
+- **Mute when its state can't be read:** a tap on Mute sends nothing and says so, rather than mute a room that may be muted already.
+- **Rooms keep their icons:** a search no speaker answered, as in a moment of Wi-Fi trouble, no longer loses the speakers' models: their icons, whether a soundbar's TV comes over HDMI, and the model in Room settings.
+- **A double tap adds once:** a second tap on the same ⋮ choice while the first is on its way, even from a ⋮ opened again after the page updated, no longer adds the album or track twice.
+- **Tidier pages:** an error note with an address in it wraps rather than make the page wider than a phone's screen; at 360 px, Room settings' Speech Enhancement lines its five choices up, and a long room name ends in "…" before the buttons; a service's error in Settings lines up with its card's text; and in List view, the edge right of an album's › opens it too.
+- **Safer:** a radio station, or a redirect it sends, can't reach devices on SoDeck's own network over IPv6, and a shortcut in a shared folder hands out a file only when the file it leads to has a music file's ending too.
+- **Faster:** the hearts of a page are read in a quarter of the time, and a service's level and long lists take less work and memory.
+
+Upgrading from 5.2: nothing to do.
 
 ## 5.2 - December 2026
 

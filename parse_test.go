@@ -145,6 +145,54 @@ func TestDIDL(t *testing.T) {
 	}
 }
 
+// TestDIDLServiceCover: a queue read from a room on a phone or tablet keeps a music service's cover, on the service's
+// image servers, which the check refuses, so a Move to… takes it along and the Queue shows it; a cover on another
+// site, or not over HTTPS, stays refused.
+func TestDIDLServiceCover(t *testing.T) {
+	check := moveCheck(queueCheck(room{Host: "192.168.8.101:1400", Lone: true}, func(string) bool { return false }))
+	const qobuz = "https://static.qobuz.com/images/covers/dv/34/xetru34w7hkdv_600.jpg"
+	for _, c := range []struct{ art, want string }{
+		{qobuz, qobuz},
+		{"http://static.qobuz.com/images/covers/dv/34/xetru34w7hkdv_600.jpg", ""},
+		{"https://example.com/x.jpg", ""},
+		{"https://static.qobuz.com.example.com/x.jpg", ""},
+	} {
+		doc := `<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" ` +
+			`xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="Q:0/1" parentID="Q:0">` +
+			`<dc:title>Thou Swell</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class>` +
+			`<upnp:albumArtURI>` + esc(c.art) + `</upnp:albumArtURI></item></DIDL-Lite>`
+		es := parseDIDL(doc, check)
+		if len(es) != 1 || es[0].Art != c.want || es[0].Thumb != c.want {
+			t.Errorf("%s: %+v", c.art, es)
+		}
+	}
+}
+
+// TestServiceTrackDetail: a music service's track names no format under its title, as which one comes is settled as
+// it plays: queued for a speaker, or by Deck's own address for a room on its own, as SoPlay's queue gives it back. A
+// file of a share by that address keeps its format.
+func TestServiceTrackDetail(t *testing.T) {
+	for _, c := range []struct {
+		r    res
+		want string
+	}{
+		{res{URL: "x-sonos-http:track%3a1%3a5.mp3?sid=31&flags=8232&sn=6", ProtocolInfo: "sonos.com-http:*:audio/mpeg:*",
+			Duration: "0:03:00"}, "Someone · 3:00"},
+		{res{URL: "http://192.168.8.2:8080/file?u=x-sonos-http%3Atrack%253a1%253a5.mp3%3Fsid%3D31&s=ab",
+			ProtocolInfo: "http-get:*:audio/mpeg:*", Duration: "0:03:00"}, "Someone · 3:00"},
+		{res{URL: "http://192.168.8.2:8080/file?u=x-file-cifs%3A%2F%2Fnas%2Fmusic%2Fa.flac&s=ab",
+			ProtocolInfo: "http-get:*:audio/flac:*", Duration: "0:03:00", Hz: 44100, Bits: 16},
+			"Someone · 3:00 · FLAC 44.1 kHz 16-bit"},
+		{res{URL: "http://192.168.8.2:9790/file?u=x.mp3", ProtocolInfo: "http-get:*:audio/mpeg:*", Duration: "0:03:00"},
+			"Someone · 3:00 · MP3"},
+	} {
+		r := c.r
+		if got := (entry{Artist: "Someone", Res: &r}).Detail(); got != c.want {
+			t.Errorf("%s: %q, want %q", c.r.URL, got, c.want)
+		}
+	}
+}
+
 // TestTrack reads what plays: a server's track, Spotify's with Sonos's stream info, a station between songs.
 func TestTrack(t *testing.T) {
 	didl := func(inner string) string {

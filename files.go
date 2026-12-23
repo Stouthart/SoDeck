@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -52,12 +53,12 @@ func readShares(paths []string, prev *shares) *shares {
 				names = append(names, n)
 			}
 			slices.Sort(names)
-			log.Printf("files for rooms on their own from %s: %s", p, strings.Join(names, ", "))
+			log.Printf("files for SoPlay rooms from %s: %s", p, strings.Join(names, ", "))
 			return &shares{folders: f, own: ownAddress, from: p}
 		}
 	}
 	if prev != nil {
-		log.Print("files for rooms on their own: no shared folders found")
+		log.Print("files for SoPlay rooms: no shared folders found")
 	}
 	return nil
 }
@@ -229,9 +230,22 @@ var (
 
 // file hands out a file of this machine's shared folders, by an address Deck itself made (fileLinks): whole or from
 // a place in it, as a player asks. A link that leads out of its folder, as over a link in it, isn't followed (root).
+// roomQuality is the quality, in Qobuz's numbers, a room on its own gets a service's track in: by the highest sample
+// rate its output takes as it is (X-Deck-Rate, in Hz), up to 24-bit 192 kHz above 96 kHz, else up to 24-bit 96 kHz;
+// the number itself where an older SoPlay names it (X-Deck-Quality); "" for neither, the service's own.
+func roomQuality(h http.Header) string {
+	if hz, err := strconv.Atoi(h.Get("X-Deck-Rate")); err == nil && hz > 0 {
+		if hz > 96000 {
+			return "27"
+		}
+		return "7"
+	}
+	return h.Get("X-Deck-Quality")
+}
+
 // At most fileStreams at once (503 past them), each let go once the player has taken nothing for fileIdle. A
 // service's track is sent on to the address the service gives for it (stream), in the quality the room asks
-// (X-Deck-Quality, inQuality), else in the service's own.
+// (roomQuality, inQuality), else in the service's own.
 func (w *web) file(rw http.ResponseWriter, r *http.Request) {
 	link := r.URL.Query().Get("u")
 	if !hmac.Equal([]byte(r.URL.Query().Get("s")), []byte(fileSign(link))) { // an address Deck didn't hand out
@@ -240,9 +254,9 @@ func (w *web) file(rw http.ResponseWriter, r *http.Request) {
 	}
 	if sv := w.trackOf(link); sv != nil && sv.http {
 		id, _ := linkID(link)
-		u, err := sv.stream(r.Context(), inQuality(id, r.Header.Get("X-Deck-Quality")))
+		u, err := sv.stream(r.Context(), inQuality(id, roomQuality(r.Header)))
 		if err != nil {
-			log.Printf("%s for a room on its own: %v", sv.name, err)
+			log.Printf("%s for a SoPlay room: %v", sv.name, err)
 			http.Error(rw, sv.name+" gave no address for it.", http.StatusBadGateway)
 			return
 		}
@@ -274,9 +288,7 @@ func (w *web) file(rw http.ResponseWriter, r *http.Request) {
 		http.NotFound(rw, r)
 		return
 	}
-	if t, ok := audioTypes[strings.ToLower(filepath.Ext(rel))]; ok {
-		rw.Header().Set("Content-Type", t)
-	}
+	rw.Header().Set("Content-Type", audioTypes[strings.ToLower(filepath.Ext(rel))]) // music alone (root): never sniffed
 	rw.Header().Set("Cache-Control", "no-store")
 	// A player takes a file as it plays it, an hour for an hour's worth: the deadline moves on with each part.
 	http.ServeContent(idleWriter{rw, http.NewResponseController(rw)}, r, "", st.ModTime(), f)
@@ -312,7 +324,8 @@ func (s *shares) root(link string) (root *os.Root, rel string, ok bool) {
 	if err != nil {
 		return nil, "", false
 	}
-	if rel, ok = below(folder, p); !ok {
+	// Music by the file it is, too: a link in the share named as music may lead to another of its files.
+	if rel, ok = below(folder, p); !ok || audioTypes[strings.ToLower(filepath.Ext(rel))] == "" {
 		root.Close()
 		return nil, "", false
 	}

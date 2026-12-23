@@ -296,6 +296,12 @@ func stepVolume(ctx context.Context, g room, d int) error {
 }
 
 func muted(ctx context.Context, g room) bool {
+	m, err := readMute(ctx, g)
+	return err == nil && m
+}
+
+// readMute is muted with its error: a state that couldn't be read isn't "not muted".
+func readMute(ctx context.Context, g room) (bool, error) {
 	var out []string
 	var err error
 	if g.Members > 0 {
@@ -303,16 +309,29 @@ func muted(ctx context.Context, g room) bool {
 	} else {
 		out, err = rc(ctx, g.Own, "GetMute", "", "CurrentMute")
 	}
-	return err == nil && out[0] == "1"
+	if err != nil {
+		return false, err
+	}
+	// UPnP's booleans; an answer without the state, or with another word, is as unread
+	switch strings.ToLower(strings.TrimSpace(out[0])) {
+	case "1", "true", "yes":
+		return true, nil
+	case "0", "false", "no":
+		return false, nil
+	}
+	return false, errors.New("no mute state from " + g.Name)
 }
 
-// toggleMute mutes or unmutes, from the state read right before.
+// toggleMute mutes or unmutes, from the state read right before: nothing when it can't be read.
 func toggleMute(ctx context.Context, g room) error {
+	m, err := readMute(ctx, g)
+	if err != nil {
+		return err
+	}
 	d := "<DesiredMute>1</DesiredMute>"
-	if muted(ctx, g) {
+	if m {
 		d = "<DesiredMute>0</DesiredMute>"
 	}
-	var err error
 	if g.Members > 0 {
 		_, err = grc(ctx, g.Host, "SetGroupMute", d)
 	} else {
@@ -809,6 +828,7 @@ func playFavorite(ctx context.Context, g room, f favorite, wanted func() bool) e
 	for _, p := range []string{"x-rincon-cpcontainer:", "x-rincon-playlist:", "file:"} {
 		container = container || strings.HasPrefix(f.URI, p)
 	}
+	container = container || !g.Lone && f.whole() // a library playlist's file: its tracks in the queue, as the Sonos app's
 	if !container {
 		if _, err := avt(ctx, g.Host, "SetAVTransportURI", "<CurrentURI>"+uri+"</CurrentURI><CurrentURIMetaData>"+md+
 			"</CurrentURIMetaData>"); err != nil {
@@ -872,7 +892,7 @@ func queuedAt(ctx context.Context, g room, first, n, place int, id string) int {
 			return first + place
 		}
 	}
-	for at := 0; at < n; at += pageSize {
+	for at := 0; at < n; { // on from what came: a room may send fewer than asked
 		p, err := browse(ctx, control, "Q:0", browseFilter, first-1+at, min(pageSize, n-at), parse)
 		if err != nil || len(p.Entries) == 0 {
 			break
@@ -880,6 +900,7 @@ func queuedAt(ctx context.Context, g room, first, n, place int, id string) int {
 		if i := slices.IndexFunc(p.Entries, is); i >= 0 {
 			return first + at + i
 		}
+		at += len(p.Entries)
 	}
 	log.Printf("%q: the tapped track isn't in the queue; from the first", g.Name)
 	return first
@@ -893,13 +914,16 @@ var loadEvery, loadSettle = 150 * time.Millisecond, time.Second
 // (playback/content), as the Sonos app adds one: the speaker answers at once and queues the tracks itself within a
 // second or two, where AddURIToQueue keeps the caller waiting up to eight with a Qobuz playlist. At the end, or after
 // the track playing (next, at pos); it waits until they're in, by the queue's length. ok is false where the speaker
-// doesn't take it (another link, no such API, refused): AddURIToQueue goes on as before.
+// doesn't take it (another link, no such API, refused): AddURIToQueue goes on as before. So does a link with the
+// account Deck uses while it knows none (accountFallback): this API takes any number and then loads nothing, where
+// AddURIToQueue puts the household's own in.
 func loadContainer(ctx context.Context, g room, uri string, pos int, next bool, want int) (first, n int, ok bool, err error) {
 	rest, isContainer := strings.CutPrefix(uri, "x-rincon-cpcontainer:")
 	item, query, _ := strings.Cut(rest, "?")
 	q, _ := url.ParseQuery(query)
 	kind := map[string]string{"1004206c": "album", "1006206c": "playlist"}[item[:min(len(item), 8)]] // see containerOf
-	if !isContainer || kind == "" || len(item) == 8 || q.Get("sid") == "" || q.Get("sn") == "" {
+	if !isContainer || kind == "" || len(item) == 8 || q.Get("sid") == "" || q.Get("sn") == "" ||
+		q.Get("sn") == strconv.Itoa(accountFallback) {
 		return 0, 0, false, nil
 	}
 	group, err := zoneGroupID(ctx, g.Host)

@@ -8,7 +8,6 @@ import (
 	"hash/fnv"
 	"io"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,18 +67,39 @@ const (
 	srcServer
 )
 
-var sidRE = regexp.MustCompile(`[?&]sid=(\d{1,5})(&|$)`)
+// sidOf is the first sid= parameter of uri (after a ? or an &) that is one to five digits, up to the next & or the
+// end; "" for none.
+func sidOf(uri string) string {
+	for at := 0; ; {
+		i := strings.Index(uri[at:], "sid=")
+		if i < 0 {
+			return ""
+		}
+		i += at
+		at = i + len("sid=")
+		if i == 0 || uri[i-1] != '?' && uri[i-1] != '&' {
+			continue
+		}
+		end := at
+		for end < len(uri) && end-at <= 5 && '0' <= uri[end] && uri[end] <= '9' {
+			end++
+		}
+		if n := end - at; n >= 1 && n <= 5 && (end == len(uri) || uri[end] == '&') {
+			return uri[at:end]
+		}
+	}
+}
 
 // serviceID is the number of the music service uri comes from, as 31 for Qobuz in x-sonos-http:…?sid=31; "" for none.
 func serviceID(uri string) string {
 	if !strings.HasPrefix(uri, "x-sonos") {
 		return ""
 	}
-	m := sidRE.FindStringSubmatch(uri)
-	if m == nil || strings.Trim(m[1], "0") == "" {
+	sid := sidOf(uri)
+	if strings.Trim(sid, "0") == "" {
 		return ""
 	}
-	return m[1]
+	return sid
 }
 
 // sourceOf is uri's source. The TV's input by the soundbar's model: Beam, Arc and Amp connect by HDMI, Ray, Playbar
@@ -660,7 +680,9 @@ func fromQueue(kind source, uri string) bool {
 }
 
 // cover is a cover's URL when it is on the speaker (often relative, as /getaa?…) or on a known server. One on the
-// internet, as Spotify's, comes from the speaker too: it fetches the cover of the track's uri itself.
+// internet, as Spotify's, comes from the speaker too: it fetches the cover of the track's uri itself. A room on its
+// own has no such copy: a music service's track there (Qobuz's) shows the cover its description names, from the
+// service's image servers alone (internetHosts), as /art fetches them.
 func cover(g room, ref, uri string, names map[string]string) string {
 	if ref == "" {
 		return ""
@@ -674,7 +696,13 @@ func cover(g room, ref, uri string, names map[string]string) string {
 			return u.String()
 		}
 	}
-	if uri == "" || g.Lone {
+	if g.Lone {
+		if _, ok := internetURL(ref); ok {
+			return ref
+		}
+		return ""
+	}
+	if uri == "" {
 		return ""
 	}
 	return coverCopy(g.Host, uri)

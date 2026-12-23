@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -372,11 +374,120 @@ func TestToldFavorite(t *testing.T) {
 			t.Errorf("%s on the phone itself: %q", ref, c)
 		}
 	}
+	// A music service's track: its cover from the service's image servers, and from no other host on the internet.
+	link := "https://deck.home.example.com/file?u=x-sonos-http%3Atrack%253a1%253a6.flac%3Fsid%3D31"
+	qobuz := "https://static.qobuz.com/images/covers/20/03/0614427960320_600.jpg"
+	if c := cover(phone, qobuz, link, nil); c != qobuz {
+		t.Errorf("a service's cover on a room on its own: %q", c)
+	}
+	for _, ref := range []string{"https://example.com/a.jpg", "http://static.qobuz.com/a.jpg", "https://static.qobuz.com.example.com/a.jpg"} {
+		if c := cover(phone, ref, link, nil); c != "" {
+			t.Errorf("%s on a room on its own: %q", ref, c)
+		}
+	}
 	if got := toldFavorite(room{ID: "B"}, e); got.Meta != bare {
 		t.Errorf("a speaker's room: %s", got.Meta)
 	}
 	e.Fav = &favorite{URI: "x-rincon-mp3radio://stream.example.com/live", Meta: "<DIDL-Lite><item><dc:title>Station</dc:title></item></DIDL-Lite>"}
 	if got := toldFavorite(phone, e); got.Meta != e.Fav.Meta {
 		t.Errorf("a favorite that tells its title: %s", got.Meta)
+	}
+}
+
+// TestFileOtherKindByLink: /file hands out music alone, by the file it opens: a link in the share named as music
+// (x.mp3) that leads to another file of the share (a page) is refused, and nothing it sends is typed by sniffing.
+func TestFileOtherKindByLink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "notes.html"), []byte("<!doctype html><title>x</title><h1>not music</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "notes.html"), filepath.Join(dir, "x.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	h := newHousehold()
+	close(h.ready)
+	w := newWeb(h, testStore(t), pollDefault)
+	w.files = &shares{folders: map[string]string{"music": dir}, own: func(string) bool { return true }}
+	app := w.routes()
+	link := "x-file-cifs://192.168.1.2/music/x.mp3"
+	r := httptest.NewRequest("GET", "/file?u="+url.QueryEscape(link)+"&s="+fileSign(link), nil)
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, r)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("a link to a page, named as music: %d, %s, %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+}
+
+// TestListFileFavoriteOnALoneRoom: a favorite that is a Music library playlist's file (x-file-cifs://…/name.m3u)
+// plays on a room on its own as the playlist's tracks, read from the Music library and handed out by Deck's own
+// address, from the first, with shuffle on too, as on a Sonos room; the file itself is no song a room on its own can
+// open. Where Deck hands out no shared
+// files, it is refused as a playlist of the Music library, not as a song on a share.
+func TestListFileFavoriteOnALoneRoom(t *testing.T) {
+	_, _, h := newFakeHouse(t)
+	list := "x-file-cifs://192.168.1.2/podcasts/List.m3u"
+	meta := didlHead + `<item id="S://192.168.1.2/podcasts/List.m3u" parentID="A:PLAYLISTS" restricted="true">` +
+		`<dc:title>List</dc:title><upnp:class>object.container.playlistContainer</upnp:class></item></DIDL-Lite>`
+	episode := func(name string) string {
+		return `<item id="S://192.168.1.2/podcasts/` + name + `" parentID="S://192.168.1.2/podcasts/List.m3u">` +
+			`<dc:title>` + name + `</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class>` +
+			`<res protocolInfo="x-file-cifs:*:audio/mpeg:*">x-file-cifs://192.168.1.2/podcasts/` + name +
+			`</res></item>`
+	}
+	library := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		items, n := "", 0
+		switch _, id, _ := strings.Cut(string(body), "<ObjectID>"); {
+		case strings.HasPrefix(id, "FV:2<"):
+			items, n = `<item id="FV:2/1" parentID="FV:2"><dc:title>List</dc:title><res>`+esc(list)+`</res>`+
+				`<r:resMD>`+esc(meta)+`</r:resMD></item>`, 1
+		case strings.HasPrefix(id, "S://192.168.1.2/podcasts/List.m3u<"):
+			items, n = episode("A.mp3")+episode("B.mp3"), 2
+		}
+		rw.Write(reply("ContentDirectory", "Browse", "<Result>"+esc(didlHead+items+"</DIDL-Lite>")+"</Result>"+
+			"<NumberReturned>"+strconv.Itoa(n)+"</NumberReturned><TotalMatches>"+strconv.Itoa(n)+"</TotalMatches>"+
+			"<UpdateID>1</UpdateID>"))
+	}))
+	defer library.Close()
+	at := library.Listener.Addr().String()
+	h.favorites = &server{Name: "Favorites", Kind: kindFavorites, Host: at, Control: library.URL + "/control"}
+	h.servers = []*server{{Name: "Music library", Slug: "music-library", Kind: kindLibrary, Host: at,
+		Control: library.URL + "/control"}}
+	player := &fakePlayer{mode: "SHUFFLE_NOREPEAT"}
+	srv := httptest.NewServer(player)
+	defer srv.Close()
+	g := room{ID: "PHONE", Name: "Phone", Own: srv.Listener.Addr().String(), Host: srv.Listener.Addr().String(),
+		Lone: true}
+	h.lone = []room{g}
+	w := newWeb(h, testStore(t), pollDefault)
+	app := w.routes()
+	w.files = &shares{folders: map[string]string{"podcasts": "/mnt/usb/podcasts"},
+		own: func(string) bool { return true }}
+	own := func(name string) string {
+		link := "x-file-cifs://192.168.1.2/podcasts/" + name
+		return "http://192.168.8.147:8788/file?u=" + url.QueryEscape(link) + "&s=" + fileSign(link)
+	}
+
+	defer func(p func(int) int) { pick = p }(pick)
+	pick = func(n int) int { return n - 1 } // a random start would be the last
+	rec := post(app, "/play/favorite", g.ID, url.Values{"id": {"FV:2/1"}, "back": {"/"}})
+	settled(g)
+	note, _ := cookie(rec, "note")
+	player.mu.Lock()
+	queue, actions := slices.Clone(player.queue), slices.Clone(player.actions)
+	player.actions = nil
+	player.mu.Unlock()
+	if note != "" || !slices.Equal(queue, []string{own("A.mp3"), own("B.mp3")}) || !slices.Contains(actions, "Seek 1") {
+		t.Errorf("with shares: note %q, queue %q, actions %v", note, queue, actions)
+	}
+
+	w.files = nil // no shares: nothing to hand out
+	rec = post(app, "/play/favorite", g.ID, url.Values{"id": {"FV:2/1"}, "back": {"/"}})
+	note, _ = cookie(rec, "note")
+	note, _ = url.QueryUnescape(note)
+	player.mu.Lock()
+	defer player.mu.Unlock()
+	if !strings.Contains(note, loneAlbum) || len(player.actions) != 0 {
+		t.Errorf("without shares: note %q, actions %v", note, player.actions)
 	}
 }
