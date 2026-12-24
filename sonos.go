@@ -23,13 +23,11 @@ func seconds(t string) int {
 // parseUPnPTime reads UPnP's "H:MM:SS(.fff)" in seconds; false for anything else.
 func parseUPnPTime(t string) (int, bool) {
 	t, _, _ = strings.Cut(t, ".")
-	p := strings.Split(t, ":")
-	if len(p) != 3 {
-		return 0, false
-	}
-	h, err1 := strconv.Atoi(p[0])
-	m, err2 := strconv.Atoi(p[1])
-	s, err3 := strconv.Atoi(p[2])
+	hh, rest, _ := strings.Cut(t, ":")
+	mm, ss, _ := strings.Cut(rest, ":")
+	h, err1 := strconv.Atoi(hh)
+	m, err2 := strconv.Atoi(mm)
+	s, err3 := strconv.Atoi(ss) // none, or one with another colon in it, is no number
 	if err1 != nil || err2 != nil || err3 != nil || h < 0 || m < 0 || m > 59 || s < 0 || s > 59 || h > 596522 {
 		return 0, false
 	}
@@ -275,11 +273,12 @@ type nowPlaying struct {
 	Muted           bool   //
 	Mode            mode   // the play mode, read for Now Playing alone (full)
 	HasMode         bool
-	Can             can     // what the speaker takes now (full); all, when not read
-	StopOnly        bool    // what plays stops rather than pauses: it takes Stop but not Pause (full)
-	Heart           string  // "on" for a favorite, "off" for what could be one, "" for neither (see heart)
-	item            playing // to save it as a favorite
-	pending         bool    // the track's quality or the station's format is still to come: a later read has it
+	Can             can       // what the speaker takes now (full); all, when not read
+	StopOnly        bool      // what plays stops rather than pauses: it takes Stop but not Pause (full)
+	Heart           string    // "on" for a favorite, "off" for what could be one, "" for neither (see heart)
+	item            playing   // to save it as a favorite
+	pending         bool      // the track's quality or the station's format is still to come: a later read has it
+	began           time.Time // when a watcher's read of it began (shared)
 }
 
 // can is what the player's buttons may do now, as the speaker allows it (GetCurrentTransportActions): Play/Pause,
@@ -428,12 +427,14 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 	if !g.Lone && kept != nil { // a Sonos room's, for its stream (a page shows whole seconds): to the millisecond
 		wg.Go(func() { ms, msItem, msOK = apiPosition(ctx, g.Host) })
 	}
+	if kept == nil { // for the mini player's buttons too: right from the start, not once the stream tells
+		wg.Go(func() { acts, _ = transportActions(ctx, g) }) // unread: every button
+	}
 	if full && kept == nil {
 		wg.Go(func() { // the TV or line-in may not answer it: the rest still shows
 			m, err := readMode(ctx, g)
 			now.Mode, now.HasMode = m, err == nil
 		})
-		wg.Go(func() { acts, _ = transportActions(ctx, g) }) // unread: every button, as before
 		wg.Go(func() { now.Sleep = sleepRemaining(sleepLeft(ctx, g), 0) })
 	}
 	// The last five are a room on its own's: what its output does with what plays. A speaker tells none of them.
@@ -451,7 +452,11 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 	now.Index, _ = strconv.Atoi(pos[0])
 	now.Elapsed, now.Length = seconds(pos[3]), seconds(pos[2])
 	uri := pos[4]
-	kind := sourceOf(uri, model)
+	link, own := shareLink(uri) // a room on its own plays by Deck's own address what a speaker opens by its link
+	if !own {
+		link = uri
+	}
+	kind := sourceOf(link, model)
 	if !fromQueue(kind, uri) {
 		now.Index = 0 // its place in the queue says nothing: the queue's page marks none
 	}
@@ -546,7 +551,10 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 		}
 	}
 	if hasTrack || st.URI != "" {
-		now.item = playing{kind: kind, uri: uri, meta: pos[1], t: t, st: st, host: g.Host}
+		if own {
+			t.Protocol = "" // of Deck's address, not of the link a favorite plays
+		}
+		now.item = playing{kind: kind, uri: link, meta: pos[1], t: t, st: st, host: g.Host}
 	}
 	title := "" // the track's own alone: by its address still, when the speaker tells no more of it
 	if hasTrack {

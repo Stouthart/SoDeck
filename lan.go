@@ -320,6 +320,7 @@ func get(ctx context.Context, raw string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("User-Agent", userAgent)
 	status, b, err := fetchUpTo(lan, req, maxDesc)
 	if err != nil {
 		return nil, err
@@ -380,6 +381,7 @@ func soapWith(ctx context.Context, c *http.Client, control, service, action, arg
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Content-Type", `text/xml; charset="utf-8"`)
 	req.Header["SOAPACTION"] = []string{`"` + typ + "#" + action + `"`} // as devices expect it, not canonicalized
 	status, b, err := fetch(c, req)

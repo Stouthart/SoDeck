@@ -160,7 +160,7 @@ func (w *web) group(rw http.ResponseWriter, r *http.Request) {
 	chosen := formRoom(r)
 	if _, known := snap.Topo.GroupOf[chosen]; !known {
 		if r.FormValue("room") != "" {
-			fail(rw, r, "That room isn't there any more.")
+			fail(rw, r, "That room isn't there anymore.")
 			return
 		}
 		_, chosen, _ = chosenGroup(r, snap) // a page from before forms named their room: the device's, as it showed
@@ -169,7 +169,7 @@ func (w *web) group(rw http.ResponseWriter, r *http.Request) {
 	id := r.FormValue("id")
 	i := slices.IndexFunc(snap.Topo.Rooms, func(x room) bool { return x.ID == id })
 	if !ok || i < 0 {
-		fail(rw, r, "That room isn't there any more.")
+		fail(rw, r, "That room isn't there anymore.")
 		return
 	}
 	if with := r.FormValue("with"); with != "" && with != g.ID {

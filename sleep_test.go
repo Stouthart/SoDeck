@@ -225,7 +225,7 @@ func TestSleepWatched(t *testing.T) {
 	k := room{ID: "RINCON_K", Name: "Kitchen", Host: host, Own: host, Players: []string{host}}
 	h.topo, h.topoAt = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}}, time.Now()
 	l := newLive(h, time.Hour)
-	w := &watcher{room: k.ID, subs: map[chan []byte]bool{}, kick: make(chan struct{}, 1)}
+	w := &watcher{room: k.ID, subs: map[chan []byte]time.Time{}, kick: make(chan struct{}, 1)}
 	step := func(what string, asked, left int) {
 		t.Helper()
 		l.poll(w)

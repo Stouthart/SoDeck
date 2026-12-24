@@ -189,6 +189,7 @@ func readStation(ctx context.Context, c *http.Client, link string) stationAudio 
 	if err != nil {
 		return stationAudio{}
 	}
+	req.Header.Set("User-Agent", radioAgent)
 	req.Header.Set("Icy-MetaData", "1") // some stations send their icy- headers only when asked for them
 	resp, err := c.Do(req)
 	if err != nil {

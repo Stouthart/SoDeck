@@ -210,6 +210,7 @@ func apiRead(ctx context.Context, host, group, what string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("X-Sonos-Api-Key", apiKey)
 	status, b, err := fetch(lan, req)
 	switch {

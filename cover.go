@@ -412,6 +412,7 @@ func getCover(u string, c *http.Client) ([]byte, string, error) {
 	if err != nil {
 		return nil, "", errNoCover
 	}
+	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "image/avif,image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8")
 	status, b, err := fetch(c, req)
 	switch {

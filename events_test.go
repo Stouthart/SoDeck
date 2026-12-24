@@ -483,6 +483,183 @@ func TestEventsInsteadOfPolling(t *testing.T) {
 	}
 }
 
+// TestPageReadServesItsStream: a page of a room whose player tells of its changes has it read once, by the page
+// itself: with nothing changed since, its stream starts with what the room's watcher has, at no request more. Where
+// the page found something else, of which no event came, its stream starts with that, and not with what the watcher
+// had, nor with what a read under way as the page asked still finds, begun before.
+func TestPageReadServesItsStream(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	p, h, _ := newEventPlayer(t)
+	p.greet, p.room.state = true, "PAUSED_PLAYBACK"
+	e, next, _, _ := startEvents(t, h, "RINCON_K", 50*time.Millisecond)
+	next()
+	asked := func() int {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		n := 0
+		for _, c := range p.actions {
+			n += c
+		}
+		return n
+	}
+	until(t, 5*time.Second, "the polling's end", func() bool {
+		e.l.mu.Lock()
+		w := e.l.watchers["RINCON_K"]
+		read := w.evented && w.heardAt.IsZero() // and what the first events told of is read
+		e.l.mu.Unlock()
+		n := asked()
+		time.Sleep(200 * time.Millisecond)
+		return read && asked() == n
+	})
+	w := newWeb(h, testStore(t), pollDefault)
+	w.live = e.l
+	stream := func(page string, read func() int64, meanwhile func()) (s liveState, more int) {
+		t.Helper()
+		began := read()
+		before := asked()
+		ch, leave := e.l.follow("RINCON_K", time.UnixMilli(began))
+		defer leave()
+		meanwhile()
+		select {
+		case b := <-ch:
+			if err := json.Unmarshal(b, &s); err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s: the page's stream got no state", page)
+		}
+		time.Sleep(200 * time.Millisecond)
+		return s, asked() - before
+	}
+	open := func(page string) (liveState, int) {
+		t.Helper()
+		return stream(page, func() int64 {
+			v, _ := w.start(httptest.NewRequest("GET", "/", nil), page, nil)
+			return v.Read
+		}, func() {})
+	}
+	for _, page := range []string{"browse", "now", "browse"} {
+		if _, more := open(page); more != 0 {
+			t.Errorf("%s: a page's stream, nothing changed: %d requests more", page, more)
+		}
+	}
+	p.room.mu.Lock()
+	p.room.volume = "31"
+	p.room.mu.Unlock()
+	if s, more := open("browse"); s.Volume != 31 || more == 0 { // this read has the watcher keep the mode it finds
+		t.Errorf("browse, the volume changed meanwhile: %d, %d requests more", s.Volume, more)
+	}
+	p.room.mu.Lock()
+	p.room.mode, p.room.sleep = "SHUFFLE", "0:20:00"
+	p.room.mu.Unlock()
+	if s, more := open("now"); !s.Shuffle || s.Sleep != 20 || more == 0 {
+		t.Errorf("now, shuffle on and a sleep timer set meanwhile: shuffle %v, sleep %d, %d requests more", s.Shuffle, s.Sleep, more)
+	}
+	if s, more := open("now"); !s.Shuffle || s.Sleep != 20 || more != 0 {
+		t.Errorf("now, again: shuffle %v, sleep %d, %d requests more", s.Shuffle, s.Sleep, more)
+	}
+
+	// Room settings reads the sleep timer itself: one set since, of which no event came.
+	p.room.mu.Lock()
+	p.room.sleep = "0:45:00"
+	p.room.mu.Unlock()
+	began := time.Now().UnixMilli()
+	if s, _ := stream("rooms", func() int64 {
+		rec := httptest.NewRecorder()
+		w.routes().ServeHTTP(rec, httptest.NewRequest("GET", "http://192.168.8.147:8788/rooms", nil))
+		if !strings.Contains(rec.Body.String(), "45 min left") {
+			t.Fatalf("Room settings: %d, without the timer", rec.Code)
+		}
+		return began
+	}, func() {}); s.Sleep != 45 {
+		t.Errorf("rooms, a sleep timer set meanwhile: %d minutes, want 45", s.Sleep)
+	}
+
+	// The watcher's read under way as the page is asked for, which has the volume as it was: it ends before the page
+	// asks for its stream, or after.
+	for i, volume := range []string{"40", "41"} {
+		hold, held := make(chan struct{}), make(chan struct{}, 1)
+		p.room.mu.Lock()
+		p.room.hold, p.room.held = hold, held
+		p.room.mu.Unlock()
+		e.l.kick("RINCON_K")
+		<-held
+		time.Sleep(50 * time.Millisecond) // the rest of that read
+		p.room.mu.Lock()
+		p.room.volume = volume
+		p.room.mu.Unlock()
+		if s, _ := stream("browse", func() int64 {
+			v, _ := w.start(httptest.NewRequest("GET", "/", nil), "browse", nil)
+			if i == 0 {
+				close(hold)
+				time.Sleep(50 * time.Millisecond)
+			}
+			return v.Read
+		}, func() {
+			if i == 1 {
+				close(hold)
+			}
+		}); strconv.Itoa(s.Volume) != volume {
+			t.Errorf("a read under way from before, ended %d: volume %d, want %s", i, s.Volume, volume)
+		}
+	}
+
+	// Room settings finds another sleep timer during the read a page's stream waits for: that read is stale, no event
+	// comes, and the stream gets its state all the same.
+	hold, held := make(chan struct{}), make(chan struct{}, 1)
+	if s, _ := stream("rooms, read again in place", func() int64 {
+		p.room.mu.Lock()
+		p.room.hold, p.room.held = hold, held
+		p.room.mu.Unlock()
+		return time.Now().UnixMilli()
+	}, func() {
+		<-held
+		p.room.mu.Lock()
+		p.room.sleep = "0:30:00"
+		p.room.mu.Unlock()
+		w.routes().ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "http://192.168.8.147:8788/rooms", nil))
+		close(hold)
+	}); s.Sleep != 30 {
+		t.Errorf("rooms, read again in place as a stream waits: %d minutes, want 30", s.Sleep)
+	}
+}
+
+// TestMiniPlayerButtons: every page comes with the mini player's buttons as the room allows them, as its stream then
+// says, with no request more: grayed out with nothing to play, Stop for a station.
+func TestMiniPlayerButtons(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	button := regexp.MustCompile(`<button class="icon[^>]* value="(previous|toggle|next)"[^>]*aria-label="(\w+)"[^>]*>`)
+	for _, c := range []struct {
+		state, acts, want string
+		can               can
+	}{
+		{"STOPPED", "Set", "", can{}},
+		{"PLAYING", "Set, Stop, Play", "Stop ", can{Toggle: true}},
+		{"PLAYING", "Set, Stop, Pause, Play, Next, Previous", "Previous Pause Next ", can{Toggle: true, Prev: true, Next: true}},
+	} {
+		p, h, _ := newEventPlayer(t)
+		p.room.state, p.room.acts = c.state, c.acts
+		w := newWeb(h, testStore(t), pollDefault)
+		rec := httptest.NewRecorder()
+		w.routes().ServeHTTP(rec, httptest.NewRequest("GET", "http://192.168.8.147:8788/settings", nil))
+		all, on := button.FindAllStringSubmatch(rec.Body.String(), -1), ""
+		for _, b := range all {
+			if !strings.Contains(b[0], " disabled") {
+				on += b[2] + " "
+			}
+		}
+		if len(all) != 3 || on != c.want {
+			t.Errorf("%s, %s: %d buttons, on: %q, want %q", c.state, c.acts, len(all), on, c.want)
+		}
+		ch, leave := w.live.follow("RINCON_K", time.Now())
+		var s liveState
+		if err := json.Unmarshal(<-ch, &s); err != nil || s.Can.Toggle != c.can.Toggle || s.Can.Prev != c.can.Prev || s.Can.Next != c.can.Next {
+			t.Errorf("%s, %s: the stream says %+v, want %+v", c.state, c.acts, s.Can, c.can)
+		}
+		leave()
+	}
+}
+
 // TestEventBursts: a burst of events gets one read: a track change's two, 350 ms apart, one once the new track plays;
 // a volume dragged in the Sonos app, a few a second rather than one an event; and a change made from Deck in the
 // meantime is read at once, not held up by the wait.
@@ -837,6 +1014,17 @@ func TestEventSafe(t *testing.T) {
 	}
 	if !due(w, false, true, now) || !due(w, true, false, now) {
 		t.Error("a kick, a nudge or a room that isn't evented is read at once")
+	}
+	page := make(chan []byte, 1)
+	if w.subs = map[chan []byte]time.Time{page: {}}; due(w, true, true, now) {
+		t.Error("an evented room is read at the interval though its pages have their state")
+	}
+	if w.subs[page] = now; !due(w, true, true, now) {
+		t.Error("an evented room isn't read at the interval though a page waits for its first state")
+	}
+	w.nudge = make(chan struct{}, 1)
+	if w.stale(); len(w.nudge) != 1 {
+		t.Error("a page found the room otherwise, and no read comes at once")
 	}
 
 	defer swapLAN(func(netip.Addr) bool { return true })()

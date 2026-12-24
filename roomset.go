@@ -352,9 +352,13 @@ func (w *web) roomSettings(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if g, ok := snap.Topo.group(id); ok {
-			followed, _, _ := chosenGroup(r, snap)
+			followed, chosen, _ := chosenGroup(r, snap)
 			grouped, live = g.Members > 0, followed.ID == g.ID
-			wg.Go(func() { left, readAt = sleepLeft(r.Context(), g), time.Now() })
+			wg.Go(func() {
+				if left, readAt = sleepLeft(r.Context(), g), time.Now(); live && left >= 0 {
+					w.live.timed(chosen, sleepRemaining(left, 0))
+				}
+			})
 		}
 		vals, err = readRoom(r.Context(), open)
 		wg.Wait()
@@ -366,7 +370,7 @@ func (w *web) roomSettings(rw http.ResponseWriter, r *http.Request) {
 	v.roomSetLinks(open.ID, v.Up) // the rooms panel's way to each room's settings: back where these were opened from
 	switch {
 	case open.ID == "" && asked:
-		v.Problem = "That room isn't there any more."
+		v.Problem = "That room isn't there anymore."
 	case open.ID == "":
 	case err != nil, open.Lone && aboutErr != nil:
 		log.Printf("room settings of %q: %v", open.Name, cmp.Or(err, aboutErr))

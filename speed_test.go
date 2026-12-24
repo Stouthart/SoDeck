@@ -348,8 +348,15 @@ func TestPageDoesntWaitForASlowRoom(t *testing.T) {
 	if n, _ := page(); n.Title != "First" {
 		t.Fatalf("a quick room: %q", n.Title)
 	}
-	wt := &watcher{room: k.ID, subs: map[chan []byte]bool{}, kick: make(chan struct{}, 1)}
-	w.live.watchers[k.ID] = wt
+	wt := &watcher{room: k.ID, subs: map[chan []byte]time.Time{}, kick: make(chan struct{}, 1)}
+	watched := func(on bool) { // under the lock: a page's read that was let go can still be ending
+		w.live.mu.Lock()
+		defer w.live.mu.Unlock()
+		if delete(w.live.watchers, k.ID); on {
+			w.live.watchers[k.ID] = wt
+		}
+	}
+	watched(true)
 	w.live.poll(wt) // a page follows the room: its watcher has read it
 
 	f.set("Second", 5*time.Second)
@@ -358,20 +365,20 @@ func TestPageDoesntWaitForASlowRoom(t *testing.T) {
 		t.Errorf("a page following a slow room: %q %q after %v", n.Room, n.Title, took)
 	}
 
-	delete(w.live.watchers, k.ID) // no page follows it: nothing known to be right
+	watched(false) // no page follows it: nothing known to be right
 	f.set("Second", 700*time.Millisecond)
 	if n, took = page(); n.Title != "Second" || took < 700*time.Millisecond {
 		t.Errorf("a page with no watcher: %q after %v", n.Title, took)
 	}
 
-	w.live.watchers[k.ID] = wt
+	watched(true)
 	f.set("Third", 0) // the room answers in time: the page's own read, not the watcher's
 	if n, _ = page(); n.Title != "Third" {
 		t.Errorf("a room that answers: %q", n.Title)
 	}
 
 	// The favorites' counter is due: read beside the room's state, not after it.
-	delete(w.live.watchers, k.ID)
+	watched(false)
 	h.favorites = &server{Name: "Favorites", Kind: kindFavorites, Host: host, Control: "http://" + host + "/fav"}
 	h.favs = favs{control: h.favorites.Control, rev: "7", ids: map[string]string{"x": "FV:2/1"}}
 	f.mu.Lock()

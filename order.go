@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"net/http"
@@ -8,10 +9,11 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 )
 
 // A level's order: Custom order (as the service sends it), Title (then artist) or Artist (then
-// title), A to Z by letters alone, so Café sorts as cafe. For a music service's levels, its top too, but not an
+// title), A to Z by letters and numbers alone, as Spotify's app sorts (sortKey). For a music service's levels, its top too, but not an
 // album's own tracks, whose order is the album's; and for the Favorites, where Artist sorts by the line under the
 // name, the service. A Spotify playlist's songs also have Recently added: the playlist's own order the other way
 // round, which is newest first where nothing was moved, as Spotify puts a song added at the end and Sonos sends no
@@ -81,39 +83,85 @@ func (w *web) setOrder(rw http.ResponseWriter, r *http.Request) {
 	http.Redirect(rw, r, to, http.StatusSeeOther)
 }
 
-// sortKey is a title as A to Z compares it: no capitals, no accents.
+// sortKey is a name as A to Z compares it, as Spotify's app does, by Unicode's collation (UTS 10, shifted): without the
+// The, A or An and the plain space it starts with, its letters and numbers alone ("...Nothing" as nothing, "Don't" as
+// dont), numbers first, digit by digit. Names equal so far go by their accents, then their capitals, then the rest of
+// their characters. An accent counts the same in one character with its letter and in one of its own after it.
 func sortKey(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r >= 0xC0 && r <= 0x17F {
-			if base, ok := unaccented[r]; ok {
-				r = base
-			}
+	for _, article := range [...]string{"the ", "a ", "an "} {
+		if n := len(article); len(s) >= n && strings.EqualFold(s[:n], article) {
+			s = s[n:]
+			break
 		}
-		b.WriteRune(unicode.ToLower(r))
 	}
-	return b.String()
+	rs := make([]rune, 0, len(s)+8)
+	for _, r := range s {
+		rs = takeApart(rs, r)
+	}
+	name, marks, forms, rest := make([]byte, 0, 4*len(s)+3), []byte(nil), []byte(nil), []byte(nil)
+	for _, r := range rs {
+		as, ok := letters[r]
+		form := byte('0')
+		switch {
+		case ok:
+		case unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r) && strings.ContainsRune(moving, r):
+			if b, own := bytes.CutSuffix(name, []byte("и")); own && r == '\u0306' {
+				name = append(b, "й"...)
+				continue
+			}
+			marks = append(marks, cmp.Or(accents[r], 254))
+			continue
+		case unicode.Is(unicode.Sc, r):
+			as = "$" // before the numbers, whichever currency
+		case unicode.IsLetter(r) || unicode.IsNumber(r):
+			if n := digit(r); n >= 0 {
+				as = string('0' + n)
+			} else if r > 0xFF00 && r < 0xFF5F { // full width
+				as = string(unicode.ToLower(r - 0xFEE0))
+			} else {
+				as = string(unicode.ToLower(r))
+			}
+			if r > 0x7F && as[0] < 0x80 {
+				form = '1'
+			}
+		default:
+			rest = utf8.AppendRune(rest, r)
+			continue
+		}
+		if unicode.IsUpper(r) {
+			form += 2
+		}
+		name = append(name, as...)
+		marks = append(marks, 1) // each letter's accents after a 1
+		if ok {                  // a stroke or a form apart: as one more accent
+			marks = append(marks, 255)
+		}
+		forms = append(forms, form)
+		rest = append(rest, "\uFFFF"...) // after any of the others: "di Silva" before "disilva"
+	}
+	for m := range bytes.SplitSeq(marks, []byte{1}) {
+		lastFirst(m)
+	}
+	return string(slices.Concat(name, []byte{0}, marks, []byte{0}, forms, []byte{0}, rest))
 }
 
-// unaccented are the accented Latin letters by their base letter: the Latin-1 and Latin Extended-A ones, as a
-// library's titles have them.
-var unaccented = func() map[rune]rune {
-	m := map[rune]rune{}
-	for base, all := range map[rune]string{
-		'a': "àáâãäåāăą", 'A': "ÀÁÂÃÄÅĀĂĄ", 'c': "çćĉċč", 'C': "ÇĆĈĊČ", 'd': "ďđ", 'D': "ĎĐ",
-		'e': "èéêëēĕėęě", 'E': "ÈÉÊËĒĔĖĘĚ", 'g': "ĝğġģ", 'G': "ĜĞĠĢ", 'h': "ĥħ", 'H': "ĤĦ",
-		'i': "ìíîïĩīĭįı", 'I': "ÌÍÎÏĨĪĬĮİ", 'j': "ĵ", 'J': "Ĵ", 'k': "ķ", 'K': "Ķ", 'l': "ĺļľŀł", 'L': "ĹĻĽĿŁ",
-		'n': "ñńņňŉ", 'N': "ÑŃŅŇ", 'o': "òóôõöøōŏő", 'O': "ÒÓÔÕÖØŌŎŐ", 'r': "ŕŗř", 'R': "ŔŖŘ",
-		's': "śŝşš", 'S': "ŚŜŞŠ", 't': "ţťŧ", 'T': "ŢŤŦ", 'u': "ùúûüũūŭůűų", 'U': "ÙÚÛÜŨŪŬŮŰŲ",
-		'w': "ŵ", 'W': "Ŵ", 'y': "ýÿŷ", 'Y': "ÝŶŸ", 'z': "źżž", 'Z': "ŹŻŽ",
-	} {
-		for _, r := range all {
-			m[r] = base
+// digit is the number a digit of any script stands for, -1 for none: Unicode has each script's in a row, from zero.
+func digit(r rune) rune {
+	for _, t := range unicode.Nd.R16 {
+		if r <= rune(t.Hi) {
+			if r < rune(t.Lo) {
+				return -1
+			}
+			return (r - rune(t.Lo)) % 10
 		}
 	}
-	return m
-}()
+	for _, t := range unicode.Nd.R32 {
+		if r >= rune(t.Lo) && r <= rune(t.Hi) {
+			return (r - rune(t.Lo)) % 10
+		}
+	}
+	return -1
+}
 
 // inOrder puts es in order by (Title or Artist): by title then artist, or artist then title; equal ones as they came;
 // Recently added turns them round. Custom order leaves them as they are.
@@ -154,7 +202,8 @@ func artists(es []entry) bool {
 // longer than that is read from its start, or, with tail, from its end: the last maxLevel of it, which is what Recently
 // added shows first (a playlist's newest songs are its last).
 func (sv *musicService) all(ctx context.Context, host, id string, tail bool) ([]entry, error) {
-	first, err := sv.browse(ctx, host, id, 0, 100)
+	read := sv.reader(host, id)
+	first, err := fullPage(ctx, 0, pageSize, read)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +229,7 @@ func (sv *musicService) all(ctx context.Context, host, id string, tail bool) ([]
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			p, err := sv.browse(ctx, host, id, start+i*step, 100)
+			p, err := fullPage(ctx, start+i*step, step, read)
 			pages[i], errs[i] = p.Entries, err
 		})
 	}
@@ -194,23 +243,9 @@ func (sv *musicService) all(ctx context.Context, host, id string, tail bool) ([]
 	return out[:min(len(out), total-from)], nil
 }
 
-// favoritesAll reads the household's favorites whole, over their pages, only forward; with the first page's change
-// counter, which their page follows.
+// favoritesAll reads the household's favorites whole, with their change counter, which their page follows.
 func favoritesAll(ctx context.Context, s *server, known func(string) bool) (page, error) {
-	var out page
-	for n := range favPages {
-		p, err := browse(ctx, s.Control, "FV:2", "*", n*favPage, favPage, parseFunc(s, known))
-		if err != nil {
-			return page{}, err
-		}
-		if n == 0 {
-			out.Update = p.Update
-		}
-		out.Entries = append(out.Entries, p.Entries...)
-		if p.Returned <= 0 || (n+1)*favPage >= p.Total {
-			break
-		}
-	}
-	out.Returned, out.Total = len(out.Entries), len(out.Entries)
-	return out, nil
+	p, err := fullPage(ctx, 0, maxFavs, browsing(s.Control, "FV:2", "*", parseFunc(s, known)))
+	p.Returned, p.Total = len(p.Entries), len(p.Entries)
+	return p, err
 }

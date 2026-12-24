@@ -27,6 +27,9 @@
   addEventListener("pagehide", () => {
     try { const y = Math.round(scroller().scrollTop); y ? sessionStorage.setItem("y " + here, y) : sessionStorage.removeItem("y " + here); } catch {}
   });
+  addEventListener("pageshow", e => { // back to a page the browser kept as it was (over plain HTTP), at its top
+    try { if (e.persisted) scroller().scrollTop = sessionStorage.getItem("y " + here); } catch {}
+  });
   try { // storage the browser keeps from the page throws, here as where it's written: the page opens at its top
     const nav = performance.getEntriesByType("navigation")[0]?.type;
     const back = nav === "back_forward" || nav === "reload" || sessionStorage.getItem("up") === here;
@@ -50,7 +53,7 @@
   const drift = 2;           // seconds a place may be off before the stream tells of it (liveDrift, live.go)
   let volTo = null, volBusy = false, volTimer = 0; // Now Playing's volume slider (below)
   let heartBusy = false;     // the heart's tap on its way: another one waits for its answer
-  const choosing = new Map(); // a room's setting ("room key") → its choice still to send, while one is on its way
+  const setting = new Map(); // a room's setting ("room key") → its value still to send, while one is on its way
   const acting = new Set();   // a ⋮'s choice for its item (its form's address and fields), while it's on its way
 
   // sameItem: two states of the same thing playing, as far as the stream tells (it has no track's id).
@@ -253,7 +256,7 @@
   // choice that covers it lit, as the page draws them. While a choice of its own is on its way (sleepBusy) the one
   // tapped stays lit, whatever an older state says; what is left is shown still, as the room's state can tell of
   // the new timer before the form's answer is here.
-  const sleepBusy = c => choosing.has(c.querySelector("input[name=room]")?.value + " Sleep");
+  const sleepBusy = c => setting.has(c.querySelector("input[name=room]")?.value + " Sleep");
   function sleepCard(c, left) {
     const text = left < 0 ? "Unavailable" : left > 0 ? left + " min left" : "";
     const status = c.querySelector(".head .meta");
@@ -261,7 +264,7 @@
     if (sleepBusy(c)) return;
     const segs = [...c.querySelectorAll(".seg")];
     const on = left < 0 ? null : segs.find(b => +b.value >= left) || segs.at(-1);
-    for (const b of segs) { b.classList.toggle("on", b === on); b.setAttribute("aria-pressed", b === on); }
+    light(segs, on?.value);
   }
 
   // Another room's sleep timer, on a card the room's state doesn't keep (not live): counted down here from the
@@ -289,7 +292,7 @@
 
   // Following the track that plays: as it moves on or back, its row comes into view, the least way up or down, when
   // the one before showed (in part, between the header and the player); a list scrolled away from it stays where it
-  // is. At once where motion is reduced. The row's margins (style.css) keep it clear of the header and the player.
+  // is. The row's margins (style.css) keep it clear of the header and the player.
   const shows = e => {
     if (!e) return false;
     const r = e.getBoundingClientRect(), top = document.querySelector(".bar")?.getBoundingClientRect().bottom ?? 0;
@@ -376,6 +379,29 @@
     return reading;
   }
 
+  // light lights the choice v of a row (segs), or none.
+  const light = (segs, v) => {
+    for (const s of segs) {
+      s.classList.toggle("on", s.value === v);
+      s.setAttribute("aria-pressed", s.value === v);
+    }
+  };
+
+  // put sends a room's setting, a choice or a level (its form f), one request at a time: what's set while one is on
+  // its way waits for it, the latest alone, so two never reach the speaker out of order. Then the page is read again
+  // when the room refused, when asked (again), or when it was read in place meanwhile.
+  async function put(f, fields, again) {
+    const id = fields.get("room") + " " + fields.get("key"), busy = setting.has(id);
+    setting.set(id, fields);
+    if (busy) return;
+    let ok = true;
+    for (let next; ok && (next = setting.get(id));) {
+      ok = await send(f.action, next, null) !== null;
+      if (!ok || setting.get(id) === next) setting.delete(id);
+    }
+    if (!ok || again || reading || !f.isConnected) reread();
+  }
+
   // restRemovals: the queue's ⊖ rest (busy) while a removal is on its way, on a page read again meanwhile too. A
   // resting ⊖ can't keep the focus: its row's Play takes it.
   function restRemovals(m, busy) {
@@ -394,6 +420,7 @@
       const d = new DOMParser().parseFromString(await r.text(), "text/html");
       if (d.documentElement.dataset.room !== room) { location.reload(); return false; }
       const m = document.querySelector("main"), n = d.querySelector("main"), h = d.querySelector(".bar h1");
+      const px = d.querySelector("main + .pager"); // while main is before it: it moves to this page
       // A page that's gone (its address leads to the favorites now) comes anew too, so the address is the page's.
       if (!r.ok || r.redirected || !m || !n || !h) { location.reload(); return false; }
       // A page that came with no room there, as during the first search, has no player at its foot, and none of
@@ -404,44 +431,44 @@
         n.querySelector(".x[value='" + CSS.escape(id) + "']")?.closest(".row")?.remove();
       }
       if (queueRemoving) restRemovals(n, true);
-      cancelSeek();
-      const seen = m.querySelectorAll(transientNote);
-      const focused = document.activeElement === m; // by Skip to content: the new main takes it, where it is
-      const refocus = keep(m);
-      m.replaceWith(document.adoptNode(n));
-      const host = n.querySelector(".now-notes") || n;
-      for (const x of n.querySelectorAll(transientNote)) fade(x);
-      for (const x of [...seen].reverse()) { // keep the old notes' place and time, including a service's one-shot error
-        const card = x.closest("[data-service]"), head = card && n.querySelector(`#${card.id} .head`);
-        if (head) head.after(x);
-        else host.prepend(x);
+      if (!m.isEqualNode(n)) { // the same: left, with a click under way on it
+        cancelSeek();
+        const seen = m.querySelectorAll(transientNote);
+        const focused = document.activeElement === m; // by Skip to content: the new main takes it, where it is
+        const refocus = keep(m);
+        m.replaceWith(document.adoptNode(n));
+        const host = n.querySelector(".now-notes") || n;
+        for (const x of n.querySelectorAll(transientNote)) fade(x);
+        for (const x of [...seen].reverse()) { // keep the old notes' place and time, including a service's one-shot error
+          const card = x.closest("[data-service]"), head = card && n.querySelector(`#${card.id} .head`);
+          if (head) head.after(x);
+          else host.prepend(x);
+        }
+        if (focused) n.focus({ preventScroll: true });
+        else refocus(n);
       }
-      if (focused) n.focus({ preventScroll: true });
-      else refocus(n);
-      document.querySelector(".bar h1").replaceWith(document.adoptNode(h));
       // As they are, a turning icon turning on, and the keyboard's place in them kept; the sidebar's foot by its text
-      // alone (Settings' line, or an update), so its link keeps the focus it has.
-      for (const sel of [".side-body", ".side-foot .txt", ".bar .chips", ".bar .actions"]) {
-        const o = document.querySelector(sel), x = d.querySelector(sel);
-        if (!o || !x || o.isEqualNode(x)) continue;
+      // alone (Settings' line, or an update), so its link keeps the focus it has; the rooms panel's rows, so it stays
+      // open, if it is, and its head as it is. What is the same is left as it is.
+      const swap = (o, x) => {
+        if (!o || !x || o.isEqualNode(x)) return;
         const back = keep(o);
         o.replaceWith(document.adoptNode(x));
         back(x);
+      };
+      for (const sel of [".side-body", ".side-foot .txt", ".bar h1", ".bar .chips", ".bar .actions", "#rooms > form"]) {
+        swap(document.querySelector(sel), d.querySelector(sel));
       }
-      // The rooms panel's rows, in place: it stays open, if it is, and its head (a focused ✕) as it is.
-      const ro = document.querySelector("#rooms > form"), rx = d.querySelector("#rooms > form");
-      if (ro && rx) ro.replaceWith(document.adoptNode(rx));
-      // The pager after main, and the hidden forms and Clear queue's question, as the page has them now (the queue's
-      // change counter, the room): replaced, gone or new; an open question stays as it is.
-      const po = document.querySelector("main + .pager"), px = d.querySelector("main + .pager");
-      if (po && px) po.replaceWith(document.adoptNode(px));
+      // The pager after main, likewise, gone or new; and the hidden forms and Clear queue's question, as the page has
+      // them now (the queue's change counter, the room): replaced, gone or new; an open question stays as it is.
+      const po = document.querySelector("main + .pager");
+      if (po && px) swap(po, px);
       else if (po) po.remove();
       else if (px) document.querySelector("main").after(document.adoptNode(px));
       for (const id of ["play", "fav", "unfav", "clear", "order", "act", "move"]) {
         const o = document.getElementById(id), x = d.getElementById(id);
         if (id === "move" && o?.matches(":popover-open") && x) {
-          const old = o.querySelector("form"), form = x.querySelector("form");
-          if (!old.isEqualNode(form)) old.replaceWith(document.adoptNode(form));
+          swap(o.querySelector("form"), x.querySelector("form")); // the room in focus keeps it
           continue;
         }
         if (id !== "move" && o && o.matches(":popover-open")) { // as it is, but for the library's scan: its row, as it starts and ends
@@ -571,7 +598,7 @@
     const room = document.documentElement.dataset.room; // the room the page shows, which it acts on
     if (room && !body.has("room")) body.set("room", room);
     try {
-      const r = await fetch(url, { method: "POST", body, headers: { "X-Deck": "1" } });
+      const r = await fetch(url, { method: "POST", body, headers: { "X-Deck": "1" }, keepalive: true }); // done also when the page is left
       if (!r.ok) { note(await r.text()); return null; }
       const text = await r.text();
       if (noteRev === oldNote) {
@@ -665,26 +692,12 @@
       return;
     }
     // Room settings' row of choices: its pill slides to the one tapped at once; the page is read again when the
-    // room refused, after Trueplay, which the Sub's phase follows, and after the sleep timer of a room this page
-    // doesn't follow, for what is left (the followed room's comes with its state). A setting's choices go out one
-    // at a time, as a level's values do: one tapped while another is on its way waits for it, the latest alone, so
-    // two never reach the speaker out of order. The page is read again too when it was read in place meanwhile
-    // (its form replaced, or a read under way): that read may have the room as it was before this choice.
+    // room refused (put), after Trueplay, which the Sub's phase follows, and after the sleep timer of a room this page
+    // doesn't follow, for what is left (the followed room's comes with its state).
     if (f.matches(".set") && b) {
-      for (const s of f.querySelectorAll(".seg")) {
-        s.classList.toggle("on", s === b);
-        s.setAttribute("aria-pressed", s === b);
-      }
-      const key = fields.get("key"), id = fields.get("room") + " " + key, busy = choosing.has(id);
-      const again = key === "Trueplay" || key === "Sleep" && !f.closest("[data-live]");
-      choosing.set(id, fields);
-      if (busy) return;
-      let ok = true;
-      for (let next; ok && (next = choosing.get(id));) {
-        ok = await send(f.action, next, null) !== null;
-        if (!ok || choosing.get(id) === next) choosing.delete(id);
-      }
-      if (!ok || again || reading || !f.isConnected) reread();
+      light(f.querySelectorAll(".seg"), b.value);
+      const key = fields.get("key");
+      put(f, fields, key === "Trueplay" || key === "Sleep" && !f.closest("[data-live]"));
       return;
     }
     // The Music library's scan: started in place, so a phone's panel stays open, and the page read again shows it
@@ -788,7 +801,7 @@
     if (!cmd && !alt && !shift) {
       if (k === "Space" && !e.target.closest("button, a, .pop") && allowed("toggle") &&
           document.querySelector(transport)) act = () => { if (!e.repeat) press("toggle"); };
-      else if (k === "Escape") { // an open panel or question closes first; then up a level
+      else if (k === "Escape") { // an open panel or question closes first; then as the arrow
         const open = document.querySelector(":popover-open, dialog[open]");
         // A page's own question (?act=) by its ✕, which goes back where the page came from.
         const x = open?.matches("dialog") && open.querySelector("a.close");
@@ -816,17 +829,16 @@
       else if (k === "KeyQ" && on("/queue")) act = () => go(".bar .lead > a.icon");
       else if (k === "KeyQ" && document.querySelector(".now-foot a[href^='/queue']")) act = () => go(".now-foot a[href^='/queue']");
       else if (k === "KeyQ" && document.querySelector(".dock")) act = () => { location.href = "/queue?back=" + encodeURIComponent(here) + "#now"; };
-      else if (k === "KeyR" && sided()) { // the sidebar's rooms: the room in use takes the keyboard, to pick or group
-        const b = document.querySelector(".side .room.on .pick") || document.querySelector(".side .room .pick");
-        if (b) act = () => b.focus();
-      } else if (k === "KeyR" && document.getElementById("rooms")) act = () => document.getElementById("rooms").togglePopover();
       else if (k === "KeyM" && document.querySelector("#move:not([data-off])"))
         act = () => document.getElementById("move").togglePopover();
+      else if (k === "KeyS") { // Sort, or without the sidebar View and sort: by the button that shows, as a click on it
+        const b = [...all('[popovertarget="order"]')].find(e => e.offsetParent);
+        if (b) act = () => b.click();
+      }
       else if (k === "KeyB") { // the heart, where it shows
         const h = [...all(".fave")].find(e => !e.hidden && e.offsetParent);
         if (h) act = () => h.click();
       }
-      else if (k === "KeyH") act = () => { location.href = "/"; };
     }
     if (!act) return;
     e.preventDefault();
@@ -842,12 +854,6 @@
   // Deck got. A tap keeps what its own form sends, and the choice is lit on the row the page has now (shown), as
   // the page read again has a new form.
   const picking = new Map(); // a row's address → its latest tap, while one is on its way or being rounded off
-  const light = (segs, v) => {
-    for (const s of segs) {
-      s.classList.toggle("on", s.value === v);
-      s.setAttribute("aria-pressed", s.value === v);
-    }
-  };
   document.addEventListener("submit", async e => {
     const f = e.target;
     if (!f.closest("main.cards") || f.matches(".set")) return;
@@ -914,33 +920,19 @@
   // Read again every few seconds, in place, until it's done; then the service is linked, or the library has what's new.
   setInterval(() => { if (!reading && !document.hidden && document.querySelector("[data-wait]")) reread(); }, 3000);
 
-  // Room settings' levels: the value shows as the slider moves and goes out as it changes, one request at a time per
-  // level, the latest value next (sending), so a drag sends where it is, not every step on the way. A level goes by
-  // its room and name, as a row of choices does, so the page read again in place starts no second line of requests;
-  // read in place while a value was on its way, it's read once more after, as that read may have the old value.
-  // What the room refused brings the page back as the room has it.
+  // Room settings' levels: the value shows as the slider moves and goes out as it changes (put), so a drag sends where
+  // it is, not every step on the way.
   const shown = (unit, v) => unit === "signed" && v > 0 ? "+" + v : unit === "percent" ? v + "%" : String(v);
   const fill = r => r.style.setProperty("--p", (r.value - r.min) / (r.max - r.min) * 100 + "%");
   function levels() { each(".lvl .range", fill); }
   levels();
-  const sending = new Map(); // a room's level ("room key") → what's still to send, while one is on its way
   document.addEventListener("input", e => {
     const r = e.target;
     if (!r.matches(".lvl .range")) return;
-    const f = r.form, fields = new FormData(f), id = fields.get("room") + " " + fields.get("key");
-    const busy = sending.has(id);
+    const f = r.form;
     fill(r);
     f.querySelector("output").textContent = shown(f.dataset.unit, +r.value);
-    sending.set(id, fields); // as its own form has it now: the page read again has a new one
-    if (busy) return;
-    (async () => {
-      for (let next; (next = sending.get(id));) {
-        const ok = await send(f.action, next, null) !== null;
-        if (!ok) { sending.delete(id); reread(); return; }
-        if (sending.get(id) === next) sending.delete(id);
-      }
-      if (reading || !f.isConnected) reread();
-    })();
+    put(f, new FormData(f));
   });
 
   // An album's, a playlist's or a track's ⋮: its queue choices in the page's panel, its id and name filled in, rather
@@ -1021,7 +1013,7 @@
   // A slider has the keyboard once it is touched, the seek bar and the levels, the volume's among them: a browser
   // leaves a slider without focus after a drag, and its arrow keys then go nowhere.
   document.addEventListener("pointerup", e => {
-    if (e.target.matches(".seek, .range") && document.activeElement !== e.target) e.target.focus();
+    if (e.target.matches(".seek, .range") && document.activeElement !== e.target) e.target.focus({ preventScroll: true });
   });
   // The keys on the bar, made here and not by the browser's steps, which for a bar that takes any place are a percent
   // of the track (a second on a short one, half a minute on a long one): ← → one second, with ⇧, or Page, ten; Home and

@@ -315,7 +315,7 @@ func (w *web) move(rw http.ResponseWriter, r *http.Request) {
 	to := r.FormValue("to")
 	tgt, known := snap.Topo.group(to)
 	if _, in := snap.Topo.GroupOf[to]; !in || !known {
-		fail(rw, r, "That room isn't there any more.")
+		fail(rw, r, "That room isn't there anymore.")
 		return
 	}
 	if tgt.ID == src.ID {

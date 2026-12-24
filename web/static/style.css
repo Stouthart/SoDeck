@@ -65,8 +65,6 @@ a { color: inherit; text-decoration: none; }
 
 button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
 
-form { margin: 0; }
-
 :focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 
 /* Hidden is hidden, whatever display a rule gives the element (the progress bars, the seek bar, the times). */
@@ -153,16 +151,19 @@ form { margin: 0; }
 .side .plus { display: inline; }
 
 /* A list's name, in the sidebar and in a panel. */
-.side h2, .pop h2 { margin: 0 0 8px; line-height: 20px; color: var(--text2); font-size: 15px; font-weight: 500; }
+.side .lname, .pop h2 { margin: 0 0 8px; line-height: 20px; color: var(--text2); font-size: 15px; font-weight: 500; }
 
 /* The next list's name (Sources) two gaps below the card before it, as drawn, as groups stand apart: 16px between
-   blocks, 32 between groups. */
-.side-body > h2 { margin-top: calc(2 * var(--gap) - 5px); }
+   blocks, 32 between groups. The first (Rooms) as high as the first row of covers, --gap below the header's line as
+   drawn: its letters start 5px into their 20px line, so its margin is that much less. */
+.side-body > .lname { margin-top: calc(2 * var(--gap) - 5px); }
+
+.side-body > .lname:first-child { margin-top: calc(var(--gap) - 5px); }
 
 /* A list's name stands over its card's pictures, the card's hairline and the rows' 8px in (9px): the sidebar's lists,
    and a pop-up's; a question's (Clear queue, Group …?) stays over its text. Where a list has nothing, what it says
    stands under its name. */
-.side h2, .pop:not(.confirm) h2 { padding-left: 9px; }
+.side .lname, .pop:not(.confirm) h2 { padding-left: 9px; }
 
 .side .empty { padding: 0 0 0 9px; text-align: left; font-size: 13px; }
 
@@ -253,7 +254,7 @@ h1 > :first-child { margin-left: 0; }
 
 h1 .sep { flex: none; }
 
-h1 .count { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text2); font-size: 15px; font-weight: 400; margin-left: 4px; }
+h1 .count { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text2); font-size: 15px; font-weight: 400; margin-left: 4px; }
 
 .brand { color: var(--green); font-size: 22px; font-weight: 500; }
 
@@ -272,9 +273,10 @@ h1 .count { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellip
 
 .actions { display: flex; gap: 8px; }
 
-/* A key's link with nothing to show (Settings' ⌃⌥, where a ✕ has the gear's place): seen only when focused; Skip to
-   content as well, and in the sidebar Rooms' own Room settings (⌃⌥R), now that each room has its own. */
-.shortcut:not(:focus), .skip:not(:focus), .side .tune:not(:focus) {
+/* A key's link, never seen, not even as its key focuses it on the way: Settings' (⌃⌥,) in the sidebar, beside its
+   card, which would otherwise show its focus ring, and where a ✕ has the gear's place; the sources' J and K, home's
+   H. Skip to content is seen only while focused. */
+.shortcut, .skip:not(:focus) {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -322,7 +324,7 @@ body:has(#clear:popover-open) .bar .pill[popovertarget="clear"] {
 .icon.flat.on { color: var(--accent-text); }
 
 /* Buttons that sit together in a header are one capsule: the panel's gray round them all with nothing between them,
-   each button keeping its own hover. Play all, Sort and View (a phone's ⋮ with the sort in it) are one;
+   each button keeping its own hover. Play all, Sort and View (a phone's, with the sort in it) are one;
    a button on its own stays a circle: Scan, Clear, the room's pill, the gear. A button whose panel is open keeps its
    lit look inside it (the rule above, by its panel, is the more specific). */
 .capsule { display: flex; align-items: center; border-radius: 999px; background: var(--panel); }
@@ -339,7 +341,7 @@ body:has(#clear:popover-open) .bar .pill[popovertarget="clear"] {
 
 /* What changes color under the pointer, or when it's switched, changes in a moment, all alike: the names that turn to
    the accent with the pictures that dim beside them. */
-.icon, .pill, .chip, .chip::after, .seg, .brand, .t, .art, .check, .x, .more, .close, .opts, .tune, h1 .parent,
+.icon, .pill, .chip, .chip::after, .seg, .brand, .t, .art, .check, .x, .more, .close, .opts, h1 .parent,
 input[type="file"]::file-selector-button {
   transition-property: color, background-color, border-color, box-shadow, filter, opacity; /* box-shadow: a chosen
      icon's ring; opacity: a control that dims, sent (busy) or resting (disabled) */
@@ -354,7 +356,7 @@ input[type="file"]::file-selector-button {
 @media (hover: hover) {
   .icon:not(:disabled):hover, .pill:hover, .chip:not(.on):hover, .seg:enabled:hover, .close:hover, .opts:hover,
   .row:not(.split, :disabled):hover .t, :is(a, button).pick:hover .t, .tile:hover .t, :is(.check, .x):enabled:hover,
-  .more:hover, .tune:hover, h1 .parent:hover {
+  .more:hover, h1 .parent:hover {
     color: var(--accent-text);
   }
   /* A blue pill darkens: a lighter blue loses contrast with its white text. */
@@ -401,7 +403,7 @@ input[type="file"]::file-selector-button {
   display: inline-flex;
   align-items: center;
   height: 44px;
-  padding: 0 10px 4px;
+  padding: 0 8px 4px; /* 16px between names */
   border-radius: 10px;
   font-size: 14px;
   white-space: nowrap;
@@ -409,7 +411,7 @@ input[type="file"]::file-selector-button {
 
 .chip:focus-visible { outline-offset: -2px; }
 
-.chip::after { content: ""; position: absolute; inset: auto 10px 0; height: 3px; border-radius: 3px; }
+.chip::after { content: ""; position: absolute; inset: auto 8px 0; height: 3px; border-radius: 3px; }
 
 .chip.on::after { background: var(--accent); }
 
@@ -463,8 +465,6 @@ input[type="file"]::file-selector-button {
 
 .rows, .cards { max-width: calc(var(--rw) + var(--pl) + var(--r)); }
 
-main:has(+ .pager) { padding-bottom: var(--gap); }
-
 .tiles {
   max-width: calc(var(--cw) + var(--pl) + var(--r));
   display: grid;
@@ -517,7 +517,7 @@ main:has(+ .pager) { padding-bottom: var(--gap); }
    the row's edges all round. The chosen one has its name in the accent, as in the apps, and its glyph on the accent's
    wash; the track that plays has them in green (below). */
 .list {
-  overflow: hidden;
+  overflow: clip; /* not hidden, which would make each card a scroll container */
   background: var(--card);
   border: 1px solid transparent; /* no edge: its ground sets it apart; the 1px kept, so nothing moves */
   border-radius: 12px;
@@ -575,7 +575,6 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
 .list .row.split {
   grid-template-columns: minmax(0, 1fr);
   grid-auto-flow: column;
-  grid-auto-columns: auto;
   gap: 0;
   padding: 0;
 }
@@ -599,7 +598,6 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
 .row .more:last-child { padding-right: calc(var(--gap) - 22px * 10 / 24); }
 
 .row.split > .chev {
-  display: grid;
   align-self: stretch;
   place-items: center;
   margin-right: 0;
@@ -658,13 +656,18 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
    warning color. */
 :is(.row, .tile).off :is(.art, .t, .meta:not(:has(.why)), .dim) { opacity: .45; }
 
-.why { color: var(--warning); }
+/* Where the line is too short for both, what's before the format gives way (…), never the format, which takes a second
+   line where it has to, as in a tile on a 320px phone. */
+.meta:has(.why) { display: flex; gap: .28em; } /* a space */
+.dim { overflow: hidden; text-overflow: ellipsis; }
+.why { flex: none; max-width: 100%; color: var(--warning); white-space: normal; }
+.dim + .why { max-width: calc(100% - .28em); }
 
-.chev { color: var(--text2); }
+.chev { display: grid; color: var(--text2); } /* grid: its glyph on no line of text, whose foot would lift it */
 
-/* What a play comes back to (a cover, e<n>), and the queue's track that plays (#now, as it opens and follows it), land
-   below the header, above the player. */
-.app :is(.row, .tile) .art, #now { scroll-margin: calc(var(--head) + var(--gap)) 0 calc(3 * var(--gap) + 49px); }
+/* What a play comes back to (a cover, e<n>), the queue's track that plays (#now, as it opens and follows it), and what
+   the keyboard moves to, land below the header, above the player. */
+main :is(.art, a, button, input), #now { scroll-margin: calc(var(--head) + var(--gap)) 0 calc(3 * var(--gap) + 49px); }
 
 .pager { display: flex; align-items: center; justify-content: center; gap: var(--gap); padding: 0 0 var(--gap); }
 
@@ -751,7 +754,6 @@ main .row.on .art { background: var(--chosen-green); color: var(--green); }
 /* A progress bar in the accent on the divider's gray, without the browser's own look. */
 progress {
   appearance: none;
-  display: block;
   width: 100%;
   height: 4px;
   border: 0;
@@ -833,11 +835,10 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 
 .now-page progress { margin-top: 21px; }
 
-.times { display: flex; justify-content: space-between; margin-top: 3px; }
-
-/* Under the seek bar (with the script) its knob hangs below the line, 5px (a finger's 8px: below), so the times leave
-   it about 6px of air above their digits, by what's drawn; under the progress bar's line, 3 is enough. */
-.now-page .seek:not([hidden]) + .times { margin-top: 6px; }
+/* The seek bar's knob (with the script) hangs below the line, 5px (a finger's 8px: below), so the times leave it about
+   6px of air above their digits, by what's drawn; under the progress bar as much, so nothing moves as the seek bar
+   takes its place. */
+.times { display: flex; justify-content: space-between; margin-top: 6px; }
 
 .controls { display: grid; gap: 8px; justify-items: center; margin-top: 4px; }
 
@@ -903,7 +904,7 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 
 .section > .head h2 { margin: 0; }
 
-.section > p.meta, .confirm p.meta { margin: 0 0 var(--gap); }
+.section > .meta, .confirm p.meta { margin: 0 0 var(--gap); }
 
 /* A row of choices is one track, as long as its choices, with one pill on it at the chosen one, its round ends over
    the track its neighbors share. Both are the row's own (::before, ::after), under the choices' names. The pill
@@ -976,7 +977,9 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 
 .note.going { opacity: 0; }
 
-.rows > .note, .tiles > .note { margin-bottom: var(--gap); grid-column: 1 / -1; }
+.rows > .note { margin-bottom: var(--gap); }
+
+.tiles > .note { grid-column: 1 / -1; } /* the tiles' own gap below it */
 
 .section > .note { margin-bottom: var(--gap); padding: 0; border: 0; } /* in a card already: its text in line with the card's */
 
@@ -988,7 +991,6 @@ body:has(.now-page) .pane { height: 100%; min-height: 0; }
 .side-logo img, .logo-preview {
   display: block;
   width: 100%;
-  height: auto;
   max-height: var(--tile);
   object-fit: contain;
   object-position: left bottom;
@@ -1035,7 +1037,6 @@ input[type="file"]::file-selector-button {
 .pop {
   width: min(3 * var(--tile) + 2 * var(--gap), 100% - 2 * var(--l) - 2 * var(--gap));
   max-height: calc(100% - 4 * var(--gap)); /* of the window, as a popover's is (see html) */
-  margin: auto;
   padding: var(--gap);
   overflow-y: auto;
   background: var(--card);
@@ -1099,14 +1100,12 @@ input[type="file"]::file-selector-button {
    screen always. Its place is kept, so nothing moves as it shows; it fades in and out. The tune's glyph, 20px, in 40px
    to tap; its focus ring inside the card, which clips. One class for its color, so its hover (above) wins. */
 .opts {
-  display: none;
+  display: grid;
   align-self: stretch;
   place-items: center;
   min-width: 40px;
   color: var(--text2);
 }
-
-.pop .room .opts, .side .room .opts { display: grid; }
 
 @media (hover: hover) {
   .side .room .opts { transition: color var(--quick), opacity var(--quick), visibility var(--quick); }
@@ -1123,27 +1122,6 @@ input[type="file"]::file-selector-button {
 /* A panel's next section (Music library, Sort): its name above its card, a gap under the card before, as the
    sidebar's lists. */
 .pop .list + h2 { margin-top: var(--gap); }
-
-/* A list's name with a way to its settings at the end: Rooms, with Room settings' tune, its glyph right above the
-   rooms' circles by what it draws (20px, 3 of its 24 units inside, the card's hairline and a gap in); 40px to take,
-   reaching out around it. In the sidebar, where each room has its own, it's there for its key (⌃⌥R) alone: seen
-   only when focused. The sidebar's first as high as the first row of covers, --gap below the header's line as drawn:
-   its letters start 5px into their 20px line, so its margin is that much less. */
-.list-head { display: flex; align-items: center; justify-content: space-between; margin: calc(var(--gap) - 5px) 0 8px; }
-
-.side .list-head h2 { margin: 0; }
-
-.tune {
-  display: grid;
-  padding: 10px;
-  margin: -10px calc(1px + var(--gap) - 20px * 3 / 24 - 10px) -10px 0;
-  border-radius: 50%;
-  color: var(--text2);
-}
-
-.tune .i { width: 20px; height: 20px; }
-
-.tune.on { color: var(--accent-text); }
 
 /* Room settings: each setting a form, a gap below the one before: a row of choices under its name, as Settings', a
    setting that's on or off a row of two; a level's name with its value at the line's end, its slider across the card
@@ -1216,7 +1194,7 @@ p.label { margin: 0 0 8px; }
 
 /* The question before a room joins the group: a panel as the rooms', open as the page comes, over the page dimmed by
    its own shadow (a dialog opened without a script has no backdrop); its name as every pop-up's. */
-.ask { position: fixed; inset: 0; z-index: 10; height: fit-content; box-shadow: 0 0 0 100vmax var(--scrim); }
+.ask { position: fixed; inset: 0; z-index: 10; box-shadow: 0 0 0 100vmax var(--scrim); }
 
 /* The dimmed page takes no taps: the shadow that dims it lets them through. */
 .ask::before { content: ""; position: fixed; inset: 0; z-index: -1; }
@@ -1285,7 +1263,7 @@ p.label { margin: 0 0 8px; }
 @media (pointer: coarse) {
   .seek, .range { height: 40px; }
   .seek { margin: 3px 0 -18px; }
-  .now-page .seek:not([hidden]) + .times { margin-top: 9px; }
+  .times { margin-top: 9px; }
   .range { margin: -10px 0; }
   .seek::-webkit-slider-thumb, .range::-webkit-slider-thumb { width: 20px; height: 20px; margin-top: -8px; }
   .seek::-moz-range-thumb, .range::-moz-range-thumb { width: 20px; height: 20px; }
@@ -1297,7 +1275,7 @@ p.label { margin: 0 0 8px; }
 
 .section > :last-child { margin-bottom: 0; } /* the card's own padding below, whatever ends it */
 
-.keys dt { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.keys dt { white-space: nowrap; }
 
 .keys dd { margin: 0; color: var(--text2); }
 
@@ -1326,11 +1304,11 @@ p.label { margin: 0 0 8px; }
 
 /* With the sidebar: the name and Settings are there, so the trail starts with the source, and the phone's parts go. */
 @container (min-width: 863px) {
-  .phone, #rooms { display: none; } /* the sidebar has the rooms: no panel for them (⌥⇧R goes to the sidebar's) */
+  .phone, #rooms { display: none; } /* the sidebar has the rooms: no panel for them */
 }
 
 /* On a phone and a tablet upright: no sidebar; the sources are tabs under the header, the rooms a panel behind the
-   room's pill in the header, no Up arrow (the back swipe), the header's Sort and Tiles/List one ⋮ (.desk: only with
+   room's pill in the header, no Up arrow (the back swipe), the header's Sort and Tiles/List one button (.desk: only with
    the sidebar), the player has Play/Pause alone (more below), and the tiles fill the width (--m across). Below 863px,
    where the sidebar and three tiles no longer fit. */
 @container (max-width: 862.98px) {

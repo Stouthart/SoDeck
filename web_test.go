@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"html"
 	"image"
 	"image/jpeg"
@@ -24,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -164,6 +167,16 @@ func TestSkipToContent(t *testing.T) {
 		if rec.Code != http.StatusOK || !strings.Contains(page, "<body>\n<a class=\"skip pill primary\" href=\"#main\">Skip to content</a>\n") ||
 			strings.Count(page, "<main") != 1 || strings.Count(page, `<main class="`) != strings.Count(page, `" id="main" tabindex="-1"`) {
 			t.Errorf("%s (%d): Skip to content isn't first, or not to the page's one main", target, rec.Code)
+		}
+		// Home (⌃⌥H) on every page, on a link of its own right after it, never seen; the icon and the name only name it.
+		if !strings.Contains(page, "Skip to content</a>\n<a class=\"shortcut\" href=\"/\" accesskey=\"h\" tabindex=\"-1\">Home</a>\n") ||
+			strings.Count(page, `accesskey="h"`) != 1 || strings.Contains(page, "⌥⇧H") || strings.Contains(page, "Alt+Shift+H") {
+			t.Errorf("%s: home's key (⌃⌥H) isn't on a link of its own alone, or ⌥⇧H is still named", target)
+		}
+		// No keys for Rooms (⌥⇧R) or Room settings (⌃⌥R): each room has its own settings, and the pill opens the rooms.
+		if strings.Contains(page, `accesskey="r"`) || strings.Contains(page, "⌥⇧R") || strings.Contains(page, "⌃⌥R") ||
+			strings.Contains(page, "Alt+Shift+R") || strings.Contains(page, `class="tune`) {
+			t.Errorf("%s: a key for Rooms or Room settings is still there", target)
 		}
 	}
 }
@@ -1102,6 +1115,153 @@ func TestPagesAbove(t *testing.T) {
 	}
 }
 
+// TestBackAPage: on a level's later page the header's arrow, and with it Esc, goes to the page before, as the pager's
+// Previous page, and the trail's name to the level above, at the page the level was opened from; on the first page both
+// go to the level above. A source's own top has the arrow on its later pages alone. So on a music service, sorted or
+// not, and on a server, also when they give fewer entries at a time than asked: every page is whole, one after the other.
+func TestBackAPage(t *testing.T) {
+	_, _, h := newFakeHouse(t)
+	w := newWeb(h, testStore(t), pollDefault)
+	app := w.routes()
+	linkSpotify(t, w, nil)
+	var most atomic.Int32 // entries a reply has at most
+	internet = &http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(r.Body)
+		f := fields(body, "id", "index", "count")
+		from, _ := strconv.Atoi(f["index"])
+		count, _ := strconv.Atoi(f["count"])
+		to, id := min(from+min(count, int(most.Load())), 250), "list"
+		if f["id"] != serviceRoot {
+			id = f["id"] + "-"
+		}
+		out := fmt.Sprintf("<index>%d</index><count>%d</count><total>250</total>", from, to-from)
+		for i := from; i < to; i++ {
+			out += fmt.Sprintf("<mediaCollection><id>%s%d</id><itemType>container</itemType><title>List %03d</title>"+
+				"</mediaCollection>", id, i, i)
+		}
+		b := `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><getMetadataResponse ` +
+			`xmlns="http://www.sonos.com/Services/1.1"><getMetadataResult>` + out + `</getMetadataResult>` +
+			`</getMetadataResponse></s:Body></s:Envelope>`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(b)), Header: http.Header{},
+			Request: r}, nil
+	})}
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		id, parent := "list", "0"
+		if strings.Contains(string(b), "<ObjectID>list") {
+			id, parent = "list120-", "list120"
+		}
+		shortQueueBrowse(rw, string(b), 250, int(most.Load()), func(i int) string {
+			return fmt.Sprintf(`<container id="%s%d" parentID="%s" restricted="1"><dc:title>List %03d</dc:title>`+
+				`<upnp:class>object.container</upnp:class></container>`, id, i, parent, i)
+		})
+	}))
+	defer srv.Close()
+	at := srv.Listener.Addr().String()
+	h.servers = append(h.servers, &server{Name: "MinimServer", Slug: "minimserver", Kind: kindServer, Host: at,
+		Control: "http://" + at + "/ctl"})
+	link := func(page, class string) (href, label string) {
+		if m := regexp.MustCompile(`<a class="` + class + `" href="([^"]*)"(?: title="([^"]*)")?`).FindStringSubmatch(page); m != nil {
+			return html.UnescapeString(m[1]), m[2]
+		}
+		return "", ""
+	}
+	title := regexp.MustCompile(`>List (\d+)<`)
+	for _, c := range []struct{ top, path, order string }{
+		{"/spotify", "&p=120%3Alist120", "custom"}, {"/spotify", "&p=120%3Alist120", "title"}, {"/minimserver", "", "custom"},
+	} {
+		list := c.top + "?id=list120" + c.path + "&from=100" // opened from the top's second page
+		page := c.top + "?from=100&id=list120" + c.path      // the same, as the pager writes it
+		for _, give := range []int32{100, 47, 25} {
+			most.Store(give)
+			w.svcs[0].mu.Lock()
+			w.svcs[0].levels = nil // read anew, this many at a time
+			w.svcs[0].mu.Unlock()
+			for _, p := range []struct {
+				path                       string
+				start                      int
+				arrow, label, trail, older string
+			}{
+				{c.top, 0, "", "", "", c.top + "?start=100"},
+				{c.top + "?start=100", 100, c.top, "Previous page · Esc", "", c.top + "?start=200"},
+				{c.top + "?start=200", 200, c.top + "?start=100", "Previous page · Esc", "", ""},
+				{list, 0, c.top + "?start=100", "Up · Esc", c.top + "?start=100", page + "&start=100"},
+				{list + "&start=100", 100, page, "Previous page · Esc", c.top + "?start=100", page + "&start=200"},
+				{list + "&start=200", 200, page + "&start=100", "Previous page · Esc", c.top + "?start=100", ""},
+			} {
+				r := httptest.NewRequest(http.MethodGet, "http://192.168.8.147:8788"+p.path, nil)
+				r.AddCookie(&http.Cookie{Name: "order-items", Value: c.order})
+				rec := httptest.NewRecorder()
+				app.ServeHTTP(rec, r)
+				body := rec.Body.String()
+				arrow, label := link(body, "icon desk up")
+				trail, _ := link(body, "parent wide up")
+				older := ""
+				if m := regexp.MustCompile(`href="([^"]*)" title="Next page"`).FindStringSubmatch(body); m != nil {
+					older = html.UnescapeString(m[1])
+				}
+				if rec.Code != http.StatusOK || arrow != p.arrow || label != p.label || trail != p.trail || older != p.older {
+					t.Errorf("%s, %s, %d at a time: %d, the arrow %q (%q), the trail %q, the next page %q; want %q (%q), %q, %q",
+						p.path, c.order, give, rec.Code, arrow, label, trail, older, p.arrow, p.label, p.trail, p.older)
+				}
+				var got, want []string
+				for _, m := range title.FindAllStringSubmatch(body[strings.Index(body, "<main"):], -1) {
+					got = append(got, m[1])
+				}
+				for i := p.start; i < min(p.start+100, 250); i++ {
+					want = append(want, fmt.Sprintf("%03d", i))
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("%s, %s, %d at a time: %d entries, %v; want %d", p.path, c.order, give, len(got), got, len(want))
+				}
+			}
+		}
+	}
+}
+
+// TestFullPage: a page is read on from where a reply ended till it's whole, and no further: a source that gives more
+// than asked, says it has more than it gives, doesn't tell its size or fails half way.
+func TestFullPage(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		start         int
+		replies       [][3]int // entries, as said, of how many
+		got, returned int
+		total, asked  int
+		fails         bool
+	}{
+		{"whole", 0, [][3]int{{100, 100, 250}}, 100, 100, 250, 1, false},
+		{"uneven", 100, [][3]int{{48, 48, 250}, {46, 46, 250}, {6, 6, 250}}, 100, 100, 250, 3, false},
+		{"the last", 200, [][3]int{{25, 25, 250}, {25, 25, 250}}, 50, 50, 250, 2, false},
+		{"more than asked", 0, [][3]int{{100, 500, 500}}, 100, 100, 500, 1, false},
+		{"more on the way", 0, [][3]int{{60, 60, 500}, {100, 100, 500}}, 100, 100, 500, 2, false},
+		{"more said than asked, on the way", 0, [][3]int{{60, 60, 500}, {40, 500, 500}}, 100, 100, 500, 2, false},
+		{"fewer than it says", 0, [][3]int{{47, 47, 90}, {40, 40, 90}, {0, 0, 90}}, 87, 87, 87, 3, false},
+		{"some left out", 0, [][3]int{{40, 50, 150}, {45, 50, 150}}, 85, 100, 150, 2, false},
+		{"no size", 0, [][3]int{{50, 50, 0}}, 50, 50, 0, 1, false},
+		{"empty", 0, [][3]int{{0, 0, 0}}, 0, 0, 0, 1, false},
+		{"fails", 0, [][3]int{{50, 50, 100}}, 0, 0, 0, 2, true},
+	} {
+		asked, at := 0, c.start
+		p, err := fullPage(t.Context(), c.start, 100, func(ctx context.Context, start, count int) (page, error) {
+			if _, ok := ctx.Deadline(); !ok || start != at || count != 100-(at-c.start) {
+				t.Errorf("%s: asked %d from %d, want %d from %d; within a time %v", c.name, count, start, 100-(at-c.start), at, ok)
+			}
+			if asked++; asked > len(c.replies) {
+				return page{}, errors.New("no answer")
+			}
+			r := c.replies[asked-1]
+			at += r[1]
+			return page{Entries: make([]entry, r[0]), Returned: r[1], Total: r[2], Update: strconv.Itoa(asked)}, nil
+		})
+		if (err != nil) != c.fails || len(p.Entries) != c.got || p.Returned != c.returned || p.Total != c.total || asked != c.asked ||
+			!c.fails && p.Update != "1" {
+			t.Errorf("%s: %d entries, %d of %d, asked %d times, as of %q, %v", c.name, len(p.Entries), p.Returned, p.Total, asked,
+				p.Update, err)
+		}
+	}
+}
+
 // TestServiceAlbumNumbers: a service's album, which sends no track numbers, shows its tracks numbered by their place
 // on it, on any page of it; its way back opens the page it was opened from.
 func TestServiceAlbumNumbers(t *testing.T) {
@@ -1188,5 +1348,61 @@ func TestTrackNumbers(t *testing.T) {
 		if album := trackNumbers(c.s, c.id, es, c.start); album != c.album || !slices.Equal(numbers(es), c.want) {
 			t.Errorf("%s: album %v, numbers %v; want %v, %v", c.name, album, numbers(es), c.album, c.want)
 		}
+	}
+}
+
+// TestStaticNotModified checks that a static file asked for again with its own ETag gets a 304 with no body, gzipped
+// or not; that each file has its own, so a build that changes one file leaves the others a 304; that text is gzipped
+// on the way and a picture isn't; that another ETag gets the whole file; and that a missing file is a plain 404.
+func TestStaticNotModified(t *testing.T) {
+	hh := newHousehold()
+	close(hh.ready)
+	wb := newWeb(hh, testStore(t), pollDefault)
+	h := wb.routes()
+	get := func(path, etag string, gz bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		if etag != "" {
+			r.Header.Set("If-None-Match", etag)
+		}
+		if gz {
+			r.Header.Set("Accept-Encoding", "gzip")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	seen := map[string]string{}
+	for _, c := range []struct {
+		path, file string
+		text       bool
+	}{{"/static/manifest.json", "manifest.json", true}, {"/static/icon-192.png", "icon-192.png", false},
+		{"/static/style.css?v=" + wb.assetHash, "style.css", true}} {
+		for _, gz := range []bool{false, true} {
+			first := get(c.path, "", gz)
+			etag := first.Header().Get("ETag")
+			if first.Code != http.StatusOK || wb.etags[c.file] == "" || etag != `W/"`+wb.etags[c.file]+`"` {
+				t.Fatalf("%s (gzip %v): %d, ETag %q", c.path, gz, first.Code, etag)
+			}
+			if enc, want := first.Header().Get("Content-Encoding"), map[bool]string{true: "gzip"}[gz && c.text]; enc != want {
+				t.Errorf("%s (gzip %v): Content-Encoding %q, want %q", c.path, gz, enc, want)
+			}
+			if rec := get(c.path, etag, gz); rec.Code != http.StatusNotModified || rec.Body.Len() != 0 ||
+				rec.Header().Get("Content-Encoding") != "" {
+				t.Errorf("%s (gzip %v) asked again: %d, %d bytes, %q", c.path, gz, rec.Code, rec.Body.Len(), rec.Header().Get("Content-Encoding"))
+			}
+			if rec := get(c.path, `W/"`+wb.assetHash+`"`, gz); rec.Code != http.StatusOK || rec.Body.Len() == 0 {
+				t.Errorf("%s (gzip %v) with another ETag: %d, %d bytes", c.path, gz, rec.Code, rec.Body.Len())
+			}
+		}
+		if other, ok := seen[wb.etags[c.file]]; ok {
+			t.Errorf("%s has the ETag of %s", c.file, other)
+		}
+		seen[wb.etags[c.file]] = c.file
+	}
+	if rec := get("/favicon.ico", "", false); rec.Header().Get("ETag") != `"`+wb.etags["favicon.png"]+`"` {
+		t.Errorf("/favicon.ico: ETag %q, want favicon.png's", rec.Header().Get("ETag"))
+	}
+	if rec := get("/static/nothing.css", `W/"`+wb.assetHash+`"`, false); rec.Code != http.StatusNotFound || rec.Header().Get("ETag") != "" {
+		t.Errorf("a missing file: %d, ETag %q", rec.Code, rec.Header().Get("ETag"))
 	}
 }

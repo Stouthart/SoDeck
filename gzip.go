@@ -2,10 +2,12 @@ package main
 
 import (
 	"compress/gzip"
+	"io"
 	"mime"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // gzipped compresses text answers for browsers that accept gzip. Bitmaps, redirects, errors and
@@ -82,6 +84,21 @@ func (g *gzipWriter) Write(b []byte) (int, error) {
 	}
 	return g.ResponseWriter.Write(b)
 }
+
+// ReadFrom hands what isn't compressed, such as a cover's copy, on to the connection's own ReadFrom, which copies
+// with net/http's pooled buffer, over HTTP/1.1; HTTP/2 has none, so a buffer of copyBufs does, rather than a new one
+// of 32 kB for each answer. A music library file doesn't come here: idleWriter writes it in parts, for its deadline.
+func (g *gzipWriter) ReadFrom(src io.Reader) (int64, error) {
+	if rf, ok := g.ResponseWriter.(io.ReaderFrom); ok && g.decided && g.gz == nil {
+		return rf.ReadFrom(src)
+	}
+	buf := copyBufs.Get().(*[64 << 10]byte)
+	defer copyBufs.Put(buf)
+	return io.CopyBuffer(struct{ io.Writer }{g}, src, buf[:])
+}
+
+// copyBufs are the buffers ReadFrom copies with where the connection can't (HTTP/2), kept for the next answer.
+var copyBufs = sync.Pool{New: func() any { return new([64 << 10]byte) }}
 
 // Unwrap lets http.ResponseController reach the connection: a stream (/events) flushes, and keeps no write deadline.
 func (g *gzipWriter) Unwrap() http.ResponseWriter { return g.ResponseWriter }

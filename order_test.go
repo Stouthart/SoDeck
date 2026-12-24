@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -38,6 +39,123 @@ func TestOrder(t *testing.T) {
 	inOrder(es, orderArtist)
 	if ids() != "35412" { // A: cafe, cafe, Échos; B: zebra; Z: Café
 		t.Errorf("artist %s", ids())
+	}
+}
+
+// TestOrderAsSpotify: lists are sorted as Spotify's app does, in Title and in Artist, on the page and as Play all queues
+// them: without the A, An or The a name starts with, by its letters and numbers alone, the rest for equal ones only.
+func TestOrderAsSpotify(t *testing.T) {
+	want := []string{"( )", "$ave Me", "10 Years", "1989", "2 Fast", "Æon", "cafe", "Cafe", "Café", "A Day in the Life",
+		"THE Dayroom", "di silva", "disilva", "Don't Stop", "Dont Stop Me", "An Echo", "...Nothing Like the Sun", "Strasse",
+		"Straße", "The", "Theory", "...The Wall", "Vol. 10", "Vol. 2", "The Wall", "Zoo", "東京"}
+	es := make([]entry, len(want))
+	for i, name := range want {
+		es[(i*11+5)%len(want)] = entry{Title: name}
+	}
+	inOrder(es, orderTitle)
+	for i, e := range es {
+		if e.Title != want[i] {
+			t.Errorf("place %d: %q, want %q", i+1, e.Title, want[i])
+		}
+	}
+	for _, by := range []int{orderTitle, orderArtist} { // Dawn, The Wall, A Zoo; The Attic, Moon, Nile
+		es := []entry{{ID: "1", Title: "The Wall", Artist: "Moon"}, {ID: "2", Title: "Dawn", Artist: "The Attic"},
+			{ID: "3", Title: "A Zoo", Artist: "Nile"}}
+		inOrder(es, by)
+		if got := es[0].ID + es[1].ID + es[2].ID; got != "213" {
+			t.Errorf("%s: %s, want 213", orderNames[by], got)
+		}
+	}
+
+	m := newMoveHouse(t, false)
+	songs := playlistSongs() // Charlie, Alpha, Bravo
+	songs[1].Title = "The Alpha song"
+	linkSpotify(t, m.w, map[string][]entry{"spotify:playlist:P": songs})
+	ask := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://192.168.8.147:8788"+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", "http://192.168.8.147:8788")
+		r.AddCookie(&http.Cookie{Name: "room", Value: m.tgt.ID})
+		r.AddCookie(&http.Cookie{Name: "order-playlist", Value: "title"})
+		rec := httptest.NewRecorder()
+		m.app.ServeHTTP(rec, r)
+		return rec
+	}
+	page, at := ask(http.MethodGet, "/spotify?id=spotify%3Aplaylist%3AP", "").Body.String(), []int(nil)
+	for _, name := range []string{"The Alpha song", "Bravo song", "Charlie song"} {
+		at = append(at, strings.Index(page, `data-title="`+name+`"`))
+	}
+	if at[0] < 0 || !slices.IsSorted(at) {
+		t.Errorf("the page has The Alpha, Bravo and Charlie at %v", at)
+	}
+	ask(http.MethodPost, "/play", url.Values{"src": {"spotify"}, "id": {"spotify:playlist:P"}, "title": {"Mix"}, "back": {"/spotify"}}.Encode())
+	settled(m.tgt)
+	m.k.f.mu.Lock()
+	defer m.k.f.mu.Unlock()
+	if want := []string{songs[1].Res.URL, songs[2].Res.URL, songs[0].Res.URL}; !slices.Equal(m.k.f.queue, want) {
+		t.Errorf("Play all queued %v, want %v", m.k.f.queue, want)
+	}
+}
+
+// TestOrderUnicode: a name goes by its letters and numbers whichever way Unicode writes them, in Title and in Artist:
+// with an accent beside the same without it, full-width numbers and those of other scripts among the numbers, in one
+// character with the accent or in two the very same. Only a plain space ends an article, as in Spotify's app.
+func TestOrderUnicode(t *testing.T) {
+	want := []string{"１９８９", "1990", "２ Fast", "٣ Doors", "Anh", "Ấnh", "\u1ea0nh", "Ann", "cafe", "CAFE", "Caf\u00e9", "Café Noir",
+		"Đen", "Dolly", "Ｅcho", "ﬁn", "Lodz", "Łódź", "Løv", "The\u00a0Beatles", "Theory", "Zoo", "άλφα", "Βήτα", "Иван", "Йод", "Кино",
+		"がく", "かさ"}
+	for _, by := range []int{orderTitle, orderArtist} {
+		es := make([]entry, len(want))
+		for i, name := range want {
+			if e := &es[(i*11+5)%len(want)]; by == orderTitle {
+				e.Title = name
+			} else {
+				e.Artist = name
+			}
+		}
+		inOrder(es, by)
+		for i, e := range es {
+			if got := e.Title + e.Artist; got != want[i] {
+				t.Errorf("%s, place %d: %q, want %q", orderNames[by], i+1, got, want[i])
+			}
+		}
+	}
+	for _, same := range [][]string{{"Caf\u00e9", "Cafe\u0301"}, {"\u1ea0nh", "A\u0323nh"}, {"\u0419од", "\u0418\u0306од"}, {"\u304cく", "\u304b\u3099く"},
+		{"\u1ead", "\u1ea1\u0302", "\u00e2\u0323", "a\u0323\u0302", "a\u0302\u0323"}, {"\u00c5ngström", "\u212bngström", "A\u030angstro\u0308m"},
+		{"\u212aiss", "Kiss"}, {"\u1f71", "\u03ac"}, {"\u5f37\ufa19", "\u5f37\u795e"}, {"\U0002f804", "\u4f60"},
+		{"x\U0001d165\U0001d16d", "x\U0001d16d\U0001d165"}, {"\ud55c\uac00", "\u1112\u1161\u11ab\u1100\u1161"}} {
+		for _, name := range same[1:] {
+			if sortKey(name) != sortKey(same[0]) {
+				t.Errorf("%+q doesn't sort as %+q", name, same[0])
+			}
+		}
+	}
+	if len(apart) != 2081 { // as many as Unicode 17 has, without the Korean
+		t.Errorf("%d characters with a second spelling, want 2081", len(apart))
+	}
+	for r, p := range apart {
+		if two := strings.TrimSuffix(string(p[:]), "\x00"); sortKey("x"+string(r)) != sortKey("x"+two) {
+			t.Errorf("%+q doesn't sort as %+q", r, two)
+		}
+	}
+}
+
+// TestOrderLongName: a service's title, artist and album are kept as long as any label, and a letter with accents
+// without end takes no time to speak of: they are put in order once, not at each.
+func TestOrderLongName(t *testing.T) {
+	long := "a" + strings.Repeat("\u0301\u0323", 50_000)
+	from := time.Now()
+	sortKey(long)
+	if took := time.Since(from); took > time.Second {
+		t.Errorf("a name with 100,000 accents took %v", took)
+	}
+	for _, collection := range []bool{false, true} {
+		e, ok := spotifyOf(nil).entry(collection, map[string]string{"id": "spotify:track:A", "itemType": "track",
+			"title": long, "artist": long, "album": long}, "", 9, 2)
+		if want := short(long); !ok || e.Title != want || e.Artist != want || !collection && e.Album != want {
+			t.Errorf("collection %v: a title of %d bytes, an artist of %d and an album of %d, want %d", collection, len(e.Title),
+				len(e.Artist), len(e.Album), len(want))
+		}
 	}
 }
 
@@ -338,9 +456,112 @@ func TestPlayAllFromSong(t *testing.T) {
 	}
 }
 
-// longPlaylist is Spotify's service answering for a playlist of total songs, Song 0000 to the last: each page as asked
-// for by its index and count, and no request elsewhere.
-type longPlaylist struct{ total int }
+// TestTapped: a tapped track is the one at the place its row had, also where tracks that can't play were left out; in
+// a list that changed meanwhile, the last of it before that place, else the first after it.
+func TestTapped(t *testing.T) {
+	es := addPlayable(nil, []entry{{ID: "X"}, {ID: "A", Res: &res{URL: "a"}}, {ID: "A", Res: &res{URL: "a"}},
+		{ID: "F", Container: true}, {ID: "B", Res: &res{URL: "b"}}, {ID: "A", Res: &res{URL: "a"}}}, 10)
+	if len(es) != 4 {
+		t.Fatalf("%d can play, want 4", len(es))
+	}
+	for _, c := range []struct {
+		id          string
+		place, want int
+	}{{"A", 11, 0}, {"A", 12, 1}, {"A", 13, 1}, {"A", 15, 3}, {"A", 99, 3}, {"A", -1, 0}, {"B", 0, 2}, {"X", 10, -1}} {
+		if got := tapped(es, c.id, c.place); got != c.want {
+			t.Errorf("%s tapped at %d: %d, want %d", c.id, c.place, got, c.want)
+		}
+	}
+}
+
+// TestPlaySongTwiceInAList: a tap on either row of a song a list holds twice plays from that row, also after one that
+// can't play, which the queue leaves out.
+func TestPlaySongTwiceInAList(t *testing.T) {
+	_, app, h := newFakeHouse(t)
+	lib := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		var items strings.Builder
+		items.WriteString(`<item id="X" parentID="L"><dc:title>X</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class></item>`)
+		for _, id := range []string{"A", "A", "B", "A"} {
+			fmt.Fprintf(&items, `<item id="%s" parentID="L"><dc:title>%[1]s</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class>`+
+				`<res protocolInfo="http-get:*:audio/flac:*">http://%s/%[1]s.flac</res></item>`, id, r.Host)
+		}
+		rw.Write(reply("ContentDirectory", "Browse", "<Result>"+esc(didlHead+items.String()+"</DIDL-Lite>")+
+			"</Result><NumberReturned>5</NumberReturned><TotalMatches>5</TotalMatches><UpdateID>1</UpdateID>"))
+	}))
+	defer lib.Close()
+	h.servers = []*server{{Name: "MinimServer", Slug: "minimserver", Kind: kindServer, Host: lib.Listener.Addr().String(),
+		Control: lib.URL + "/control"}}
+	f := &fakePlayer{mode: "NORMAL"}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	host := srv.Listener.Addr().String()
+	g := room{ID: "PHONE", Name: "Phone", Own: host, Host: host, Lone: true}
+	h.lone = []room{g}
+	for row, seek := range map[string]string{"1 A": "Seek 1", "2 A": "Seek 2", "4 A": "Seek 4"} {
+		f.mu.Lock()
+		f.actions = nil
+		f.mu.Unlock()
+		rec := post(app, "/play", g.ID, url.Values{"src": {"minimserver"}, "id": {"L"}, "t": {row}, "back": {"/"}})
+		if note, _ := cookie(rec, "note"); note != "" {
+			t.Fatalf("play: note %q", note)
+		}
+		settled(g)
+		f.mu.Lock()
+		if len(f.queue) != 4 || !slices.Contains(f.actions, seek) {
+			t.Errorf("%s: queue %v, actions %v, want %s", row, f.queue, f.actions, seek)
+		}
+		f.mu.Unlock()
+	}
+}
+
+// TestPlaySongTwiceInAPlaylist: a tap on either row of a song a service's playlist holds twice plays that one in a
+// Sonos room too, where the speaker queues the playlist itself and leaves out a song it can't play.
+func TestPlaySongTwiceInAPlaylist(t *testing.T) {
+	defer func(d time.Duration) { loadEvery = d }(loadEvery)
+	loadEvery = time.Millisecond
+	link := func(id string) string { return "x-sonos-spotify:spotify%3atrack%3a" + id + "?sid=9&flags=8224&sn=2" }
+	f := &fakePlayer{mode: "NORMAL", track: 1, api: 1, loads: []string{link("A"), link("A"), link("B"), link("A")}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	_, _, h := newFakeHouse(t)
+	host := srv.Listener.Addr().String()
+	_, playerPort, _ = net.SplitHostPort(host) // newFakeHouse's cleanup puts the real one back
+	topo, err := parseTopology(`<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="RINCON_K" ID="K:1"><ZoneGroupMember ` +
+		`UUID="RINCON_K" Location="http://` + host + `/xml/device_description.xml" ZoneName="Kitchen"/></ZoneGroup></ZoneGroups></ZoneGroupState>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.setTopo(topo, time.Now())
+	w := newWeb(h, testStore(t), pollDefault)
+	linkSpotify(t, w, nil)
+	if err := w.st.update(func(s *settings) { s.Spotify.Account = 2 }); err != nil {
+		t.Fatal(err)
+	}
+	internet = &http.Client{Transport: longPlaylist{total: 5, ids: []string{"X", "A", "A", "B", "A"}}}
+	app := w.routes()
+	for row, seek := range map[string]string{"1": "Seek 1", "2": "Seek 2", "4": "Seek 4"} {
+		f.mu.Lock()
+		f.actions = nil
+		f.mu.Unlock()
+		rec := post(app, "/play", "RINCON_K", url.Values{"src": {"spotify"}, "id": {"spotify:playlist:P"}, "title": {"Mix"},
+			"t": {row + " spotify:track:A"}, "back": {"/"}})
+		if note, _ := cookie(rec, "note"); note != "" {
+			t.Fatalf("play: note %q", note)
+		}
+		f.mu.Lock()
+		if len(f.queue) != 4 || !slices.Contains(f.actions, seek) {
+			t.Errorf("row %s: actions %v, want %s", row, f.actions, seek)
+		}
+		f.mu.Unlock()
+	}
+}
+
+// longPlaylist is Spotify's service answering for a playlist of total songs, Song 0000 to the last, or by their ids:
+// each page as asked for by its index and count, and no request elsewhere.
+type longPlaylist struct {
+	total int
+	ids   []string
+}
 
 func (l longPlaylist) RoundTrip(r *http.Request) (*http.Response, error) {
 	b, err := io.ReadAll(r.Body)
@@ -353,8 +574,12 @@ func (l longPlaylist) RoundTrip(r *http.Request) (*http.Response, error) {
 	end := min(start+count, l.total)
 	var songs strings.Builder
 	for i := start; i < end; i++ {
-		fmt.Fprintf(&songs, "<mediaMetadata><id>spotify:track:T%04d</id><itemType>track</itemType><title>Song %04d</title>"+
-			"<trackMetadata><artist>Band</artist><album>LP</album><duration>200</duration></trackMetadata></mediaMetadata>", i, i)
+		id := fmt.Sprintf("T%04d", i)
+		if l.ids != nil {
+			id = l.ids[i]
+		}
+		fmt.Fprintf(&songs, "<mediaMetadata><id>spotify:track:%s</id><itemType>track</itemType><title>Song %04d</title>"+
+			"<trackMetadata><artist>Band</artist><album>LP</album><duration>200</duration></trackMetadata></mediaMetadata>", id, i)
 	}
 	body := fmt.Sprintf(`<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><getMetadataResponse `+
 		`xmlns="http://www.sonos.com/Services/1.1"><getMetadataResult><index>%d</index><count>%d</count><total>%d</total>%s`+

@@ -626,6 +626,7 @@ func gena(ctx context.Context, host, method, path string, headers func(local str
 		return 0, nil, err
 	}
 	req.Header, req.Close = headers(local), true // as the speakers spell them: written as they are, not canonicalized
+	req.Header.Set("User-Agent", userAgent)
 	if err := req.Write(conn); err != nil {
 		return 0, nil, err
 	}

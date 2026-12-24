@@ -247,6 +247,7 @@ func (sv *musicService) smapi(ctx context.Context, uri, action, credentials, arg
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Content-Type", `text/xml; charset="utf-8"`)
 	req.Header["SOAPACTION"] = []string{`"` + smapiNS + "#" + action + `"`}
 	status, b, err := fetch(internet, req)
@@ -623,6 +624,31 @@ func (sv *musicService) browse(ctx context.Context, host, id string, start, coun
 	return sv.page(b, id, l.Service, cmp.Or(max(l.Account, 0), accountFallback)), nil
 }
 
+// reader is browse for one level, for fullPage.
+func (sv *musicService) reader(host, id string) reader {
+	return func(ctx context.Context, start, count int) (page, error) {
+		return sv.browse(ctx, host, id, start, count)
+	}
+}
+
+// before is how many times id's list has track before place; where it can't be read, as many as a queue holds.
+func (sv *musicService) before(ctx context.Context, host, id, track string, place int) int {
+	n := 0
+	for start := 0; start < place; {
+		p, err := sv.browse(ctx, host, id, start, place-start)
+		if err != nil || p.Returned <= 0 {
+			return maxQueue
+		}
+		for _, e := range p.Entries {
+			if e.ID == track {
+				n++
+			}
+		}
+		start += p.Returned
+	}
+	return n
+}
+
 // tracks reads id's playable tracks over its pages from start, up to maxQueue, only forward: what a play queues;
 // total is the container's size.
 func (sv *musicService) tracks(ctx context.Context, host, id string, start int) ([]entry, int, error) {
@@ -634,11 +660,7 @@ func (sv *musicService) tracks(ctx context.Context, host, id string, start int) 
 			return nil, 0, err
 		}
 		total = p.Total
-		for _, e := range p.Entries {
-			if !e.Container && e.Playable() {
-				out = append(out, e)
-			}
-		}
+		out = addPlayable(out, p.Entries, start)
 		if p.Returned <= 0 {
 			break
 		}
@@ -934,7 +956,7 @@ func (sv *musicService) entry(collection bool, f map[string]string, parent strin
 	if u, ok := internetURL(f["albumArtURI"]); ok {
 		art = u.String()
 	}
-	e := entry{ID: id, Parent: parent, Title: f["title"], Artist: f["artist"], Art: art, Thumb: art, Count: -1}
+	e := entry{ID: id, Parent: parent, Title: short(f["title"]), Artist: short(f["artist"]), Art: art, Thumb: art, Count: -1}
 	if collection {
 		e.Container = true
 		switch f["itemType"] {
@@ -947,7 +969,7 @@ func (sv *musicService) entry(collection bool, f map[string]string, parent strin
 		}
 		return e, true
 	}
-	e.Class, e.Album = "object.item.audioItem.musicTrack", f["album"]
+	e.Class, e.Album = "object.item.audioItem.musicTrack", short(f["album"])
 	if f["itemType"] == "track" && sv.kind(id) == "track" && f["canPlay"] != "false" {
 		dur := ""
 		if s, err := strconv.Atoi(f["duration"]); err == nil && s > 0 {

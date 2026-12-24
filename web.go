@@ -55,6 +55,7 @@ type web struct {
 	tpl       *template.Template
 	static    http.Handler
 	assetHash string
+	etags     map[string]string // each static file's own hash, by its name: its ETag
 	stopping  <-chan struct{}
 	uploading sync.Mutex // one logo upload at a time, from its first byte: each holds up to 2 MB twice
 
@@ -69,7 +70,8 @@ type view struct {
 	Page      string // "browse", "now", "queue", "settings" or "rooms" (Room settings)
 	Title     string
 	Parent    string // the level above in the trail, "" for none
-	Up        string // its address
+	Up        string // its address, or on a level's later page the page before; what the header's arrow and Esc open
+	Above     string // the level above's address where Up is the page before, for the trail; else ""
 	V         string
 	Theme     string
 	Here      string // this page's address, for the forms on it to come back to
@@ -163,6 +165,20 @@ type roomRow struct {
 type sourceRow struct {
 	Path, Name, Detail, Icon, Art string
 	On                            bool
+}
+
+// NearSource is the source by the lit one, in the sidebar's order: by -1 the one before (⌃⌥J), by 1 the one after
+// (⌃⌥K); "" at either end, or where none is lit.
+func (v view) NearSource(by int) string {
+	for i, s := range v.Sources {
+		if s.On {
+			if j := i + by; j >= 0 && j < len(v.Sources) {
+				return v.Sources[j].Path
+			}
+			return ""
+		}
+	}
+	return ""
 }
 
 // NowLink opens Now Playing with a way back here.
@@ -438,14 +454,21 @@ func newWeb(h *household, st *store, poll time.Duration) *web {
 		panic(err)
 	}
 	f := fnv.New32a()
-	fs.WalkDir(static, ".", func(path string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			b, _ := fs.ReadFile(static, path)
-			f.Write([]byte(path))
-			f.Write(b)
+	etags := map[string]string{}
+	if err := fs.WalkDir(static, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
 		}
+		b, err := fs.ReadFile(static, path)
+		f.Write([]byte(path))
+		f.Write(b)
+		one := fnv.New32a() // the file's own, for its ETag
+		one.Write(b)
+		etags[path] = fmt.Sprintf("%08x", one.Sum32())
 		return err
-	})
+	}); err != nil {
+		panic(err)
+	}
 	favicon, err := fs.ReadFile(static, "favicon.png")
 	if err != nil {
 		panic(err)
@@ -459,7 +482,7 @@ func newWeb(h *household, st *store, poll time.Duration) *web {
 			failed: map[string]coverMiss{}}
 	}
 	return &web{h: h, svcs: svcs, covers: cv, favicon: favicon, st: st, live: newLive(h, poll), tpl: tpl, static: http.FileServerFS(static),
-		assetHash: fmt.Sprintf("%08x", f.Sum32())}
+		assetHash: fmt.Sprintf("%08x", f.Sum32()), etags: etags}
 }
 
 func (w *web) routes() http.Handler {
@@ -502,7 +525,7 @@ func (w *web) routes() http.Handler {
 		hd := rw.Header()
 		hd.Set("Content-Type", "image/png")
 		hd.Set("Cache-Control", "public, max-age=86400")
-		hd.Set("ETag", `"`+w.assetHash+`"`) // so asking whether it changed gets a 304
+		hd.Set("ETag", `"`+w.etags["favicon.png"]+`"`) // so asking whether it changed gets a 304
 		http.ServeContent(rw, r, "", time.Time{}, bytes.NewReader(w.favicon))
 	})
 	mux.HandleFunc("POST /play", w.play)
@@ -518,6 +541,12 @@ func (w *web) routes() http.Handler {
 			rw.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
 			rw.Header().Set("Cache-Control", "public, max-age=86400")
+		}
+		// The file's own hash as ETag, so a browser that asks again after its day gets a 304, also after a build that
+		// changed other files: an embedded file has no time for Last-Modified. Weak, as the logo's: text is gzipped on
+		// the way, so the bytes aren't always the same. A missing file gets none.
+		if tag, ok := w.etags[strings.TrimPrefix(r.URL.Path, "/")]; ok {
+			rw.Header().Set("ETag", `W/"`+tag+`"`)
 		}
 		w.static.ServeHTTP(rw, r)
 	})))
@@ -709,6 +738,7 @@ func (w *web) start(r *http.Request, page string, work func(snapshot)) (view, sn
 			n := readNow(rctx, g, snap.Names, snap.Models[g.ID], page == "now", nil)
 			w.h.heard(g, n.err)
 			n.Heart = w.h.heart(rctx, snap.Favorites, n.item)
+			w.live.seen(chosen, g, n, page == "now")
 			read <- n
 		}()
 	}
@@ -834,11 +864,11 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 		case s.Kind == kindLibrary && id == root:
 			p = page{Entries: libraryLevels, Returned: len(libraryLevels), Total: len(libraryLevels)}
 		case s.Kind == kindFavorites:
-			p, err = browse(ctx, s.Control, id, "*", start, pageSize, parse)
+			p, err = fullPage(ctx, start, pageSize, browsing(s.Control, id, "*", parse))
 		case s.Kind == kindService:
-			p, err = s.sv.browse(r.Context(), snap.Player, id, start, pageSize)
+			p, err = fullPage(r.Context(), start, pageSize, s.sv.reader(snap.Player, id))
 		default:
-			p, err = browse(ctx, s.Control, id, browseFilter, start, pageSize, parse)
+			p, err = fullPage(ctx, start, pageSize, browsing(s.Control, id, browseFilter, parse))
 		}
 		wg.Wait()
 		w.h.remember(s, p.Entries)
@@ -953,6 +983,9 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 		v.ActBack = u.RequestURI()
 	}
 	w.pager(&v, r, start, p)
+	if v.Newer != "" { // on a later page, the arrow goes to the page before; the trail, by its name, to the level above
+		v.Above, v.Up, v.UpLabel = v.Up, v.Newer, "Previous page"
+	}
 	w.render(rw, r, "browse", v)
 }
 
@@ -1329,5 +1362,3 @@ func num(n int) string {
 	}
 	return s
 }
-
-func itoa(n int) string { return strconv.Itoa(n) }

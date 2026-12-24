@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -524,9 +525,6 @@ func (h *household) commit(house houseRead, lone []room, servers []*server, mode
 	if !took { // the grouping kept isn't this search's: its rooms keep their models
 		for _, r := range h.topo.Rooms {
 			if m, ok := h.models[r.ID]; ok && models[r.ID] == "" {
-				if models == nil {
-					models = map[string]string{}
-				}
 				models[r.ID] = m
 			}
 		}
@@ -595,7 +593,7 @@ func (h *household) readHouse(ctx context.Context, found []string) houseRead {
 		UDN: dv.UDN}
 	lib := &server{Name: "Music library", Kind: kindLibrary, Host: dv.Host, Control: dv.Control, UDN: dv.UDN}
 	// Listed only with a shared folder; its detail line is their names.
-	if p, err := browse(ctx, lib.Control, "S:", browseFilter, 0, 20, parseFunc(lib, nil)); err == nil &&
+	if p, err := fullPage(ctx, 0, 20, browsing(lib.Control, "S:", browseFilter, parseFunc(lib, nil))); err == nil &&
 		len(p.Entries) > 0 {
 		names := make([]string, len(p.Entries))
 		for i, e := range p.Entries {
@@ -728,7 +726,7 @@ func readLone(ctx context.Context, host string) (room, error) {
 		return room{}, err
 	}
 	if len(t.Groups) != 1 || len(t.Rooms) != 1 || t.Rooms[0].Own != host ||
-		t.Rooms[0].ID == "" || len(t.Rooms[0].ID) > maxRoomID {
+		t.Rooms[0].ID == "" {
 		return room{}, errors.New("expected one room with an id at its own address")
 	}
 	return t.Rooms[0], nil
@@ -745,11 +743,11 @@ func nameServers(servers []*server) {
 		s.own = s.base()
 		s.Name = s.own
 		if seen[s.own]++; seen[s.own] > 1 {
-			s.Name += " " + itoa(seen[s.own])
+			s.Name += " " + strconv.Itoa(seen[s.own])
 		}
 		s.Slug = slug(s.Name)
 		for n := 2; slugs[s.Slug]; n++ {
-			s.Slug = slug(s.Name) + "-" + itoa(n)
+			s.Slug = slug(s.Name) + "-" + strconv.Itoa(n)
 		}
 		slugs[s.Slug] = true
 	}

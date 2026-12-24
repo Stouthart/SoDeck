@@ -408,7 +408,7 @@ func TestMoveRefused(t *testing.T) {
 		lone bool
 		want string
 	}{
-		{"unknown room", func(*moveHouse) {}, "RINCON_X", false, "isn't there any more"},
+		{"unknown room", func(*moveHouse) {}, "RINCON_X", false, "isn't there anymore"},
 		{"the same room", func(*moveHouse) {}, "RINCON_L", false, "in the group already"},
 		{"no queue", func(m *moveHouse) { m.s.uri = "x-sonos-htastream:RINCON_L:spdif" }, "RINCON_K", false, "plays no queue"},
 		{"another service", func(m *moveHouse) {

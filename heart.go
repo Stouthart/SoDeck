@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/xml"
-	"errors"
 	"io"
 	"log"
 	"maps"
@@ -25,8 +24,7 @@ import (
 
 const (
 	favAge    = 30 * time.Second // the favorites' change counter is read again after this: a save elsewhere shows
-	favPage   = 100              // favorites per Browse: Sonos sends no more
-	favPages  = 5                // read at most: a household keeps far fewer
+	maxFavs   = 500              // favorites read at most: a household keeps far fewer
 	favExists = 803              // the speakers' answer to a save of what's a favorite already: what was asked
 	noObject  = 701              // and to a removal of what's gone already: also what was asked
 	didlNS    = `xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" ` +
@@ -375,11 +373,11 @@ func (f *favs) lookup(ctx context.Context, s *server, fresh bool) (map[string]st
 func readFavsSince(ctx context.Context, control string, known map[string]string, rev string) (map[string]string, string,
 	map[string]string, error) {
 	if known != nil {
-		out, err := soap(ctx, control, "ContentDirectory", "Browse", favBrowse(0, 1), "UpdateID")
+		p, err := browse(ctx, control, "FV:2", "*", 0, 1, func(string) []entry { return nil })
 		if err != nil {
 			return nil, "", nil, err
 		}
-		if out[0] != "" && out[0] == rev {
+		if p.Update != "" && p.Update == rev {
 			return known, rev, nil, nil
 		}
 	}
@@ -410,46 +408,26 @@ func (f *favs) stale() {
 	f.mu.Unlock()
 }
 
-func favBrowse(start, count int) string {
-	return "<ObjectID>FV:2</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter><StartingIndex>" +
-		strconv.Itoa(start) + "</StartingIndex><RequestedCount>" + strconv.Itoa(count) +
-		"</RequestedCount><SortCriteria></SortCriteria>"
-}
-
-// readFavs reads the favorites at control over their pages, only forward: each one's id by its key, the change
-// counter of the first page, and the household's account at each service, by its tag's number, as the first of its
-// favorites naming one has it.
+// readFavs reads the favorites at control whole: each one's id by its key, their change counter, and the household's
+// account at each service, by its tag's number, as the first of its favorites naming one has it.
 func readFavs(ctx context.Context, control string) (ids map[string]string, rev string, accounts map[string]string, err error) {
-	ids, accounts = map[string]string{}, map[string]string{}
 	none := func(string) bool { return false } // covers aren't wanted here
-	for n := range favPages {
-		out, err := soap(ctx, control, "ContentDirectory", "Browse", favBrowse(n*favPage, favPage),
-			"Result", "NumberReturned", "TotalMatches", "UpdateID")
-		if err != nil {
-			return nil, "", nil, err
+	p, err := fullPage(ctx, 0, maxFavs, browsing(control, "FV:2", "*",
+		func(doc string) []entry { return parseFavorites(doc, control, none) }))
+	if err != nil {
+		return nil, "", nil, err
+	}
+	ids, accounts = map[string]string{}, map[string]string{}
+	for _, e := range p.Entries {
+		if e.Fav.URI != "" {
+			ids[favKey(e.Fav.URI)] = e.ID
 		}
-		if !plainText(out[0]) {
-			return nil, "", nil, errors.New("DIDL-Lite with a DTD")
-		}
-		if n == 0 {
-			rev = out[3]
-		}
-		for _, e := range parseFavorites(out[0], control, none) {
-			if e.Fav.URI != "" {
-				ids[favKey(e.Fav.URI)] = e.ID
-			}
-			if m := serviceTag.FindStringSubmatch(e.Fav.Meta); m != nil && m[3] != "0" && accounts[m[2]] == "" &&
-				(strings.HasPrefix(e.Fav.URI, "x-sonos-spotify:") || strings.HasPrefix(e.Fav.URI, "x-sonos-http:")) {
-				accounts[m[2]] = m[3]
-			}
-		}
-		returned, _ := strconv.Atoi(out[1])
-		total, _ := strconv.Atoi(out[2])
-		if returned <= 0 || (n+1)*favPage >= total {
-			break
+		if m := serviceTag.FindStringSubmatch(e.Fav.Meta); m != nil && m[3] != "0" && accounts[m[2]] == "" &&
+			(strings.HasPrefix(e.Fav.URI, "x-sonos-spotify:") || strings.HasPrefix(e.Fav.URI, "x-sonos-http:")) {
+			accounts[m[2]] = m[3]
 		}
 	}
-	return ids, rev, accounts, nil
+	return ids, p.Update, accounts, nil
 }
 
 // heart is the heart for what plays: "on" for a favorite, "off" for what could be one, "" for what can't be one, or
@@ -641,6 +619,9 @@ func (w *web) favorite(rw http.ResponseWriter, r *http.Request) {
 	if r.Form.Has("key") && !sameTrack(r.Form.Get("key"), now.Key) {
 		fail(rw, r, "Another track plays now; its heart shows whether it's a favorite.")
 		return
+	}
+	if g.Lone {
+		now.item.host = snap.Player // a saved cover comes from a speaker: a room on its own keeps none
 	}
 	if sv := w.trackOf(now.item.uri); sv != nil && do == "save" {
 		// Its cover on the service's servers, as the Sonos app saves one: from the speaker (quality.go), which has it only

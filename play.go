@@ -166,7 +166,7 @@ func (w *web) formGroup(rw http.ResponseWriter, r *http.Request) (room, snapshot
 	id := formRoom(r)
 	if _, known := snap.Topo.GroupOf[id]; !known {
 		if id != "" {
-			fail(rw, r, "That room isn't there any more.")
+			fail(rw, r, "That room isn't there anymore.")
 			return room{}, snap, false
 		}
 		if len(snap.Topo.Rooms) > 0 {
@@ -209,7 +209,8 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 		// A service's album or playlist, in its own order, from its first track or the one tapped: by its own link,
 		// one request however long.
 		if uri, meta, ok := s.sv.container(id, r.FormValue("title")); ok {
-			if err := queueContainer(ctx, g, uri, meta, "replace", track, place, wanted); err != nil {
+			before := func() int { return s.sv.before(ctx, snap.Player, id, track, place) }
+			if err := queueContainer(ctx, g, uri, meta, "replace", track, place, before, wanted); err != nil {
 				log.Printf("play on %q: %v", g.Name, err)
 				fail(rw, r, refused(g, "play", "it", err))
 				return
@@ -240,12 +241,8 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 				order = orderTitle
 			}
 			inOrder(es, order)
-			for _, e := range es {
-				if !e.Container && e.Playable() {
-					tracks = append(tracks, e)
-				}
-			}
-			if i := slices.IndexFunc(tracks, func(e entry) bool { return e.ID == track }); i > 0 && len(tracks) > maxQueue {
+			tracks = addPlayable(tracks, es, 0)
+			if i := tapped(tracks, track, place); i > 0 && len(tracks) > maxQueue {
 				tracks = tracks[i:]
 			}
 			tracks = tracks[:min(len(tracks), maxQueue)]
@@ -260,14 +257,7 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 	}
 	k := 0
 	if track != "" {
-		k = -1
-		for i, e := range tracks {
-			if e.ID == track {
-				k = i
-				break
-			}
-		}
-		if k < 0 {
+		if k = tapped(tracks, track, place); k < 0 {
 			fail(rw, r, "That track can't be played here, or the list changed meanwhile.")
 			return
 		}
@@ -304,6 +294,29 @@ func listFile(f favorite) (string, bool) {
 	return id, ok && closed && strings.HasPrefix(id, "S://")
 }
 
+// addPlayable adds what can play of es to out, each with its place in the level, es's first at start.
+func addPlayable(out, es []entry, start int) []entry {
+	for i, e := range es {
+		if !e.Container && e.Playable() {
+			e.At = start + i
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// tapped is where the track id, tapped at place in its level, is in es (addPlayable): there, as a list may hold one
+// song twice; in a list that changed meanwhile, the last of it before that, else the first after it. -1: nowhere.
+func tapped(es []entry, id string, place int) int {
+	k := -1
+	for i := range es {
+		if es[i].ID == id && (k < 0 || es[i].At <= place) {
+			k = i
+		}
+	}
+	return k
+}
+
 // toldFavorite is e's favorite as g is to play it. A speaker looks a library file's title, artist and cover up in
 // its own index, so such a favorite's details name none; a room on its own has no index: it is told what the
 // favorite itself says, as Favorites shows it.
@@ -313,6 +326,9 @@ func toldFavorite(g room, e entry) favorite {
 		kind := cmp.Or(audioTypes[strings.ToLower(path.Ext(f.URI))], "*")
 		f.Meta = trackDIDL(entry{ID: e.ID, Title: e.Title, Artist: e.Artist, Art: e.Art,
 			Res: &res{URL: f.URI, ProtocolInfo: "http-get:*:" + kind + ":*"}})
+		if !e.Fav.song() && !strings.HasPrefix(f.URI, cifs) { // a station stays one, which leaves the queue as it is
+			f.Meta = strings.Replace(f.Meta, "musicTrack</upnp:class>", "audioBroadcast</upnp:class>", 1)
+		}
 	}
 	return f
 }
@@ -536,8 +552,9 @@ func (w *web) queue(rw http.ResponseWriter, r *http.Request) {
 			check = moveCheck(check)
 		}
 		read = func(from int) {
-			p, err = browse(ctx, control, "Q:0", browseFilter, from, pageSize,
-				func(doc string) []entry { return parseDIDL(doc, check) })
+			// A room may send fewer tracks than asked: SoPlay, with long descriptions.
+			p, err = fullPage(ctx, from, pageSize, browsing(control, "Q:0", browseFilter,
+				func(doc string) []entry { return parseDIDL(doc, check) }))
 		}
 		var wg sync.WaitGroup
 		wg.Go(func() { isQueued, _ = queued(ctx, g) }) // beside the page: the one doesn't need the other
@@ -547,11 +564,10 @@ func (w *web) queue(rw http.ResponseWriter, r *http.Request) {
 	})
 	// The track that plays past the first page: its page, read once the room's reading told where it is, as that
 	// reading goes beside the page's own. A read that fails says so, as the first page's would; one that finds the
-	// queue shorter by then, its last page (settle). A room may send fewer tracks than asked (SoPlay, with long
-	// descriptions): on from what came, till the page holds it.
+	// queue shorter by then, its last page (settle).
 	if i := v.Now.Index - 1; read != nil && !r.URL.Query().Has("start") && isQueued {
-		for n := len(p.Entries); err == nil && n > 0 && i >= start+n && start+n < p.Total; n = len(p.Entries) {
-			start = max(start+n, i/pageSize*pageSize)
+		if err == nil && i >= pageSize && i < p.Total {
+			start = i / pageSize * pageSize
 			read(start)
 		}
 		settle()
@@ -627,7 +643,7 @@ func (w *web) queueAdd(rw http.ResponseWriter, r *http.Request) {
 	if s.Kind == kindService && !g.Lone && r.FormValue("track") != "1" {
 		// A service's album or playlist whole: by its own link, one request however long (containerOf).
 		if uri, meta, ok := s.sv.container(id, title); ok {
-			if err := queueContainer(ctx, g, uri, meta, how, "", 0, wanted); err != nil {
+			if err := queueContainer(ctx, g, uri, meta, how, "", 0, nil, wanted); err != nil {
 				log.Printf("queue on %q: %v", g.Name, err)
 				fail(rw, r, refused(g, "take", "it", err))
 				return

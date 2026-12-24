@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // decoded is raw as encoding/xml reads it inside an element: what xmlText must give.
@@ -174,6 +175,9 @@ func TestLabel(t *testing.T) {
 		got := label(d)
 		if len(got) > maxLabel || !utf8.ValidString(got) || !strings.HasPrefix(s, got) || len(s) <= maxLabel && got != s {
 			t.Errorf("%d bytes: %d bytes back", len(s), len(got))
+		}
+		if len(s) > maxLabel && unsafe.StringData(short(s)) == unsafe.StringData(s) {
+			t.Errorf("%d bytes: all kept in memory", len(s))
 		}
 	}
 }

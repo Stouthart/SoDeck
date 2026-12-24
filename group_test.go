@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ type fakeHouse struct {
 	rel     int
 	actions []string
 	favs    map[string]string // FV:2: id → res
+	most    int               // favorites a reply has at most, in their numbers' order, named by them; 0: all of them
 	rev     int
 	uri     string // what plays, and its metadata
 	meta    string
@@ -88,6 +90,14 @@ func (f *fakeHouse) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		}
 	case "Browse":
 		var items strings.Builder
+		if f.most > 0 {
+			shortQueueBrowse(rw, string(b), len(f.favs), f.most, func(i int) string {
+				id := "FV:2/" + strconv.Itoa(i+1)
+				return fmt.Sprintf(`<item id="%s" parentID="FV:2"><dc:title>Favorite %03d</dc:title><res>%s</res></item>`, id, i+1,
+					esc(f.favs[id]))
+			})
+			return
+		}
 		for id, res := range f.favs {
 			fmt.Fprintf(&items, `<item id="%s" parentID="FV:2"><dc:title>F</dc:title><res>%s</res></item>`, id,
 				esc(res))
@@ -419,7 +429,7 @@ func TestRoomPanel(t *testing.T) {
 	}
 	for _, target := range []string{"/rooms?room=RINCON_GONE", "/rooms?room="} {
 		page := get(target)
-		if !strings.Contains(html.UnescapeString(page), "That room isn't there any more.") ||
+		if !strings.Contains(html.UnescapeString(page), "That room isn't there anymore.") ||
 			strings.Contains(page, `<span class="count">Living Room</span>`) || strings.Contains(page, `action="/rooms/set"`) {
 			t.Errorf("%s: a room that's gone opens another's settings, or says nothing", target)
 		}
@@ -467,6 +477,36 @@ func TestNowCloses(t *testing.T) {
 		}
 		if got := strings.Contains(b.String(), `class="chips phone"`); got != chips {
 			t.Errorf("%s: chips %v, want %v", page, got, chips)
+		}
+	}
+	// ⌃⌥J and ⌃⌥K: the source before and after the lit one, in the sidebar's order, on a link never seen; none past
+	// either end, none where no source is lit, and none off the browse pages.
+	keys := func(page string, lit int) (j, k string) {
+		srcs := []sourceRow{{Path: "/", Name: "Favorites", Icon: "heart"}, {Path: "/minimserver", Name: "MinimServer"}, {Path: "/spotify", Name: "Spotify"}}
+		if lit >= 0 {
+			srcs[lit].On = true
+		}
+		var b strings.Builder
+		if err := tpl.ExecuteTemplate(&b, "bar", view{Page: page, Sources: srcs}); err != nil {
+			t.Fatal(err)
+		}
+		at := func(key string) string {
+			m := regexp.MustCompile(`<a class="shortcut" href="([^"]*)" accesskey="` + key + `" tabindex="-1">`).FindStringSubmatch(b.String())
+			if m == nil {
+				return ""
+			}
+			return m[1]
+		}
+		return at("j"), at("k")
+	}
+	for _, c := range []struct {
+		page string
+		lit  int
+		j, k string
+	}{{"browse", 1, "/", "/spotify"}, {"browse", 0, "", "/minimserver"}, {"browse", 2, "/minimserver", ""}, {"browse", -1, "", ""},
+		{"now", 1, "", ""}, {"settings", 1, "", ""}} {
+		if j, k := keys(c.page, c.lit); j != c.j || k != c.k {
+			t.Errorf("%s, source %d lit: J %q K %q, want %q %q", c.page, c.lit, j, k, c.j, c.k)
 		}
 	}
 }
@@ -534,6 +574,10 @@ func TestHeaderCapsule(t *testing.T) {
 	at := func(s, sub string) int { return strings.Index(s, sub) }
 	if a, so, v, d := at(capsule, `aria-label="Play all"`), at(capsule, `aria-label="Sort"`), at(capsule, `aria-label="View and sort"`), at(capsule, `aria-label="Show as `); a < 0 || a > so || so > v || v > d {
 		t.Errorf("the capsule is not Play all, Sort, View, Show as (%d %d %d %d):\n%s", a, so, v, d, capsule)
+	}
+	if !strings.Contains(capsule, `<button class="icon desk" popovertarget="order" aria-haspopup="dialog" title="Sort · ⌥⇧S" aria-label="Sort" aria-keyshortcuts="Alt+Shift+S">`) ||
+		!strings.Contains(capsule, `title="View and sort · ⌥⇧S" aria-label="View and sort" aria-keyshortcuts="Alt+Shift+S">`) {
+		t.Error("Sort, or View and sort, doesn't name its key (⌥⇧S)")
 	}
 	if !strings.Contains(capsule, `<button class="icon" form="play" accesskey="p" title="Play all · ⌃⌥P"`) {
 		t.Error("Play all has no access key, or its tooltip doesn't name it")
@@ -843,5 +887,27 @@ func TestQueueAndGroupFocusTitle(t *testing.T) {
 	if q := b.String(); !strings.Contains(q, `<h2 id="ask-title" tabindex="-1" autofocus>Group Kitchen?</h2>`) ||
 		strings.Count(q, " autofocus") != 1 {
 		t.Error("the Group question's title isn't its only initial focus target")
+	}
+}
+
+// TestSideNames: the sidebar's list names (Rooms, Sources) are no headings before the page's own, and its lists have
+// those names for a screen reader too.
+func TestSideNames(t *testing.T) {
+	tpl := newWeb(newHousehold(), testStore(t), pollDefault).tpl
+	var b strings.Builder
+	v := view{Page: "browse", Rooms: []roomRow{{ID: "kitchen", Name: "Kitchen", Icon: "speaker"}},
+		Sources: []sourceRow{{Path: "/", Name: "Favorites", Icon: "heart"}}}
+	if err := tpl.ExecuteTemplate(&b, "side", v); err != nil {
+		t.Fatal(err)
+	}
+	s := b.String()
+	for _, want := range []string{`<p class="lname">Rooms</p>`, `<form class="list" method="post" action="/room" aria-label="Rooms">`,
+		`<p class="lname">Sources</p>`, `<nav class="list" aria-label="Sources">`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("the sidebar lacks %s", want)
+		}
+	}
+	if strings.Contains(s, "<h2") {
+		t.Errorf("the sidebar has a heading:\n%s", s)
 	}
 }

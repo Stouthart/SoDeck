@@ -19,8 +19,15 @@ import (
 	_ "time/tzdata" // the time zones, in every build: OpenWrt has none, and without them TZ falls back to UTC, unsaid
 )
 
-// version is Deck's version, shown in Settings.
-const version = "5.3"
+// version is Deck's version, shown in Settings and sent in the User-Agent.
+const version = "5.4"
+
+// userAgent goes with every request SoDeck makes, to the speakers and to the internet, but a radio station's.
+const userAgent = "Mozilla/5.0 (compatible; SoDeck/" + version + ")"
+
+// radioAgent goes to a radio station: without Mozilla, as a SHOUTcast server answers a browser with its status page,
+// not the stream, and the station's format would go unread.
+const radioAgent = "SoDeck/" + version
 
 func main() {
 	addr := flag.String("addr", ":8788", "listen `address`")

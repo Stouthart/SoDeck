@@ -176,11 +176,11 @@ func parseTopology(state string) (topology, error) {
 				if attr(e, "Invisible") == "1" {
 					continue
 				}
-				h := hostOf(attr(e, "Location"))
-				if h == "" || !isPlayer(h) {
+				h, id := hostOf(attr(e, "Location")), attr(e, "UUID")
+				if h == "" || !isPlayer(h) || len(id) > maxRoomID {
 					continue
 				}
-				members = append(members, member{attr(e, "UUID"), attr(e, "ZoneName"), h, attr(e, "SoftwareVersion"),
+				members = append(members, member{id, short(attr(e, "ZoneName")), h, attr(e, "SoftwareVersion"),
 					hasSub(attr(e, "HTSatChanMapSet") + ";" + attr(e, "ChannelMapSet"))})
 			}
 		case xml.EndElement:
@@ -203,6 +203,9 @@ func parseTopology(state string) (topology, error) {
 				t.GroupOf[m.id] = coordinator
 			}
 			t.Groups = append(t.Groups, g)
+			if len(t.Rooms) > maxDevices { // Sonos takes 32 players in a household
+				return topology{}, errors.New("a household of too many rooms")
+			}
 		}
 	}
 	byName := func(a, b room) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) }
@@ -267,7 +270,7 @@ func readDevice(ctx context.Context, location string) (device, bool, error) {
 				case "UDN":
 					dv.UDN = cmp.Or(dv.UDN, s)
 				case "friendlyName":
-					dv.Name = cmp.Or(dv.Name, s)
+					dv.Name = cmp.Or(dv.Name, short(s))
 				case "mimetype":
 					mime = s
 				case "width":
@@ -337,10 +340,10 @@ func readModel(ctx context.Context, host string) (string, error) {
 		switch e.Name.Local {
 		case "displayName":
 			s, _ := elementText(d)
-			return strings.TrimSpace(s), nil
+			return short(strings.TrimSpace(s)), nil
 		case "modelName":
 			if s, _ := elementText(d); model == "" {
-				model = strings.TrimSpace(s)
+				model = short(strings.TrimSpace(s))
 			}
 		case "deviceList":
 			return strings.TrimPrefix(model, "Sonos "), nil // its media server and renderer follow, unnamed
@@ -403,6 +406,44 @@ func browse(ctx context.Context, control, id, filter string, start, count int, p
 	anyRate(ctx, es)
 	ownFiles(ctx, es)
 	return page{es, returned, total, out[3]}, nil
+}
+
+// reader reads at most count entries of a level from start, as browse does.
+type reader func(ctx context.Context, start, count int) (page, error)
+
+// browsing is browse for one container, for fullPage.
+func browsing(control, id, filter string, parse func(string) []entry) reader {
+	return func(ctx context.Context, start, count int) (page, error) {
+		return browse(ctx, control, id, filter, start, count, parse)
+	}
+}
+
+// fullPage reads count entries of a level from start, a hundred at a time at most, asking on from where a reply ended:
+// a source may give fewer than asked. So a page starts where the one before it ends, a whole page on, and the way back
+// finds it. In lanDeadline at most; a source that has no more, whatever it said, ends the level there. The change
+// counter is the first reply's.
+func fullPage(ctx context.Context, start, count int, read reader) (page, error) {
+	ctx, cancel := context.WithTimeout(ctx, lanDeadline)
+	defer cancel()
+	var out page
+	for {
+		ask := min(count-out.Returned, pageSize)
+		p, err := read(ctx, start+out.Returned, ask)
+		if err != nil {
+			return page{}, err
+		}
+		if out.Returned == 0 {
+			out.Update = p.Update
+		} else if p.Returned <= 0 {
+			p.Total = start + out.Returned
+		}
+		out.Total = p.Total
+		out.Entries = append(out.Entries, p.Entries[:min(len(p.Entries), ask)]...)
+		out.Returned += max(0, min(p.Returned, ask)) // no more than asked for, whatever the source says
+		if p.Returned <= 0 || out.Returned >= count || start+out.Returned >= out.Total {
+			return out, nil
+		}
+	}
 }
 
 // metadata reads a container's own entry: its title and parent.

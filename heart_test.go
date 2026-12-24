@@ -1,10 +1,15 @@
 package main
 
 import (
+	"fmt"
+	"html"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -308,5 +313,107 @@ func TestHeartActsOnWhatItShowed(t *testing.T) {
 	post(app, "/favorite", "RINCON_K", url.Values{"do": {"remove"}, "room": {"RINCON_K"}, "key": {now}, "back": {"/"}})
 	if took := f.took(); !strings.Contains(took, "DestroyObject FV:2/8") {
 		t.Errorf("the heart of what plays: %q", took)
+	}
+}
+
+// TestHeartOnALoneRoom: a room on its own plays a library file, or a service's track, by Deck's own address (Deck on
+// HTTP or HTTPS). Its heart is that of the link a speaker opens: a favorite is saved with that link, and then shows
+// as one; a library file plays from the Music library.
+func TestHeartOnALoneRoom(t *testing.T) {
+	lib, qobuz := "x-file-cifs://192.168.1.2/music/a.flac", "x-sonos-http:track%3a1%3a6.flac?sid=31&flags=8232&sn=6"
+	for _, scheme := range []string{"http", "https"} {
+		f, _, h := newFakeHouse(t)
+		st := testStore(t)
+		if err := st.update(func(s *settings) {
+			s.Qobuz = &serviceLogin{Service: 31, URI: "https://qobuz.invalid/", Household: "Sonos_H", Device: "D", Token: "t", Key: "k", Account: 6}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		app := newWeb(h, st, pollDefault).routes()
+		g := room{ID: "P", Name: "Phone", Host: f.host, Own: f.host, Lone: true}
+		h.lone = []room{g}
+		h.favorites = &server{Name: "Favorites", Kind: kindFavorites, Control: "http://" + f.host + "/MediaServer/ContentDirectory/Control"}
+		plays := func(link string) nowPlaying {
+			own := scheme + "://192.168.8.147:8788/file?u=" + url.QueryEscape(link) + "&s=" + fileSign(link)
+			f.mu.Lock()
+			f.uri, f.track = own, 1
+			f.meta = trackDIDL(entry{ID: "1", Title: "Song", Res: &res{URL: own, ProtocolInfo: "http-get:*:audio/flac:*"}})
+			f.mu.Unlock()
+			return readNow(t.Context(), g, nil, "", false, nil)
+		}
+		if key := h.favoriteKey(plays(qobuz).item); key != favKey(qobuz) {
+			t.Errorf("%s, a service's track: the heart of %q, want %q", scheme, key, favKey(qobuz))
+		}
+		now := plays(lib)
+		if now.Source != "Music library" {
+			t.Errorf("%s, a library file: from %q", scheme, now.Source)
+		}
+		rec := post(app, "/favorite", "P", url.Values{"do": {"save"}, "room": {"P"}, "key": {now.Key}, "back": {"/"}})
+		f.mu.Lock()
+		saved := slices.Collect(maps.Values(f.favs))
+		f.mu.Unlock()
+		if note, _ := cookie(rec, "note"); !slices.Equal(saved, []string{lib}) {
+			t.Errorf("%s: saved %q, note %q", scheme, saved, note)
+		}
+		h.favs.forget()
+		if got := h.heart(t.Context(), h.favorites, now.item); got != "on" {
+			t.Errorf("%s: the heart of the favorite saved: %q", scheme, got)
+		}
+	}
+}
+
+// TestFavoritesShortPages: with a speaker that gives fewer favorites at a time than asked, all of them are listed, as
+// they come and sorted, each plays at a tap, and each has its heart.
+func TestFavoritesShortPages(t *testing.T) {
+	f, app, h := newFakeHouse(t)
+	h.favorites = &server{Name: "Favorites", Kind: kindFavorites, Host: f.host, Control: "http://" + f.host + "/control"}
+	link := func(i int) string { return "x-sonosapi-stream:s" + strconv.Itoa(i) + "?sid=254&flags=32" }
+	for i := 1; i <= 120; i++ {
+		f.favs["FV:2/"+strconv.Itoa(i)] = link(i)
+	}
+	title := regexp.MustCompile(`>Favorite (\d+)<`)
+	for _, most := range []int{500, 100, 25} { // 500: as many as asked, of which a reply has a hundred at most taken
+		f.mu.Lock()
+		f.most = most
+		f.mu.Unlock()
+		for _, order := range []string{"custom", "title"} {
+			for _, c := range []struct {
+				path     string
+				from, to int
+			}{{"/", 1, 100}, {"/?start=100", 101, 120}} {
+				r := httptest.NewRequest(http.MethodGet, c.path, nil)
+				r.AddCookie(&http.Cookie{Name: "order-items", Value: order})
+				r.AddCookie(&http.Cookie{Name: "order-tracks", Value: order})
+				rec := httptest.NewRecorder()
+				app.ServeHTTP(rec, r)
+				body := rec.Body.String()
+				var got, want []string
+				for _, m := range title.FindAllStringSubmatch(body[strings.Index(body, "<main"):], -1) {
+					got = append(got, m[1])
+				}
+				for i := c.from; i <= c.to; i++ {
+					want = append(want, fmt.Sprintf("%03d", i))
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("%s, %s, %d at a time: %d favorites, %v; want %d to %d", c.path, order, most, len(got), got, c.from, c.to)
+				}
+			}
+		}
+		h.favs.forget()
+		ids, rev, ok := h.favs.lookup(t.Context(), h.favorites, true)
+		if !ok || rev != "7" || len(ids) != 120 {
+			t.Errorf("%d at a time: %d hearts, change counter %q, %v; want 120", most, len(ids), rev, ok)
+		}
+		for _, i := range []int{26, 60, 120} {
+			f.took()
+			rec := post(app, "/play/favorite", "RINCON_K", url.Values{"id": {"FV:2/" + strconv.Itoa(i)}, "back": {"/"}})
+			note, _ := cookie(rec, "note")
+			if took := f.took(); note != "" || !strings.Contains(html.UnescapeString(took), "SetAVTransportURI "+link(i)) {
+				t.Errorf("%d at a time: favorite %d: %q, note %q", most, i, took, note)
+			}
+			if key := favKey(link(i)); ids[key] != "FV:2/"+strconv.Itoa(i) {
+				t.Errorf("%d at a time: favorite %d has no heart", most, i)
+			}
+		}
 	}
 }

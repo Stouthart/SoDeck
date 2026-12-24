@@ -1,8 +1,28 @@
-<!-- 5.3 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 5.4 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 5.4 - December 2026
+
+- **A track in Favorites fills the queue:** a favorite that is a single track, from the music library, a music server, Spotify or Qobuz, replaces the queue and plays from it, as an album or playlist favorite does. A station plays on its own and leaves the queue as it is, in a SoPlay room under its favorite's name. Where something else is played while a favorite is on its way, the last tap counts, and the queue is left to it.
+- **Sorted as in the Spotify app:** Title and Artist go without the A, An or The a name starts with, so The Beatles are under B, and by letters and numbers alone, as if spaces, punctuation and accents weren't there, numbers first, for Spotify, Qobuz and Favorites alike. Play all plays a list in that order.
+- **The heart in a SoPlay room:** it's green for a track of the music library or Qobuz that is a favorite, and saves the track by the link a speaker opens, so the favorite plays in a Sonos room too. Now Playing names the Music library as the source of its tracks.
+- **A song twice in a list:** a tap on either of its rows plays the list from that row, also in a long playlist some of whose tracks the speaker leaves out.
+- **Every tap counts:** a heart, a ⊖, Next or a volume step tapped just before you leave the page is done all the same, and so is a click while the music library is being scanned.
+- **Open pages agree:** what one page finds changed, as a sleep timer set in the Sonos app, shows on the room's other open pages at once, and a page opened at that moment is live from the start, where it could wait up to a minute.
+- **New keys:** ⌃⌥H goes home, to Favorites, in place of ⌥⇧H; ⌃⌥J and ⌃⌥K go to the source before or after, in the sidebar's order; ⌥⇧S opens Sort, or View and sort without the sidebar, and closes it again. ⌥⇧R and ⌃⌥R are gone: each room has its own Room settings, and the room's button opens the rooms. ⌃⌥, no longer shows a focus ring on Settings at the sidebar's foot, and Settings lists the keys by where they go, what the page does, then the music.
+- **By keyboard:** what Tab moves to lands clear of the header and the player, and the rooms panel, Move to…, the header's trail and Previous page and Next page keep your place as the page updates. To a screen reader, the sidebar's Rooms and Sources are no headings above the page's own, and name its two lists.
+- **The arrow goes back a page:** on a later page of a long list, the header's arrow and Esc go to the page before, and from the first page to the level above; they left the list at once before. The name before the › still does. Favorites and a source's own top list have the arrow on their later pages too. Every page but the last is a whole hundred, also from a source that gives fewer at a time, as some of Spotify's lists do.
+- **Back where you were, over plain HTTP too:** a page the browser kept as it was opens where you left it.
+- **Tidier pages:** the source tabs are 16px apart, where they were 20; a long list keeps Previous page and Next page at its foot as the page updates; the mini player comes with the buttons the room allows, the others grayed out from the start; Now Playing stays in place as its seek bar comes in, and a page as you take hold of a slider; a track the room can't play shows its format whole, and what stands before it ends in "…" where the line is short; an album's › is centered in its row; and Settings' Covers card and a note above tiles keep the spacing of the rest.
+- **SoDeck by name:** every request, to a speaker, a music server, Spotify, Qobuz or a station, names SoDeck and its version, rather than the language it's written in; a station's without Mozilla, so a SHOUTcast server sends its stream, not its status page.
+- **Safer:** a device on the network can't fill SoDeck's memory or connections: a name is cut at 1 KB, a page ends at the number of entries asked for, and a household of more than 32 rooms isn't read. A pipe named like a song in a shared folder is turned away at once, rather than holding one of the places for files on their way.
+- **Faster:** a page opened on a room that tells of its changes asks the room once what plays, and a cover goes out from SoDeck's copies with a buffer kept for the next, not a new one each time.
+- **Icons asked again, not sent again:** the manifest and the icons it names, which a browser keeps a day, come back whole only where a build changed them; the others are answered unchanged.
+
+Upgrading from 5.3: nothing to do.
 
 ## 5.3 - December 2026
 
@@ -126,7 +146,7 @@ Upgrading from 3.2: nothing to do. The address, the settings, the Spotify link, 
 - **No gap in the player without a heart:** for what can't be a favorite, as the TV, the controls of the player at the foot move to the end instead of leaving the heart's place empty.
 - **Recently added:** a Spotify playlist's songs can be put the other way round, as Spotify's own Recently added: Spotify puts a song you add at the end of a playlist and Sonos sends no dates, so a playlist you haven't rearranged is turned from its newest song to its oldest; one of more than 2,000 songs lists its newest 2,000. Play all and a song's ⋮ follow the order shown. A playlist keeps its own choice per device (Custom, Recently added, Title or Artist), apart from Liked Songs and the Favorites, which keep theirs.
 - **Move to… and a song only on a SoPlay device:** no other room can fetch it, so a move that would start with it says "Not moved: that song is only available on Living Room." and leaves the music where it is, where a speaker used to answer with an error. Such songs elsewhere in the queue stay behind, as the new room's next page says ("Kitchen has 2 of 3 tracks in its queue: the others can't be moved."), and the song playing is still found by its place in the queue, also when the same song comes twice.
-- **One voice in the notes:** a room or source that gives no reply "didn't answer", a room that has left "isn't there any more", a song is a song and never a file, and the notes and the log use contractions throughout (can't, isn't).
+- **One voice in the notes:** a room or source that gives no reply "didn't answer", a room that has left "isn't there anymore", a song is a song and never a file, and the notes and the log use contractions throughout (can't, isn't).
 - **Music library shares after a reboot:** Samba writes its settings a few seconds after Deck starts, so a song of the library was refused for a SoPlay room until Deck was restarted. Deck now looks again when a SoPlay room needs the shares, at most every five seconds, and so also takes up a share that is added or removed, with no restart. A library page that was already open shows its songs playable once it is read again.
 - **Notes go by themselves:** a note about what went wrong with an action leaves the page after ten seconds, on every page; on Now Playing it went after four seconds, elsewhere it stayed until you left the page. Two at once lie one under the other on Now Playing, and a live refresh of the page no longer takes one away early. An error that is the page's own content, a room or source that didn't answer, stays.
 - **A logo that is too large:** the refusal comes on Settings, where the logo was sent from, as it does for any other logo it refuses, not on Favorites.
@@ -197,7 +217,7 @@ Upgrading from 3.2: nothing to do. The address, the settings, the Spotify link, 
 - **The room in the header:** on a phone or tablet the room that plays is a button in the header on every page, just before Settings' gear or the ✕: its glyph and name, the glyph alone below four tiles across. It opens the rooms, each with its Room settings. The player's line under the title has the artist and album, as with the sidebar.
 - **The trail** in the header uses the room it has: the level above and the page's own name both show whole while they fit, and only then does the longer one end in …. On a phone or tablet the level above stays down to three tiles across, in the room the room's name leaves; with two, the page's own name alone.
 - **A volume slider on Now Playing:** at its foot on every screen, the queue, Mute, a volume slider with its level and the heart; the slider moves in the device's Volume step. Without the script, − level + as before.
-- **The player:** its heart at the end, in the same spot as on Now Playing; a tap on the title opens Now Playing, as the cover does. On a touch screen nothing flashes under a tap any more, anywhere in Deck.
+- **The player:** its heart at the end, in the same spot as on Now Playing; a tap on the title opens Now Playing, as the cover does. On a touch screen nothing flashes under a tap anymore, anywhere in Deck.
 - **Radio formats:** for an internet radio station, Now Playing shows what its stream sends, such as MP3 192 kb/s 44.1 kHz, in green for FLAC. Deck reads it from the station's own server once per station, the stream's headers alone, and only at an address on the internet, never the router's own or the home network's. A stream that names no type shows none, rather than OCTET-STREAM.
 - **Keyboard:** pressed again, ⌥⇧J and ⌥⇧Q close Now Playing and the Queue, as Esc does.
 - **Favorites in green:** in the sidebar and as a chip, Favorites is green while you're there and under the pointer, as the heart is, its heart an outline; the player's heart turns green under the pointer.

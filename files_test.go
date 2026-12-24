@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -345,6 +346,58 @@ func TestFavoriteFile(t *testing.T) {
 	}
 }
 
+// TestTrackFavoriteOnALoneRoom: a favorite that is a library track goes into a room on its own's queue by Deck's
+// address, not by the share's, which such a room can't open.
+func TestTrackFavoriteOnALoneRoom(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	f := &fakePlayer{queue: []string{"old"}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	host := srv.Listener.Addr().String()
+	w := &web{files: &shares{folders: map[string]string{"podcasts": "/mnt/usb/podcasts"}, own: func(string) bool { return true }}}
+	g := room{ID: "P", Name: "Phone", Host: host, Own: host, Lone: true}
+	link := "x-file-cifs://192.168.1.2/podcasts/Show/Episode%201.mp3"
+	e := entry{ID: "FV:2/18", Title: "Episode 1", Fav: &favorite{URI: link, Meta: `<DIDL-Lite><item id="S:x">` +
+		`<upnp:class>object.item.audioItem.musicTrack</upnp:class></item></DIDL-Lite>`}}
+	r := httptest.NewRequest("POST", "http://192.168.8.147:8788/play/favorite", nil)
+	if err := playFavorite(w.forRoom(context.Background(), r, g), g, toldFavorite(g, e), always); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	want := "http://192.168.8.147:8788/file?u=" + url.QueryEscape(link) + "&s=" + fileSign(link)
+	if f.added != want || slices.Contains(f.queue, "old") {
+		t.Errorf("queued %q, want %q; queue %q, actions %v", f.added, want, f.queue, f.actions)
+	}
+}
+
+// TestStationFavoriteOnALoneRoom: a favorite station whose description has no title plays at once in a room on its
+// own, by the favorite's name, whatever that is, and the queue stays, as with a station that has one.
+func TestStationFavoriteOnALoneRoom(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	for _, meta := range []string{"", `<DIDL-Lite><item><upnp:class>object.item.audioItem.audioBroadcast</upnp:class></item></DIDL-Lite>`} {
+		f := &fakePlayer{queue: []string{"old"}}
+		srv := httptest.NewServer(f)
+		host := srv.Listener.Addr().String()
+		g := room{ID: "P", Name: "Phone", Host: host, Own: host, Lone: true}
+		name := "audioItem.musicTrack</upnp:class>"
+		told := toldFavorite(g, entry{ID: "FV:2/3", Title: name,
+			Fav: &favorite{URI: "x-rincon-mp3radio://stream.example.com/live", Meta: meta}})
+		if tr, ok := parseTrack(told.Meta); !ok || tr.Title != name {
+			t.Errorf("told %q", told.Meta)
+		}
+		if err := playFavorite(t.Context(), g, told, always); err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		if !slices.Equal(f.queue, []string{"old"}) || !slices.Contains(f.actions, "SetAVTransportURI") {
+			t.Errorf("described as %q: queue %q, actions %v", meta, f.queue, f.actions)
+		}
+		f.mu.Unlock()
+		srv.Close()
+	}
+}
+
 // A favorite that is a library file says nothing of itself: a speaker reads the rest from its index. A room on its
 // own is told the favorite's own title, artist and cover, and shows that cover, a speaker's; a speaker's room, and
 // a favorite that tells its title, keep what they had.
@@ -489,5 +542,40 @@ func TestListFileFavoriteOnALoneRoom(t *testing.T) {
 	defer player.mu.Unlock()
 	if !strings.Contains(note, loneAlbum) || len(player.actions) != 0 {
 		t.Errorf("without shares: note %q, actions %v", note, player.actions)
+	}
+}
+
+// TestFilePipe: a pipe named as a song in a share is no file to play: not found at once, rather than an open that waits
+// for a writer and keeps a place in fileSlots.
+func TestFilePipe(t *testing.T) {
+	dir := t.TempDir()
+	pipe := filepath.Join(dir, "pipe.mp3")
+	if err := syscall.Mkfifo(pipe, 0o644); err != nil {
+		t.Skip("no pipes here:", err)
+	}
+	t.Cleanup(func() { // a reader left waiting, if it does, is let go
+		if f, err := os.OpenFile(pipe, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			f.Close()
+		}
+	})
+	h := newHousehold()
+	close(h.ready)
+	w := newWeb(h, testStore(t), pollDefault)
+	w.files = &shares{folders: map[string]string{"music": dir}, own: func(string) bool { return true }}
+	app := w.routes()
+	link := "x-file-cifs://192.168.1.2/music/pipe.mp3"
+	done := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest("GET", "/file?u="+link+"&s="+fileSign(link), nil))
+		done <- rec.Code
+	}()
+	select {
+	case code := <-done:
+		if code != http.StatusNotFound {
+			t.Errorf("a pipe: %d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the pipe's open waited")
 	}
 }

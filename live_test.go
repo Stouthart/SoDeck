@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -23,6 +24,9 @@ type fakeRoom struct {
 	volume  string
 	asked   int
 	place   string // the newer API's playback reply for group RINCON_K:1; "": no such API
+	mode    string // the play mode; "": NORMAL
+	sleep   string // what the sleep timer has left; "": none runs
+	acts    string // the transport actions; "": not told
 	// hold, when set, keeps the next position read under way, its place already taken, till it's closed; held says
 	// when that read came.
 	hold, held chan struct{}
@@ -46,11 +50,13 @@ func (f *fakeRoom) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.asked++
 	out := map[string]string{
-		"GetTransportInfo":     "<CurrentTransportState>" + f.state + "</CurrentTransportState>",
-		"GetPositionInfo":      "<Track>1</Track><TrackMetaData></TrackMetaData><TrackDuration>0:05:00</TrackDuration><RelTime>" + f.elapsed + "</RelTime><TrackURI>http://192.168.8.2:9790/a.flac</TrackURI>",
-		"GetVolume":            "<CurrentVolume>" + f.volume + "</CurrentVolume>",
-		"GetMute":              "<CurrentMute>0</CurrentMute>",
-		"GetTransportSettings": "<PlayMode>NORMAL</PlayMode>",
+		"GetTransportInfo":               "<CurrentTransportState>" + f.state + "</CurrentTransportState>",
+		"GetPositionInfo":                "<Track>1</Track><TrackMetaData></TrackMetaData><TrackDuration>0:05:00</TrackDuration><RelTime>" + f.elapsed + "</RelTime><TrackURI>http://192.168.8.2:9790/a.flac</TrackURI>",
+		"GetVolume":                      "<CurrentVolume>" + f.volume + "</CurrentVolume>",
+		"GetMute":                        "<CurrentMute>0</CurrentMute>",
+		"GetTransportSettings":           "<PlayMode>" + cmp.Or(f.mode, "NORMAL") + "</PlayMode>",
+		"GetCurrentTransportActions":     "<Actions>" + f.acts + "</Actions>",
+		"GetRemainingSleepTimerDuration": "<RemainingSleepTimerDuration>" + f.sleep + "</RemainingSleepTimerDuration>",
 	}[action]
 	if action == "GetZoneGroupAttributes" && f.place != "" {
 		out = "<CurrentZoneGroupID>RINCON_K:1</CurrentZoneGroupID>"
@@ -185,7 +191,7 @@ func TestLiveJoinsNow(t *testing.T) {
 	h.topo, h.topoAt = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}}, time.Now()
 	l := newLive(h, pollDefault)
 	first := make(chan []byte, 1)
-	w := &watcher{room: k.ID, subs: map[chan []byte]bool{first: true}}
+	w := &watcher{room: k.ID, subs: map[chan []byte]time.Time{first: {}}}
 	l.watchers[k.ID] = w
 	l.poll(w)
 	if len(first) != 1 {
@@ -227,13 +233,14 @@ func TestLiveJoinsNow(t *testing.T) {
 	}
 	// A page read after the stream's last reading: that one would only set it back.
 	l.mu.Lock()
-	at := w.latestAt
+	at := w.latestBegan
 	l.mu.Unlock()
 	ch, done := l.follow(k.ID, at.Add(time.Millisecond))
 	if len(ch) != 0 {
 		t.Errorf("a page newer than the stream's reading got it: %s", <-ch)
 	}
-	l.poll(w) // nothing changed: the page that has no state gets this reading all the same, the others nothing
+	time.Sleep(2 * time.Millisecond) // past the page's own reading, which the polls so far may have been quicker than
+	l.poll(w)                        // nothing changed: the page that has no state gets this reading all the same, the others nothing
 	if len(ch) != 1 {
 		t.Error("a page waiting for its first state didn't get the next reading")
 	}
@@ -443,7 +450,7 @@ func TestTVNow(t *testing.T) {
 	}
 	asked := f.zoneAt.Load()
 	n := readNow(t.Context(), g, nil, "Beam Ultra", false, nil)
-	if n.Format != "" || f.zoneAt.Load() != asked || n.Can != canAll {
+	if n.Format != "" || f.zoneAt.Load() != asked || n.Can != (can{}) {
 		t.Errorf("not the full state: format %q, zone info asked %d more, can %+v", n.Format, f.zoneAt.Load()-asked, n.Can)
 	}
 }
@@ -492,7 +499,7 @@ func TestOpens(t *testing.T) {
 	k := room{ID: "RINCON_K", Name: "Kitchen", Host: host, Own: host, Players: []string{host}}
 	h.topo, h.topoAt = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}}, time.Now()
 	l := newLive(h, pollDefault)
-	w := &watcher{room: k.ID, subs: map[chan []byte]bool{}, evented: true}
+	w := &watcher{room: k.ID, subs: map[chan []byte]time.Time{}, evented: true}
 	l.watchers[k.ID] = w
 	l.opens(k.ID)
 	l.poll(w)
@@ -729,7 +736,7 @@ func TestSlowReads(t *testing.T) {
 	k := room{ID: "RINCON_K", Name: "Kitchen", Host: host, Own: host, Players: []string{host}}
 	h.topo, h.topoAt = topology{Groups: []room{k}, Rooms: []room{k}, GroupOf: map[string]string{k.ID: k.ID}}, time.Now()
 	l := newLive(h, time.Hour)
-	w := &watcher{room: k.ID, subs: map[chan []byte]bool{}, kick: make(chan struct{}, 1)}
+	w := &watcher{room: k.ID, subs: map[chan []byte]time.Time{}, kick: make(chan struct{}, 1)}
 	step := func(what string, want [2]int) {
 		t.Helper()
 		l.poll(w)
@@ -832,9 +839,10 @@ func TestLoading(t *testing.T) {
 // started, as poll and the page count it. known does the same.
 func TestJoinWhileOpening(t *testing.T) {
 	l := newLive(nil, pollDefault)
-	w := &watcher{room: "R", subs: map[chan []byte]bool{}, kick: make(chan struct{}, 1), nudge: make(chan struct{}, 1)}
+	w := &watcher{room: "R", subs: map[chan []byte]time.Time{}, kick: make(chan struct{}, 1), nudge: make(chan struct{}, 1)}
 	w.latest = liveState{Room: "R", Playing: true, Starting: true, Elapsed: 0, Ms: 0, Length: 200}
 	w.latestAt = time.Now().Add(-1200 * time.Millisecond)
+	w.latestBegan = w.latestAt
 	w.latestNow = nowPlaying{Room: "R", Playing: true, Starting: true, Length: 200, Ms: 0}
 	w.latestFor = [2]string{"G", "h:1400"}
 	w.evented = true

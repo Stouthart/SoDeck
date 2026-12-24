@@ -765,6 +765,18 @@ func queueTracks(ctx context.Context, g room, tracks []entry, how string, wanted
 	return inTurn(g, wanted, func(ready func()) error { return insert(ctx, g, tracks, how, wanted, ready) })
 }
 
+// afterPlaying is the queue place right after the track playing; 0, the end, while none is.
+func afterPlaying(ctx context.Context, g room) (int, error) {
+	out, err := avt(ctx, g.Host, "GetPositionInfo", "", "Track")
+	if err != nil {
+		return 0, err
+	}
+	if n, _ := strconv.Atoi(out[0]); n > 0 {
+		return n + 1, nil
+	}
+	return 0, nil
+}
+
 func insert(ctx context.Context, g room, tracks []entry, how string, wanted func() bool, ready func()) error {
 	ownFiles(ctx, tracks) // a room on its own: a service's tracks by Deck's own address
 	if err := tracksPlayHere(g, tracks); err != nil {
@@ -774,16 +786,13 @@ func insert(ctx context.Context, g room, tracks []entry, how string, wanted func
 	if err != nil {
 		return err
 	}
-	pos, next := 0, false // 0: at the end
+	pos := 0 // at the end
 	if how != "end" && isQueued {
-		out, err := avt(ctx, g.Host, "GetPositionInfo", "", "Track")
-		if err != nil {
+		if pos, err = afterPlaying(ctx, g); err != nil {
 			return err
 		}
-		if n, _ := strconv.Atoi(out[0]); n > 0 {
-			pos, next = n+1, true
-		}
 	}
+	next := pos > 0
 	for i := 0; i < len(tracks); i += batchSize {
 		if !wanted() {
 			return nil
@@ -803,8 +812,8 @@ func insert(ctx context.Context, g room, tracks []entry, how string, wanted func
 	return nil
 }
 
-// playFavorite plays a Sonos favorite: a playlist or album replaces the queue and plays from its first track;
-// anything else, as a station, plays at once. As a play, only while it holds the room's turn (wanted, from
+// playFavorite plays a Sonos favorite: a playlist, an album or a track replaces the queue and plays from its first
+// track; anything else, as a station, plays at once. As a play, only while it holds the room's turn (wanted, from
 // takeTurn).
 func playFavorite(ctx context.Context, g room, f favorite, wanted func() bool) error {
 	fs := fillOf(g)
@@ -829,7 +838,7 @@ func playFavorite(ctx context.Context, g room, f favorite, wanted func() bool) e
 		container = container || strings.HasPrefix(f.URI, p)
 	}
 	container = container || !g.Lone && f.whole() // a library playlist's file: its tracks in the queue, as the Sonos app's
-	if !container {
+	if !container && !f.song() {
 		if _, err := avt(ctx, g.Host, "SetAVTransportURI", "<CurrentURI>"+uri+"</CurrentURI><CurrentURIMetaData>"+md+
 			"</CurrentURIMetaData>"); err != nil {
 			return err
@@ -838,14 +847,14 @@ func playFavorite(ctx context.Context, g room, f favorite, wanted func() bool) e
 		return err
 	}
 	isQueued, err := queued(ctx, g)
-	if err != nil {
+	if err != nil || !wanted() {
 		return err
 	}
 	if _, err := avt(ctx, g.Host, "RemoveAllTracksFromQueue", ""); err != nil {
 		return err
 	}
-	first, _, err := addContainer(ctx, g, f.URI, f.Meta, 0, false, -1)
-	if err != nil {
+	first, _, err := addContainer(ctx, g, link, f.Meta, 0, false, -1)
+	if err != nil || !wanted() {
 		return err
 	}
 	return jump(ctx, g, first, isQueued) // from where the speaker put it: another controller may have queued since
@@ -873,37 +882,45 @@ func addContainer(ctx context.Context, g room, uri, meta string, pos int, next b
 	return first, max(n, 1), nil
 }
 
-// queuedAt is the queue place (from 1) of the track id among the n put in from first: looked for at its place in the
-// list (from 0) first, as the speaker queues a list in its order, then among them all, as it leaves out a track it
-// can't play. first itself where it isn't there: the list plays from its start.
-func queuedAt(ctx context.Context, g room, first, n, place int, id string) int {
+// queuedAt is the queue place (from 1) of the track id among the n put in from first, tapped at place in the list (from
+// 0). The speaker queues a list in its order and leaves out a track it can't play, however many, so the track is
+// anywhere up to its place: looked for in all of that, else (the list changed since its page was read) after it. Where
+// the queue has it more than once, it's the one with as many before it as the list has (before, which reads the list).
+// first itself where it isn't there: the list plays from its start.
+func queuedAt(ctx context.Context, g room, first, n, place int, id string, before func() int) int {
 	control := "http://" + g.Host + "/MediaServer/ContentDirectory/Control"
 	parse := func(doc string) []entry { return parseDIDL(doc, func(u string) string { return u }) }
-	is := func(e entry) bool {
-		got, ok := "", false
-		if e.Res != nil {
-			got, ok = linkID(e.Res.URL)
+	find := func(from, to int) (at []int) {
+		for from < to { // on from what came: a room may send fewer than asked
+			p, err := browse(ctx, control, "Q:0", browseFilter, first-1+from, min(pageSize, to-from), parse)
+			if err != nil || len(p.Entries) == 0 {
+				break
+			}
+			for i, e := range p.Entries {
+				if e.Res == nil {
+					continue
+				}
+				if got, ok := linkID(e.Res.URL); ok && got == id {
+					at = append(at, from+i)
+				}
+			}
+			from += len(p.Entries)
 		}
-		return ok && got == id
+		return at
 	}
-	if place >= 0 && place < n {
-		if p, err := browse(ctx, control, "Q:0", browseFilter, first-1+place, 1, parse); err == nil &&
-			len(p.Entries) == 1 && is(p.Entries[0]) {
-			return first + place
-		}
+	to := max(0, min(place+1, n))
+	at := find(0, to)
+	if len(at) == 0 {
+		at = find(to, n)
 	}
-	for at := 0; at < n; { // on from what came: a room may send fewer than asked
-		p, err := browse(ctx, control, "Q:0", browseFilter, first-1+at, min(pageSize, n-at), parse)
-		if err != nil || len(p.Entries) == 0 {
-			break
-		}
-		if i := slices.IndexFunc(p.Entries, is); i >= 0 {
-			return first + at + i
-		}
-		at += len(p.Entries)
+	switch len(at) {
+	case 0:
+		log.Printf("%q: the tapped track isn't in the queue; from the first", g.Name)
+		return first
+	case 1:
+		return first + at[0]
 	}
-	log.Printf("%q: the tapped track isn't in the queue; from the first", g.Name)
-	return first
+	return first + at[min(before(), len(at)-1)]
 }
 
 // loadEvery is how often loadContainer reads the queue's length while the speaker fills it; loadSettle, how long it
@@ -945,6 +962,7 @@ func loadContainer(ctx context.Context, g room, uri string, pos int, next bool, 
 	if err != nil {
 		return 0, 0, false, nil
 	}
+	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("X-Sonos-Api-Key", apiKey)
 	req.Header.Set("Content-Type", "application/json")
 	if err := busy.wait(ctx, g.Host); err != nil {
@@ -993,8 +1011,8 @@ loading:
 // the ⋮'s choices say (how, as queueTracks's, and "replace"): one request, however long it is. Play all (replace) holds
 // the room's turn (wanted, from takeTurn; the others pass always), empties the queue first and plays its first track
 // (with shuffle on, a random one, as the Sonos app starts), with shuffle off while it goes in; from a tapped track,
-// that track (its id, and its place in the list, from 0).
-func queueContainer(ctx context.Context, g room, uri, meta, how, track string, place int, wanted func() bool) error {
+// that track (its id, its place in the list, from 0, and before, how many times the list has it before that).
+func queueContainer(ctx context.Context, g room, uri, meta, how, track string, place int, before func() int, wanted func() bool) error {
 	f := fillOf(g)
 	plays := how == "replace"
 	f.mu.Lock()
@@ -1018,36 +1036,32 @@ func queueContainer(ctx context.Context, g room, uri, meta, how, track string, p
 			return err
 		}
 	}
-	pos, next := 0, false // 0: at the end
+	pos := 0 // at the end
 	switch {
-	case how == "replace":
+	case plays:
 		if _, err := avt(ctx, g.Host, "RemoveAllTracksFromQueue", ""); err != nil {
 			return err
 		}
 	case how != "end" && isQueued: // after the track playing; while the room plays something else, there's none
-		out, err := avt(ctx, g.Host, "GetPositionInfo", "", "Track")
-		if err != nil {
+		if pos, err = afterPlaying(ctx, g); err != nil {
 			return err
-		}
-		if n, _ := strconv.Atoi(out[0]); n > 0 {
-			pos, next = n+1, true
 		}
 	}
 	if !wanted() {
 		return nil
 	}
 	want := -1 // the place it starts from, which has to be in: a tapped track's
-	if how == "replace" && track != "" {
+	if plays && track != "" {
 		want = place
 	}
-	first, n, err := addContainer(ctx, g, uri, meta, pos, next, want)
+	first, n, err := addContainer(ctx, g, uri, meta, pos, pos > 0, want)
 	if err != nil || !plays || !wanted() {
 		return err
 	}
 	switch {
-	case how == "replace" && track != "":
-		first = queuedAt(ctx, g, first, n, place, track)
-	case how == "replace" && shuffled:
+	case track != "":
+		first = queuedAt(ctx, g, first, n, place, track, before)
+	case shuffled:
 		first += pick(n)
 	}
 	if !wanted() { // a newer Play or Clear, while the tapped track was looked for
@@ -1072,11 +1086,7 @@ func allTracks(ctx context.Context, s *server, id string, start int, known func(
 			return nil, 0, err
 		}
 		total = p.Total
-		for _, e := range p.Entries {
-			if !e.Container && e.Playable() {
-				out = append(out, e)
-			}
-		}
+		out = addPlayable(out, p.Entries, start)
 		if p.Returned <= 0 {
 			break
 		}

@@ -475,6 +475,12 @@ func TestQueueOpensWhereItPlaysShortPages(t *testing.T) {
 		if want := `id="now"><button class="pick" name="n" value="` + strconv.Itoa(c.playing) + `"`; !strings.Contains(body, want) {
 			t.Errorf("%d a page, playing %d: no row #now for it", c.most, c.playing)
 		}
+		// The page is whole, from a hundred on, and Previous page goes to the one before.
+		first := (c.playing - 1) / 100 * 100
+		if n := strings.Count(body, `class="pick" name="n"`); n != 100 || !strings.Contains(body, ">Track "+strconv.Itoa(first+1)+"<") ||
+			strings.Contains(body, `href="/queue?start=0" title="Previous page"`) != (first == 100) {
+			t.Errorf("%d a page, playing %d: %d rows, want a hundred from %d, with a way to the page before it", c.most, c.playing, n, first+1)
+		}
 		mu.Lock()
 		if c.browses > 0 && browses != c.browses {
 			t.Errorf("%d a page, playing %d: %d Browses, want %d", c.most, c.playing, browses, c.browses)
@@ -505,8 +511,36 @@ func TestQueuedAtShortPages(t *testing.T) {
 	defer srv.Close()
 	g := room{ID: "RINCON_K", Name: "Kitchen", Host: srv.Listener.Addr().String()}
 	// T60 was the 60th of the list (place 59), and is the 59th in the queue: queue place 59.
-	if got := queuedAt(t.Context(), g, 1, len(queue), 59, "spotify:track:T60"); got != 59 {
+	if got := queuedAt(t.Context(), g, 1, len(queue), 59, "spotify:track:T60", nil); got != 59 {
 		t.Errorf("tapped T60: queue place %d, want 59", got)
+	}
+}
+
+// TestQueuedAtCopyPagesBack: a song a playlist has twice, after a page's worth of tracks the speaker left out: both
+// copies are in the queue further back than a page before their places, or one of them is, and the tapped one is found.
+func TestQueuedAtCopyPagesBack(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	link := func(id string) string { return "x-sonos-spotify:spotify%3atrack%3a" + id + "?sid=9&flags=8224&sn=2" }
+	queue := []string{link("A"), link("A")} // the list's 101st and 102nd, and what follows them
+	for i := range 2 * pageSize {
+		queue = append(queue, link("T"+strconv.Itoa(i)))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		shortQueueBrowse(rw, string(b), len(queue), pageSize, func(i int) string {
+			return "<item><res>" + esc(queue[i]) + "</res></item>"
+		})
+	}))
+	defer srv.Close()
+	g := room{ID: "RINCON_K", Name: "Kitchen", Host: srv.Listener.Addr().String()}
+	for before, want := range []int{1, 2} {
+		got := queuedAt(t.Context(), g, 1, len(queue), pageSize+before, "spotify:track:A", func() int { return before })
+		if got != want {
+			t.Errorf("tapped copy %d: queue place %d, want %d", before+1, got, want)
+		}
+	}
+	if got := queuedAt(t.Context(), g, 1, len(queue), -5, "spotify:track:T0", nil); got != 3 {
+		t.Errorf("a place that isn't one: queue place %d, want 3", got)
 	}
 }
 

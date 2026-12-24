@@ -20,6 +20,7 @@
 </head>
 <body>
 <a class="skip pill primary" href="#main">Skip to content</a>
+<a class="shortcut" href="/" accesskey="h" tabindex="-1">Home</a>
 <div class="edge"></div>
 <div class="app">
 {{template "side" .}}
@@ -31,29 +32,26 @@
    as tall as the player. Its lists are rows as the pane's. A logo, when one is uploaded and shown, sits at the foot
    of the lists, just above Settings, and scrolls with them when the screen is too low for all. */}}
 {{define "side"}}<aside class="side">
-<div class="side-head"><a class="brand" href="/" title="Favorites · ⌥⇧H" aria-keyshortcuts="Alt+Shift+H">{{template "mark" "side"}}SoDeck</a></div>
+<div class="side-head"><a class="brand" href="/" title="Favorites · ⌃⌥H">{{template "mark" "side"}}SoDeck</a></div>
 <div class="side-body">
-<div class="list-head"><h2>Rooms</h2>{{template "tune" .}}</div>
-{{if .Rooms}}<form class="list" method="post" action="/room"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="with" value="{{.Group.ID}}">
+<p class="lname">Rooms</p>
+{{if .Rooms}}<form class="list" method="post" action="/room" aria-label="Rooms"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="with" value="{{.Group.ID}}">
 {{range .Rooms}}{{template "room-row" .}}
 {{end}}</form>
 {{else}}<p class="empty">{{if .Searching}}Searching…{{else}}No rooms found.{{end}}</p>
-{{end}}<h2>Sources</h2>
+{{end}}<p class="lname">Sources</p>
 {{if .Sources}}<nav class="list" aria-label="Sources">
 {{range .Sources}}<a class="row{{if eq .Path "/"}} favorites{{end}}{{if .On}} on{{end}}" href="{{.Path}}"{{if .On}} aria-current="{{if $.Parent}}true{{else}}page{{end}}"{{end}}><span class="art">{{if .Art}}<img src="{{art .Art}}" alt="">{{else}}{{icon .Icon}}{{end}}</span><span class="txt"><span class="t">{{.Name}}</span>{{with .Detail}}<span class="meta">{{.}}</span>{{end}}</span></a>
 {{end}}</nav>
 {{else}}<p class="empty">{{if .Searching}}Searching…{{else}}No music servers found.{{end}}</p>
 {{end}}{{with .Logo}}<div class="side-logo"><img src="{{.}}" alt="Logo"></div>
 {{end}}</div>
-<div class="side-foot"><a class="row{{if eq .Page "settings"}} on up{{end}}" href="{{.SettingsLink}}" accesskey="," title="{{if eq .Page "settings"}}Close Settings{{else}}Settings{{end}} · ⌃⌥,"{{if eq .Page "settings"}} aria-label="Close Settings"{{end}}><span class="art">{{icon "settings"}}</span><span class="txt"><span class="t">Settings</span>{{if .Update}}<span class="meta good">Sonos update available</span>{{else}}<span class="meta">SoDeck {{version}}</span>{{end}}</span></a></div>
+<div class="side-foot"><a class="shortcut" href="{{.SettingsLink}}" accesskey="," tabindex="-1">Settings</a><a class="row{{if eq .Page "settings"}} on up{{end}}" href="{{.SettingsLink}}" title="{{if eq .Page "settings"}}Close Settings{{else}}Settings{{end}} · ⌃⌥,"{{if eq .Page "settings"}} aria-label="Close Settings"{{end}}><span class="art">{{icon "settings"}}</span><span class="txt"><span class="t">Settings</span>{{if .Update}}<span class="meta good">Sonos update available</span>{{else}}<span class="meta">SoDeck {{version}}</span>{{end}}</span></a></div>
 </aside>{{end}}
 
 {{/* A pop-up's ✕, at the end of its head: the browser closes it, no script needed. */}}
 {{define "close"}}<button class="close" popovertarget="{{.}}" popovertargetaction="hide" title="Close · Esc" aria-label="Close" aria-keyshortcuts="Escape">{{icon "close"}}</button>{{end}}
 
-{{/* Room settings, from the Rooms heading, and ⌃⌥R; on Room settings, the way back, so a second press closes it, as
-   Settings' ⌃⌥,. */}}
-{{define "tune"}}{{if .Rooms}}<a class="tune{{if eq .Page "rooms"}} on up{{end}}" href="{{.RoomsLink}}" accesskey="r" title="{{if eq .Page "rooms"}}Close Room settings{{else}}Room settings{{end}} · ⌃⌥R" aria-label="{{if eq .Page "rooms"}}Close Room settings{{else}}Room settings{{end}}">{{icon "tune"}}</a>{{end}}{{end}}
 
 {{/* The app's icon: its middle, as a launcher shows it; its gradient's id apart per use (side, bar), as one in a
    hidden part (the sidebar on a phone) wouldn't paint. */}}
@@ -66,24 +64,24 @@
    (the sidebar has them by its Rooms). */}}
 {{define "room-row"}}<div class="row room split{{if .Chosen}} on{{end}}"><button class="pick" name="id" value="{{.ID}}"{{if .Chosen}} aria-current="true"{{end}}><span class="art">{{icon .Icon}}</span><span class="txt"><span class="t">{{.Name}}{{with .Plus}}<span class="plus"> + {{.}}</span>{{end}}</span>{{with .Model}}<span class="meta">{{.}}</span>{{end}}</span></button><a class="opts{{if .SetOn}} on up{{end}}" href="{{.Set}}" title="{{if .SetOn}}Close Room settings{{else}}Room settings{{end}}" aria-label="{{if .SetOn}}Close Room settings{{else}}Room settings of {{.Name}}{{end}}">{{icon "tune"}}</a>{{if .Circle}}<button class="check{{if .In}} in{{end}}" name="id" value="{{.ID}}" formaction="/group?do={{if .In}}leave{{else}}join{{end}}" title="Group {{.Name}}" aria-label="Group {{.Name}}" aria-pressed="{{.In}}"{{if and .In .Only}} disabled{{end}}>{{if .In}}{{icon "check"}}{{else}}{{icon "circle"}}{{end}}</button>{{end}}</div>{{end}}
 
-{{/* The pane's header: a way up from a level below, the trail (the level above where there's room, the page's own
+{{/* The pane's header: a way up from a level below (on a later page, to the page before), the trail (the level above where there's room, the page's own
    name), the icons, and on a phone or tablet the sources as tabs and Settings. There (without the sidebar) the app's
    icon leads, as the way home; no Up arrow, as the device's own back swipe does it; the room that plays stands just
    before Settings' gear or the ✕ on every page but Settings, which is the device's and not a room's, its glyph and name in a pill (where) that opens the rooms; a level
-   that sorts has one ⋮ button for both its view and its sort; the browse pages have the sources as tabs (a row
+   that sorts has one button for both its view and its sort; the browse pages have the sources as tabs (a row
    that scrolls sideways) and end on Settings' gear; the others (Now Playing, the Queue, Settings, Room settings) end on a ✕ back to where they were
    opened from (round, as the gear) and have no tabs; Settings' ✕ has its key (⌃⌥,), the others keep it on a link
    seen only when focused. On a tablet the trail starts with SoDeck where no level is above, so it has two parts at
    most. */}}
 {{define "bar"}}<header class="bar"><div class="in">
-<div class="lead"><a class="home phone" href="/" title="Favorites · ⌥⇧H" aria-label="Favorites" aria-keyshortcuts="Alt+Shift+H">{{template "mark" "bar"}}</a>{{with .Up}}<a class="icon desk up" href="{{.}}" title="{{or $.UpLabel "Up"}} · Esc" aria-label="{{or $.UpLabel "Up a level"}}" aria-keyshortcuts="Escape">{{icon "back"}}</a>{{end}}<h1>{{if not .Parent}}<a class="brand phone wide" href="/" tabindex="-1" title="Favorites · ⌥⇧H">SoDeck</a><span class="sep phone wide">&nbsp;›</span>{{end}}{{with .Parent}}<a class="parent wide up" href="{{$.Up}}">{{.}}</a><span class="sep wide">&nbsp;›</span>{{end}}<span class="title">{{.Title}}</span>{{with .Count}}<span class="count">{{num .}}</span>{{end}}{{with .Of}}<span class="count">{{.}}</span>{{end}}</h1></div>
+<div class="lead"><a class="home phone" href="/" title="Favorites · ⌃⌥H" aria-label="Favorites">{{template "mark" "bar"}}</a>{{with .Up}}<a class="icon desk up" href="{{.}}" title="{{or $.UpLabel "Up"}} · Esc" aria-label="{{or $.UpLabel "Up a level"}}" aria-keyshortcuts="Escape">{{icon "back"}}</a>{{end}}<h1>{{if not .Parent}}<a class="brand phone wide" href="/" tabindex="-1" title="Favorites · ⌃⌥H">SoDeck</a><span class="sep phone wide">&nbsp;›</span>{{end}}{{with .Parent}}<a class="parent wide up" href="{{or $.Above $.Up}}">{{.}}</a><span class="sep wide">&nbsp;›</span>{{end}}<span class="title">{{.Title}}</span>{{with .Count}}<span class="count">{{num .}}</span>{{end}}{{with .Of}}<span class="count">{{.}}</span>{{end}}</h1></div>
 <div class="actions">
-{{if or .Library .Scanning}}<form class="desk" method="post" action="/library/scan"><input type="hidden" name="back" value="{{.Here}}"><button class="icon{{if .Scanning}} spin{{end}}" title="{{if .Scanning}}Scanning for new content…{{else}}Scan for new content{{end}}" aria-label="Scan for new content"{{if .Scanning}} disabled{{end}}>{{icon "refresh"}}</button></form>
-{{end}}{{if and .Entries (eq .Page "browse")}}<div class="capsule">{{if and .HasTracks (not .Fav)}}<button class="icon" form="play" accesskey="p" title="Play all · ⌃⌥P" aria-label="Play all">{{icon "playlist-play"}}</button>{{end}}{{if .Sorts}}<button class="icon desk" popovertarget="order" aria-haspopup="dialog" title="Sort" aria-label="Sort">{{icon "sort"}}</button>{{end}}<button class="icon phone" popovertarget="order" aria-haspopup="dialog" title="View{{if .Sorts}} and sort{{end}}" aria-label="View{{if .Sorts}} and sort{{end}}">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button><button class="icon desk" form="view" accesskey="v" title="{{if .Tiles}}List{{else}}Tiles{{end}} · ⌃⌥V" aria-label="Show as {{if .Tiles}}a list{{else}}tiles{{end}}">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button></div>
+{{if eq .Page "browse"}}{{with .NearSource -1}}<a class="shortcut" href="{{.}}" accesskey="j" tabindex="-1">Previous source</a>{{end}}{{with .NearSource 1}}<a class="shortcut" href="{{.}}" accesskey="k" tabindex="-1">Next source</a>{{end}}{{end}}{{if or .Library .Scanning}}<form class="desk" method="post" action="/library/scan"><input type="hidden" name="back" value="{{.Here}}"><button class="icon{{if .Scanning}} spin{{end}}" title="{{if .Scanning}}Scanning for new content…{{else}}Scan for new content{{end}}" aria-label="Scan for new content"{{if .Scanning}} disabled{{end}}>{{icon "refresh"}}</button></form>
+{{end}}{{if and .Entries (eq .Page "browse")}}<div class="capsule">{{if and .HasTracks (not .Fav)}}<button class="icon" form="play" accesskey="p" title="Play all · ⌃⌥P" aria-label="Play all">{{icon "playlist-play"}}</button>{{end}}{{if .Sorts}}<button class="icon desk" popovertarget="order" aria-haspopup="dialog" title="Sort · ⌥⇧S" aria-label="Sort" aria-keyshortcuts="Alt+Shift+S">{{icon "sort"}}</button>{{end}}<button class="icon phone" popovertarget="order" aria-haspopup="dialog" title="View{{if .Sorts}} and sort{{end}} · ⌥⇧S" aria-label="View{{if .Sorts}} and sort{{end}}" aria-keyshortcuts="Alt+Shift+S">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button><button class="icon desk" form="view" accesskey="v" title="{{if .Tiles}}List{{else}}Tiles{{end}} · ⌃⌥V" aria-label="Show as {{if .Tiles}}a list{{else}}tiles{{end}}">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button></div>
 <form id="view" method="post" action="/view" hidden><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="kind" value="{{.Kind}}"></form>
 {{end}}{{if and (eq .Page "queue") .Entries}}<button class="pill" popovertarget="clear" aria-haspopup="dialog">Clear</button>
 {{end}}{{if and .Move (eq .Page "now")}}<button class="icon" popovertarget="move" aria-haspopup="dialog" title="Move to… · ⌥⇧M" aria-label="Move to…" aria-keyshortcuts="Alt+Shift+M"{{if or .Now.Failed (le .Now.Index 0)}} hidden{{end}}>{{icon "swap"}}</button>
-{{end}}{{if and .HasRoom .Rooms (ne .Page "settings")}}<button class="pill where phone" popovertarget="rooms" aria-haspopup="dialog" title="Rooms · ⌥⇧R" aria-keyshortcuts="Alt+Shift+R">{{range .Rooms}}{{if eq .ID $.Group.ID}}{{icon .Icon}}{{end}}{{end}}<span class="rn">{{.Now.Room}}</span></button>
+{{end}}{{if and .HasRoom .Rooms (ne .Page "settings")}}<button class="pill where phone" popovertarget="rooms" aria-haspopup="dialog" title="Rooms">{{range .Rooms}}{{if eq .ID $.Group.ID}}{{icon .Icon}}{{end}}{{end}}<span class="rn">{{.Now.Room}}</span></button>
 {{end}}{{if eq .Page "browse"}}<a class="icon phone" href="{{.SettingsLink}}" accesskey="," title="Settings · ⌃⌥," aria-label="Settings">{{icon "settings"}}</a>{{else if eq .Page "settings"}}<a class="icon phone up" href="{{or .Up "/"}}" accesskey="," title="Close Settings · ⌃⌥," aria-label="Close Settings">{{icon "close"}}</a>{{else}}<a class="icon phone up" href="{{or .Up "/"}}" title="Close · Esc" aria-label="Close" aria-keyshortcuts="Escape">{{icon "close"}}</a><a class="phone shortcut" href="{{.SettingsLink}}" accesskey="," tabindex="-1">Settings</a>{{end}}
 </div>
 {{if and .Sources (eq .Page "browse")}}<nav class="chips phone" aria-label="Sources">
@@ -153,7 +151,7 @@
 {{/* Before a room that plays joins the group: a panel over the page, without a script too (open as it comes); Cancel
    closes it, Group sends the answer. */}}
 {{define "ask"}}{{with .Ask}}<dialog class="pop ask confirm" open aria-labelledby="ask-title">
-<div class="pop-head"><h2 id="ask-title" tabindex="-1" autofocus>Group {{.Name}}?</h2><form method="dialog"><button class="close" title="Close · Esc" aria-label="Close">{{icon "close"}}</button></form></div>
+<div class="pop-head"><h2 id="ask-title" tabindex="-1" autofocus>Group {{.Name}}?</h2><form method="dialog"><button class="close" title="Close · Esc" aria-label="Close" aria-keyshortcuts="Escape">{{icon "close"}}</button></form></div>
 <p class="meta">{{.Name}} is playing something else. It will stop that and play along with {{.Group}}.</p>
 <div class="inline end"><form method="dialog"><button class="pill">Cancel</button></form><form method="post" action="/group"><input type="hidden" name="back" value="{{$.Here}}"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="with" value="{{.With}}"><input type="hidden" name="room" value="{{$.RoomID}}"><input type="hidden" name="sure" value="1"><input type="hidden" name="do" value="join">{{if .Pop}}<input type="hidden" name="pop" value="1">{{end}}<button class="pill primary">Group</button></form></div>
 </dialog>

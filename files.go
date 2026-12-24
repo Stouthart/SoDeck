@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -228,8 +229,6 @@ var (
 	fileSlots = make(chan struct{}, fileStreams) // a place for each file being handed out
 )
 
-// file hands out a file of this machine's shared folders, by an address Deck itself made (fileLinks): whole or from
-// a place in it, as a player asks. A link that leads out of its folder, as over a link in it, isn't followed (root).
 // roomQuality is the quality, in Qobuz's numbers, a room on its own gets a service's track in: by the highest sample
 // rate its output takes as it is (X-Deck-Rate, in Hz), up to 24-bit 192 kHz above 96 kHz, else up to 24-bit 96 kHz;
 // the number itself where an older SoPlay names it (X-Deck-Quality); "" for neither, the service's own.
@@ -243,6 +242,8 @@ func roomQuality(h http.Header) string {
 	return h.Get("X-Deck-Quality")
 }
 
+// file hands out a file of this machine's shared folders, by an address Deck itself made (fileLinks): whole or from
+// a place in it, as a player asks. A link that leads out of its folder, as over a link in it, isn't followed (root).
 // At most fileStreams at once (503 past them), each let go once the player has taken nothing for fileIdle. A
 // service's track is sent on to the address the service gives for it (stream), in the quality the room asks
 // (roomQuality, inQuality), else in the service's own.
@@ -277,7 +278,9 @@ func (w *web) file(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
-	f, err := root.Open(rel)
+	// Not waiting at the open: a pipe made to look like a song, on a share others can write to, would hold a place in
+	// fileSlots for good. The file it is must be a file, which a plain file opened so reads as ever.
+	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		http.NotFound(rw, r)
 		return

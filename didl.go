@@ -181,7 +181,14 @@ func khz(hz int) string {
 
 // join joins the parts that aren't empty.
 func join(sep string, parts ...string) string {
+	n := 0
+	for _, p := range parts {
+		if p != "" {
+			n += len(p) + len(sep)
+		}
+	}
 	var b strings.Builder
+	b.Grow(n) // once, not at each part
 	for _, p := range parts {
 		if p == "" {
 			continue
@@ -209,6 +216,7 @@ type entry struct {
 	Any                      bool
 	Fav                      *favorite
 	Track, Disc              int // its number on its album and its disc's, from the file's tags; 0 for none
+	At                       int // the place in its level of a track to play, what can't play counted too (addPlayable)
 }
 
 // favorite is what plays a Sonos favorite: its URI and description. A shortcut, to a page in a music service, has
@@ -218,11 +226,20 @@ type favorite struct{ URI, Meta string }
 // whole: the favorite is an album or a playlist by its description (its class), whatever its link: a music library's
 // playlist file (x-file-cifs://…/name.m3u) too, which a speaker given it to play steps through with its queue empty.
 func (f favorite) whole() bool {
-	_, c, ok := strings.Cut(f.Meta, "<upnp:class>")
+	c := f.class()
+	return strings.HasPrefix(c, "object.container.album") || strings.HasPrefix(c, "object.container.playlistContainer")
+}
+
+// song: the favorite is a single track by its description, not a station.
+func (f favorite) song() bool {
+	return strings.HasPrefix(f.class(), "object.item.audioItem.musicTrack")
+}
+
+// class is what the favorite is, by its description; "" when it doesn't say.
+func (f favorite) class() string {
+	_, c, _ := strings.Cut(f.Meta, "<upnp:class>")
 	c, _, _ = strings.Cut(c, "<")
-	c = strings.TrimSpace(c)
-	return ok && (strings.HasPrefix(c, "object.container.album") ||
-		strings.HasPrefix(c, "object.container.playlistContainer"))
+	return strings.TrimSpace(c)
 }
 
 // A favorite plays its own URI, not another resource its saved metadata may also name.
@@ -450,7 +467,9 @@ func parseDIDL(doc string, check func(string) string) []entry {
 				if s := fileTitle(e.Title, addr); s != e.Title {
 					e.File, e.Title = e.Title, s
 				}
-				out = append(out, e)
+				if out = append(out, e); len(out) == pageSize { // no Browse asks for more
+					return out
+				}
 			}
 		case xml.StartElement:
 			switch name := t.Name.Local; name {
@@ -556,18 +575,20 @@ func text(d *xmlDoc) string {
 	return s
 }
 
-// maxLabel is the most of a title, an artist or an album kept: no real one is a tenth of it.
+// maxLabel is the most of a title, an artist, an album or a device's name kept: no real one is a tenth of it.
 const maxLabel = 1 << 10
 
 // label is text cut to maxLabel, at a character's start: what a page shows, and the trail remembers.
-func label(d *xmlDoc) string {
-	s := text(d)
+func label(d *xmlDoc) string { return short(text(d)) }
+
+// short is s cut to maxLabel, with none of the rest kept in memory.
+func short(s string) string {
 	if len(s) > maxLabel {
 		i := maxLabel
 		for !utf8.RuneStart(s[i]) {
 			i--
 		}
-		s = s[:i]
+		s = strings.Clone(s[:i])
 	}
 	return s
 }
@@ -628,7 +649,9 @@ func parseFavorites(doc, control string, known func(host string) bool) []entry {
 				}
 				e.Thumb = e.Art
 				e.Fav = &favorite{URI: uri, Meta: meta}
-				out = append(out, e)
+				if out = append(out, e); len(out) == pageSize {
+					return out
+				}
 			}
 		case xml.StartElement:
 			switch t.Name.Local {

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"slices"
 	"strings"
@@ -105,6 +108,56 @@ func TestTopology(t *testing.T) {
 	}
 }
 
+// TestTopologyLimits: what a household tells is kept within bounds: a long room name is cut, a player whose id is no
+// real one is left out, and a household of more rooms than Sonos takes isn't read at all.
+func TestTopologyLimits(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	house := func(n int, id, name string) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, `<ZoneGroup Coordinator="%[1]s%[2]d" ID="%[1]s%[2]d:1"><ZoneGroupMember UUID="%[1]s%[2]d" `+
+				`Location="http://192.168.8.217:1400/x.xml" ZoneName="%[3]s"/></ZoneGroup>`, id, i, name)
+		}
+		return "<ZoneGroupState><ZoneGroups>" + b.String() + "</ZoneGroups></ZoneGroupState>"
+	}
+	topo, err := parseTopology(house(1, "RINCON_", strings.Repeat("N", 60<<10)))
+	if err != nil || len(topo.Rooms) != 1 || len(topo.Rooms[0].Name) != maxLabel || len(topo.Groups[0].Name) != maxLabel {
+		t.Errorf("a long name: %d rooms, %v", len(topo.Rooms), err)
+	}
+	if topo, _ = parseTopology(house(1, strings.Repeat("R", maxRoomID), "Kitchen")); len(topo.Rooms) != 0 {
+		t.Errorf("a long id: %d rooms", len(topo.Rooms))
+	}
+	if topo, err = parseTopology(house(maxDevices, "RINCON_", "Room")); err != nil || len(topo.Rooms) != maxDevices {
+		t.Errorf("a full household: %d rooms, %v", len(topo.Rooms), err)
+	}
+	if topo, err = parseTopology(house(600, "RINCON_", "Room")); err == nil {
+		t.Errorf("a household of endless rooms: %d rooms", len(topo.Rooms))
+	}
+}
+
+// TestDeviceNames: a server's or a player's own name and model are cut as any label.
+func TestDeviceNames(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	long := strings.Repeat("N", 200<<10)
+	tag := "displayName"
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		io.WriteString(rw, `<root><device><`+tag+`>`+long+`</`+tag+`><UDN>uuid:x</UDN><serviceList><service>`+
+			`<serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType><controlURL>/c</controlURL>`+
+			`</service></serviceList></device></root>`)
+	}))
+	defer srv.Close()
+	host := srv.Listener.Addr().String()
+	for _, tag = range []string{"displayName", "modelName"} {
+		if m, err := readModel(t.Context(), host); err != nil || len(m) != maxLabel {
+			t.Errorf("a player's %s: %d bytes, %v", tag, len(m), err)
+		}
+	}
+	tag = "friendlyName"
+	if dv, ok, err := readDevice(t.Context(), srv.URL+"/d.xml"); err != nil || !ok || len(dv.Name) != maxLabel {
+		t.Errorf("a server's name: %d bytes, %v, %v", len(dv.Name), ok, err)
+	}
+}
+
 // TestDIDL reads a server's page: the cover for a tile and the largest, the format and length, and links on the
 // server alone, at any of its ports.
 func TestDIDL(t *testing.T) {
@@ -142,6 +195,21 @@ func TestDIDL(t *testing.T) {
 	}
 	if other.Playable() || other.Art != "" || other.Detail() != "MP3" {
 		t.Errorf("another host's track %+v", other)
+	}
+}
+
+// TestEndlessPage: a page holds no more than the most a Browse asks for, whatever comes.
+func TestEndlessPage(t *testing.T) {
+	items := func(n int) string {
+		return "<DIDL-Lite>" + strings.Repeat(`<item id="1"><res>http://192.168.8.2:9790/a.flac</res></item>`, n) + "</DIDL-Lite>"
+	}
+	for n, want := range map[int]int{3: 3, pageSize: pageSize, 5000: pageSize} {
+		if es := parseDIDL(items(n), onHost("192.168.8.2")); len(es) != want {
+			t.Errorf("%d items sent: %d entries, want %d", n, len(es), want)
+		}
+		if es := parseFavorites(items(n), "http://192.168.8.217:1400/c", func(string) bool { return true }); len(es) != want {
+			t.Errorf("%d favorites sent: %d entries, want %d", n, len(es), want)
+		}
 	}
 }
 
@@ -241,7 +309,8 @@ func TestSSDP(t *testing.T) {
 }
 
 func TestTimes(t *testing.T) {
-	for in, want := range map[string]int{"0:05:40.000": 340, "1:02:03": 3723, "NOT_IMPLEMENTED": 0, "0:61:00": 0, "": 0} {
+	for in, want := range map[string]int{"0:05:40.000": 340, "1:02:03": 3723, "NOT_IMPLEMENTED": 0, "0:61:00": 0, "": 0,
+		"5:40": 0, "1:0:05:40": 0, "0:05:": 0} {
 		if got := seconds(in); got != want {
 			t.Errorf("seconds(%q) = %d, want %d", in, got, want)
 		}

@@ -121,9 +121,9 @@ type groupRead struct {
 // watcher asks one room what plays while pages follow it, and tells them when that changes.
 type watcher struct {
 	room string
-	subs map[chan []byte]bool // the pages following, each true once it was sent a state
-	was  liveState            // the last state sent, to tell a change from playing on
-	at   time.Time            // when it was read; zero till one is sent
+	subs map[chan []byte]time.Time // the pages following, each with when its own reading began; zero once it was sent a state
+	was  liveState                 // the last state sent, to tell a change from playing on
+	at   time.Time                 // when it was read; zero till one is sent
 	kick chan struct{}
 	// nudge has it read a moment later: the speaker told of a change (heard) at heardAt, the burst's first, which asked
 	// for pause, the longest of the burst's (under l.mu).
@@ -133,13 +133,15 @@ type watcher struct {
 	// readAt is when the last read began, and asked when the read to come was asked for: a read of the group begun
 	// since, another watcher's, answers it (shared). Only run uses them.
 	readAt, asked time.Time
-	// latest is the last state read, sent or not (a track playing on isn't), and when: a page that starts following
-	// gets it, its place moved on since (under l.mu).
-	latest     liveState
-	latestAt   time.Time
-	latestNow  nowPlaying // the same as the reader gave it, for a page that starts without waiting (known)
-	latestFor  [2]string  // the group it was read from, its id and host: none when the room wasn't in the household
-	latestLone bool       // and that group is a room on its own (SoPlay), whose player tells of fewer changes
+	// latest is the last state read, sent or not (a track playing on isn't), and when; latestBegan is when that read
+	// began, which is how new it is: a page that starts following gets it where its own reading began before that, its
+	// place moved on since. Zero: a change came while it was read, or a page found it otherwise (under l.mu).
+	latest      liveState
+	latestAt    time.Time
+	latestBegan time.Time
+	latestNow   nowPlaying // the same as the reader gave it, for a page that starts without waiting (known)
+	latestFor   [2]string  // the group it was read from, its id and host: none when the room wasn't in the household
+	latestLone  bool       // and that group is a room on its own (SoPlay), whose player tells of fewer changes
 	// evented: the room's player tells of its changes, so it isn't polled, and its latest stands however old (under
 	// l.mu; written by run alone).
 	evented bool
@@ -168,22 +170,25 @@ type watcher struct {
 	later int
 }
 
-// follow adds a page to room's followers, with the room's state as it is now if one was read after since (the page's
-// own reading, which a reading before it would only set back): the latest, its place moved on by the time since while
+// follow adds a page to room's followers, with the room's state as it is now if its read began after since (the page's
+// own reading, which one begun before it would only set back): the latest, its place moved on by the time since while
 // it plays (not the last one sent, which can be a track's start, minutes before); the returned function lets it go.
 func (l *live) follow(room string, since time.Time) (<-chan []byte, func()) {
 	ch := make(chan []byte, 1)
 	l.mu.Lock()
 	w, ok := l.watchers[room]
 	if !ok {
-		w = &watcher{room: room, subs: map[chan []byte]bool{}, kick: make(chan struct{}, 1),
+		w = &watcher{room: room, subs: map[chan []byte]time.Time{}, kick: make(chan struct{}, 1),
 			nudge: make(chan struct{}, 1)}
 		l.watchers[room] = w
 		go l.run(w)
 	}
-	w.subs[ch] = w.latestAt.After(since) // false: it waits for the next reading, sent to it whatever it is (poll)
+	fresh := w.latestBegan.After(since)
+	if w.subs[ch] = since; fresh { // else it waits for the next reading begun after its own, whatever it is (poll)
+		w.subs[ch] = time.Time{}
+	}
 	switch {
-	case w.subs[ch]:
+	case fresh:
 		s := w.latest
 		if s.Playing && !s.Starting { // a track still being opened hasn't moved, as poll counts it
 			since := time.Since(w.latestAt)
@@ -234,6 +239,11 @@ func moveOnMs(ms, length int, since time.Duration) int {
 func (l *live) known(id string, g room) (nowPlaying, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.last(id, g)
+}
+
+// last is known, under l.mu.
+func (l *live) last(id string, g room) (nowPlaying, bool) {
 	w := l.watchers[id]
 	if w == nil || w.latestFor != [2]string{g.ID, g.Host} || w.latest.Failed ||
 		!w.evented && time.Since(w.latestAt) > liveFresh {
@@ -246,6 +256,55 @@ func (l *live) known(id string, g room) (nowPlaying, bool) {
 		n.Elapsed, n.Ms = moveOn(n.Elapsed, n.Length, since), moveOnMs(n.Ms, n.Length, since)
 	}
 	return n, true
+}
+
+// seen: a page has just read room id itself (n; full: as its stream does, readNow). Where that is what its watcher has,
+// its place but for the drift, and the room's player tells of its changes, and told of none since, the watcher's latest
+// is as new as n, so the page that follows gets it, with no read of the watcher's own (follow). A page that isn't full
+// asked no play mode, sleep timer or service's format, and shows none of them: the watcher's stand. Where the page found
+// something else, that latest is no page's to start from, and the next read keeps nothing (stale).
+func (l *live) seen(id string, g room, n nowPlaying, full bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	k, ok := l.last(id, g)
+	if !ok || n.Failed {
+		return
+	}
+	w, got, has, d := l.watchers[id], stateOf(n), stateOf(k), n.Elapsed-k.Elapsed
+	got.Elapsed, got.Ms = has.Elapsed, has.Ms
+	if !full {
+		got.HasMode, got.Shuffle, got.Repeat, got.Sleep = has.HasMode, has.Shuffle, has.Repeat, has.Sleep
+		got.Format, got.Lossless = has.Format, has.Lossless
+	}
+	switch same := got == has && d <= liveDrift && d >= -liveDrift; {
+	case !same:
+		w.stale()
+	case same && w.evented && w.heardAt.IsZero() && w.kicks == w.told:
+		w.latest.Elapsed, w.latest.Ms, w.latestNow.Elapsed, w.latestNow.Ms = k.Elapsed, k.Ms, k.Elapsed, k.Ms
+		w.latestAt = time.Now()
+		w.latestBegan = w.latestAt
+	}
+}
+
+// timed: Room settings has just read room id's sleep timer, minutes to go; as seen, where its watcher has another.
+func (l *live) timed(id string, minutes int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if w := l.watchers[id]; w != nil && w.latest.Sleep != minutes {
+		w.stale()
+	}
+}
+
+// stale: a page found w's room otherwise than latest has it, with no word of a change. No page starts from it, nor from
+// a read under way, and the next asks the play mode, the buttons and the sleep timer too, which w keeps for a while
+// (slow). That one comes at once: a page may wait for the read under way, and no event tells of this. Under l.mu.
+func (w *watcher) stale() {
+	w.kicks++
+	w.latestBegan = time.Time{}
+	select {
+	case w.nudge <- struct{}{}:
+	default:
+	}
 }
 
 // heard: the player at host told of a change (events.go). Each room read from it is read pause later (settle), to
@@ -362,8 +421,8 @@ func (l *live) run(w *watcher) {
 			w.asked = l.settle(w)
 		}
 		evented := l.evented(w)
-		read = due(w, ticked, evented, time.Now())
 		l.mu.Lock()
+		read = due(w, ticked, evented, time.Now())
 		w.evented, w.pause, w.heardAt = evented, 0, time.Time{}
 		if len(w.subs) == 0 {
 			delete(l.watchers, w.room)
@@ -379,8 +438,14 @@ func (l *live) run(w *watcher) {
 // at the interval, a room that isn't evented, and an evented one for what's still to come (later), or once its last
 // read or its queue's counter is eventSafe old, as an event lost on the way would leave it stale till the next: each
 // on its own, as a read for an event asks no counter. (An evented room's last read found its group, so it asked the
-// counter if it was due: queueAt is set.) A counter that couldn't be read is asked once more at the next look.
+// counter if it was due: queueAt is set.) A counter that couldn't be read is asked once more at the next look. Nor does
+// a page that still waits for its first state wait longer than the interval. Under l.mu.
 func due(w *watcher, ticked, evented bool, now time.Time) bool { // a track being opened too (stillOpening)
+	for _, since := range w.subs {
+		if !since.IsZero() {
+			return true
+		}
+	}
 	return !ticked || !evented || stillOpening(w) || w.later > 0 && w.later <= laterReads || w.queueAgain ||
 		now.Sub(w.readAt) >= eventSafe || now.Sub(w.queueAt) >= eventSafe
 }
@@ -534,6 +599,7 @@ func (l *live) poll(w *watcher) {
 	l.mu.Unlock()
 	again := w.queueAgain // this read is the one more ask after a failed one
 	w.queueAgain = false
+	began := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), lanDeadline)
 	defer cancel()
 	snap := l.h.snapshot(ctx, pageWait)
@@ -561,6 +627,7 @@ func (l *live) poll(w *watcher) {
 			wg.Go(func() { rev, revErr = queueRev(ctx, g) })
 		}
 		n := l.shared(from, w.asked, func() nowPlaying { return readNow(ctx, g, snap.Names, snap.Models[g.ID], true, &w.kept) })
+		began = n.began // maybe another watcher's read
 		wg.Wait()
 		switch {
 		case queue && revErr == nil:
@@ -597,7 +664,10 @@ func (l *live) poll(w *watcher) {
 	now := time.Now()
 	l.mu.Lock()
 	repointed := from[1] != w.latestFor[1]
-	w.latest, w.latestAt, w.latestNow, w.latestFor, w.latestLone = s, now, read, from, lone
+	if w.kicks != kicks {
+		began = time.Time{} // a change came meanwhile: the next read answers it, and the pages that wait
+	}
+	w.latest, w.latestAt, w.latestBegan, w.latestNow, w.latestFor, w.latestLone = s, now, began, read, from, lone
 	l.mu.Unlock()
 	if repointed {
 		l.told()
@@ -612,8 +682,8 @@ func (l *live) poll(w *watcher) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	waiting := false // a page that joined after a reading older than its own (follow): this one is its first
-	for _, has := range w.subs {
-		waiting = waiting || !has
+	for _, since := range w.subs {
+		waiting = waiting || !since.IsZero() && began.After(since)
 	}
 	if told && !waiting {
 		return
@@ -625,16 +695,16 @@ func (l *live) poll(w *watcher) {
 	if !told {
 		w.was, w.at, w.told = s, now, kicks
 	}
-	for ch, has := range w.subs {
-		if told && has {
-			continue // a page that has it: nothing new
+	for ch, since := range w.subs {
+		if told && since.IsZero() || !since.IsZero() && !began.After(since) {
+			continue // a page that has it: nothing new; or one whose own reading is newer: it waits for the next
 		}
 		select { // the newest only: one a page hasn't taken yet gives way
 		case <-ch:
 		default:
 		}
 		ch <- b
-		w.subs[ch] = true
+		w.subs[ch] = time.Time{}
 	}
 }
 
@@ -652,6 +722,7 @@ func (l *live) shared(from [2]string, asked time.Time, read func() nowPlaying) n
 	l.mu.Unlock()
 	defer close(r.done)
 	r.n = read()
+	r.n.began = r.began
 	l.mu.Lock()
 	if l.reading[from] == r {
 		delete(l.reading, from)
