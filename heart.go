@@ -457,33 +457,80 @@ func (h *household) favState(ctx context.Context, fav *server, p playing) (heart
 }
 
 // services are the music services' names by number, as the speakers list them (ListAvailableServices), for a
-// station favorite's line: read once, and again for a number not on the list, a minute apart at most.
+// station favorite's line and Now Playing's source: read once, and again for a number not on the list, a minute
+// apart at most. One read at a time, the lock not held across it: a slow speaker keeps no one from the names known.
 type services struct {
-	mu    sync.Mutex
-	names map[string]string
-	next  time.Time
+	mu      sync.Mutex
+	names   map[string]string
+	next    time.Time
+	asking  chan struct{} // closed as the read under way ends; nil while none is
+	learned func()        // told when a read brought the list: the pages that show a source read again (newWeb)
 }
 
-// serviceName is service sid's name, asked of the player at host when it isn't known yet; "" when unknown.
+// serviceName is service sid's name, asked of the player at host when it isn't known yet, or waited for when it's
+// being asked; "" when unknown.
 func (h *household) serviceName(ctx context.Context, host, sid string) string {
 	if sid == "" {
 		return ""
 	}
 	s := &h.svc
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if name, ok := s.names[sid]; ok || time.Now().Before(s.next) {
+	for {
+		s.mu.Lock()
+		if name, ok := s.names[sid]; ok || time.Now().Before(s.next) {
+			s.mu.Unlock()
+			return name
+		}
+		if busy := s.asking; busy != nil {
+			s.mu.Unlock()
+			select {
+			case <-busy: // its answer, or its read let go: then this one asks
+				continue
+			case <-ctx.Done():
+				return ""
+			}
+		}
+		done := make(chan struct{})
+		s.asking = done
+		s.mu.Unlock()
+		out, err := soap(ctx, "http://"+host+"/MusicServices/Control", "MusicServices", "ListAvailableServices", "",
+			"AvailableServiceDescriptorList")
+		s.mu.Lock()
+		if err == nil {
+			s.names = serviceNames(out[0])
+		}
+		if ctx.Err() == nil { // a read let go learned nothing: the next one asks
+			s.next = time.Now().Add(time.Minute)
+		}
+		s.asking = nil
+		close(done)
+		name, learned := s.names[sid], s.learned
+		s.mu.Unlock()
+		if err == nil && learned != nil {
+			learned()
+		}
 		return name
 	}
-	out, err := soap(ctx, "http://"+host+"/MusicServices/Control", "MusicServices", "ListAvailableServices", "",
-		"AvailableServiceDescriptorList")
-	if err == nil {
-		s.names = serviceNames(out[0])
+}
+
+// knownServiceName is service sid's name as known now, never waited for: one not known yet is asked of the player
+// at host aside (serviceName), and the pages read again when it comes (services.learned); "" meanwhile.
+func (h *household) knownServiceName(host, sid string) string {
+	if sid == "" {
+		return ""
 	}
-	if ctx.Err() == nil { // a read let go learned nothing: the next one asks
-		s.next = time.Now().Add(time.Minute)
+	s := &h.svc
+	s.mu.Lock()
+	name, ok := s.names[sid]
+	due := !ok && !time.Now().Before(s.next) && s.asking == nil
+	s.mu.Unlock()
+	if due {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), lanDeadline)
+			defer cancel()
+			h.serviceName(ctx, host, sid)
+		}()
 	}
-	return s.names[sid]
+	return name
 }
 
 // serviceNames reads a speaker's list of services: <Service Id="31" Name="Qobuz" …>, by their numbers.

@@ -189,6 +189,11 @@
     const by = [s.by, s.album].filter(Boolean).join(" · ");
     text(".dock .meta", by);
     each(".now-page .by", e => { e.textContent = by; e.hidden = !by; });
+    each(".now-page .badge", e => { // the source's tile on the cover: its icon, or a server's logo over it
+      e.hidden = !s.badge && !s.badgeArt;
+      e.dataset.badge = s.badge;
+      cover(e, s.badgeArt);
+    });
     each(".now-page .src", e => {
       // The source and the format (green when lossless), with a dot between the two; in the format's place, in the
       // warning color, that a room on a phone couldn't play its track.

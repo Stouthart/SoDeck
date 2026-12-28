@@ -622,8 +622,9 @@ func onLibrary(control string) func(string) string {
 }
 
 // parseFavorites reads the Sonos favorites (FV:2) from the player at control: each by its title, with its service
-// ("90s90s Radio") where the artist goes. The cover is the favorite's, on the player or on a device known has
-// (a server's track, a library track saved on another player); else the player's copy for the favorite's link.
+// ("90s90s Radio") where the artist goes. The cover is the favorite's, on the player, on a device known has (a
+// server's track, a library track saved on another player) or on a music service's image servers (internetHosts);
+// else the player's copy for the favorite's link.
 func parseFavorites(doc, control string, known func(host string) bool) []entry {
 	base, err := url.Parse(control)
 	if err != nil || strings.TrimSpace(doc) == "" {
@@ -676,6 +677,8 @@ func parseFavorites(doc, control string, known func(host string) bool) []entry {
 				if u := onDevice(base, raw); u != "" {
 					e.Art = u
 				} else if u, err := url.Parse(raw); err == nil && u.Scheme == "http" && known(u.Host) {
+					e.Art = u.String()
+				} else if u, ok := internetURL(raw); ok {
 					e.Art = u.String()
 				}
 			}

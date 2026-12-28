@@ -1,8 +1,14 @@
-<!-- 5.4 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 5.5 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 5.5 - December 2026
+
+- **Covers for Spotify and Qobuz favorites:** a favorite from Spotify or Qobuz, an album and a playlist too, shows its cover in Favorites, from the service's image servers, as the service's own pages do.
+- **The source on the cover:** Now Playing has the sidebar's icon for where the music comes from on the cover's bottom right corner: Spotify's, Qobuz's, the music library's, or a music server's own logo, its folder for one without a logo. The TV, line-in, AirPlay and radio have none; the line under the title names them, as it does every source.
+- **Music services by name:** the line under the title names the service a track comes from, as your Sonos speakers list it: Qobuz, and others such as Apple Music or TIDAL.
 
 ## 5.4 - December 2026
 

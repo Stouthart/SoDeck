@@ -127,6 +127,11 @@
 
 {{define "cover"}}<span class="art">{{icon "music"}}{{with .}}<img src="{{art .}}" alt="" decoding="async">{{end}}</span>{{end}}
 
+{{/* A cover's source, as a tile on it, the sidebar's: Spotify's or Qobuz's icon, the music library's, a music server's
+   logo or its folder; none for the rest (badgeOf). All the icons are there, the one for the source shown, so the script
+   shows another as the source changes. */}}
+{{define "badge"}}<span class="badge" data-badge="{{.Badge}}"{{if not (or .Badge .BadgeArt)}} hidden{{end}}><span data-i="spotify">{{icon "spotify"}}</span><span data-i="qobuz">{{icon "qobuz"}}</span><span data-i="library">{{icon "library"}}</span><span data-i="folder">{{icon "folder"}}</span>{{with .BadgeArt}}<img src="{{art .}}" alt="">{{end}}</span>{{end}}
+
 {{/* The rooms as a panel over the page (the browser's own popover, no script): from the room's pill in the header
    (where), on every page but Settings (Room settings has it). A tap outside it or Escape closes it; a room chosen comes back to this page. */}}
 {{define "rooms-panel"}}{{if .Rooms}}<div class="pop" id="rooms" popover role="dialog" aria-labelledby="rooms-title"{{if .Pop}} data-open{{end}}>

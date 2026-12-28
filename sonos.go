@@ -258,6 +258,10 @@ type nowPlaying struct {
 	Album           string
 	Cover           string // a device URL, through /art
 	Source, Format  string
+	Badge           string // the source's icon on the cover: an icon's name, or "" for none (badgeOf, household.source)
+	BadgeArt        string // in its place, a music server's own logo: a device URL, through /art
+	sid             string // a music service's number, which the household names (household.source)
+	server          string // a music server's address, "ip:port", whose name and logo it has (household.source)
 	Lossless        bool
 	Output          string // a room on its own: what its output does with what plays (loneOutput)
 	OutputWarn      bool   // and that it resamples
@@ -526,7 +530,13 @@ func readNow(ctx context.Context, g room, names map[string]string, model string,
 	case st.URI != "":
 		now.Cover = cover(g, st.Art, st.URI, names)
 	}
-	now.Source = sourceName(kind, uri, names)
+	now.Source, now.Badge = sourceName(kind, uri, names), badgeOf(kind)
+	switch kind {
+	case srcServer:
+		now.server = hostOf(uri)
+	case srcOther:
+		now.sid = serviceID(link)
+	}
 	if now.Source == now.Title {
 		now.Source = ""
 	}
@@ -746,4 +756,63 @@ func sourceName(kind source, uri string, names map[string]string) string {
 		return names[ipOf(hostOf(uri))]
 	}
 	return ""
+}
+
+// badgeOf is the icon on the cover for a source of kind, the sidebar's for it: Spotify's, the music library's, a
+// music server's (its own logo in its place, where it has one: household.source); "" for one the sidebar doesn't
+// list, as the TV, line-in, AirPlay and radio. A service's other tracks (Qobuz's) are named by household.source.
+func badgeOf(kind source) string {
+	switch kind {
+	case srcSpotify:
+		return "spotify"
+	case srcLibrary:
+		return "library"
+	case srcServer:
+		return "folder"
+	}
+	return ""
+}
+
+// source names what n plays from where readNow couldn't: a music server's track by its server, at its address and
+// port, else the last one at its address (as snapshot.Names has it), its name and its logo, where it has one, for
+// its folder; a music service's track by the service's name, as the household's player lists it (not a room on its
+// own's: it has none), with the service's icon where Deck reaches it (Qobuz). A name not known yet is asked aside
+// (knownServiceName): the read goes on without it, and the pages read again once it comes.
+func (h *household) source(n *nowPlaying, snap snapshot) {
+	if n.server != "" {
+		var at *server
+		for _, s := range snap.Servers {
+			if s.Kind != kindServer {
+				continue
+			}
+			if s.Host == n.server {
+				at = s
+				break
+			}
+			if ipOf(s.Host) == ipOf(n.server) {
+				at = s
+			}
+		}
+		if at != nil {
+			n.Source, n.BadgeArt = at.Name, at.Icon
+			if n.Source == n.Title {
+				n.Source = ""
+			}
+		}
+	}
+	if n.sid == "" || snap.Player == "" {
+		return
+	}
+	name := h.knownServiceName(snap.Player, n.sid)
+	if name == "" {
+		return
+	}
+	if n.Source == "" && name != n.Title {
+		n.Source = name
+	}
+	for _, sv := range h.svcs {
+		if strings.EqualFold(sv.name, name) {
+			n.Badge = sv.slug
+		}
+	}
 }

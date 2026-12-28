@@ -481,7 +481,11 @@ func newWeb(h *household, st *store, poll time.Duration) *web {
 		cv = &covers{jobs: make(chan struct{}, coverJobs), have: map[string]coverFile{}, busy: map[string]*coverFetch{},
 			failed: map[string]coverMiss{}}
 	}
-	return &web{h: h, svcs: svcs, covers: cv, favicon: favicon, st: st, live: newLive(h, poll), tpl: tpl, static: http.FileServerFS(static),
+	l := newLive(h, poll)
+	h.svc.mu.Lock()
+	h.svc.learned = func() { l.heardAll(eventPause) } // a service's name come: Now Playing shows it
+	h.svc.mu.Unlock()
+	return &web{h: h, svcs: svcs, covers: cv, favicon: favicon, st: st, live: l, tpl: tpl, static: http.FileServerFS(static),
 		assetHash: fmt.Sprintf("%08x", f.Sum32()), etags: etags}
 }
 
@@ -737,6 +741,7 @@ func (w *web) start(r *http.Request, page string, work func(snapshot)) (view, sn
 		go func() {
 			n := readNow(rctx, g, snap.Names, snap.Models[g.ID], page == "now", nil)
 			w.h.heard(g, n.err)
+			w.h.source(&n, snap)
 			n.Heart = w.h.heart(rctx, snap.Favorites, n.item)
 			w.live.seen(chosen, g, n, page == "now")
 			read <- n

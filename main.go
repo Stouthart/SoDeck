@@ -1,4 +1,4 @@
-// Command upnp-deck plays a home network's music on Sonos speakers from a browser: it finds the rooms and the UPnP
+// Command sodeck plays a home network's music on Sonos speakers from a browser: it finds the rooms and the UPnP
 // servers, browses MinimServer, the Sonos music library and favorites, and serves it all as a web page. Every
 // request to a device goes from here; the browser only talks to Deck.
 package main
@@ -20,7 +20,7 @@ import (
 )
 
 // version is Deck's version, shown in Settings and sent in the User-Agent.
-const version = "5.4"
+const version = "5.5"
 
 // userAgent goes with every request SoDeck makes, to the speakers and to the internet, but a radio station's.
 const userAgent = "Mozilla/5.0 (compatible; SoDeck/" + version + ")"
@@ -96,7 +96,7 @@ func main() {
 		defer cancel()
 		shutdown <- srv.Shutdown(sctx)
 	}()
-	log.Printf("upnp-deck listening on %s, events on %s", *addr, *eventsAt)
+	log.Printf("sodeck listening on %s, events on %s", *addr, *eventsAt)
 	if *quiet {
 		log.SetOutput(io.Discard) // the start above, and a reason to stop below, still show
 	}

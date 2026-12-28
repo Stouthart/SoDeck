@@ -213,6 +213,25 @@ func TestEndlessPage(t *testing.T) {
 	}
 }
 
+// TestFavoritesServiceCover: a favorite's cover on a music service's image servers, as a Spotify playlist's, is kept,
+// so Favorites shows it; one on another site, or not over HTTPS, gives way to the player's copy.
+func TestFavoritesServiceCover(t *testing.T) {
+	const pl = "x-rincon-cpcontainer:1006206cspotify%3aplaylist%3aabc"
+	fav := func(art string) string {
+		return `<item id="FV:2/1"><dc:title>A</dc:title><res>` + esc(pl) + `</res><upnp:albumArtURI>` + esc(art) +
+			`</upnp:albumArtURI></item>`
+	}
+	doc := "<DIDL-Lite>" + fav("https://mosaic.scdn.co/640/abc") + fav("https://evil.example/x.jpg") +
+		fav("http://i.scdn.co/image/a") + "</DIDL-Lite>"
+	es := parseFavorites(doc, "http://192.168.8.217:1400/c", func(string) bool { return false })
+	copy := coverCopy("192.168.8.217:1400", pl)
+	for i, want := range []string{"https://mosaic.scdn.co/640/abc", copy, copy} {
+		if i >= len(es) || es[i].Art != want || es[i].Thumb != want {
+			t.Errorf("favorite %d: %+v, want %q", i, es, want)
+		}
+	}
+}
+
 // TestDIDLServiceCover: a queue read from a room on a phone or tablet keeps a music service's cover, on the service's
 // image servers, which the check refuses, so a Move to… takes it along and the Queue shows it; a cover on another
 // site, or not over HTTPS, stays refused.

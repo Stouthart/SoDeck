@@ -52,6 +52,8 @@ type liveState struct {
 	Album    string `json:"album"`
 	Cover    string `json:"cover"` // the cover's address on Deck, or ""
 	Source   string `json:"source"`
+	Badge    string `json:"badge"`    // the source's icon on the cover, by name; "" for none
+	BadgeArt string `json:"badgeArt"` // in its place, a music server's logo: its address on Deck
 	Format   string `json:"format"`
 	Lossless bool   `json:"lossless"`
 	PlayFail bool   `json:"playFailed"` // Format says a room on its own couldn't play its track: in the warning color
@@ -81,7 +83,7 @@ type liveState struct {
 
 func stateOf(n nowPlaying) liveState {
 	return liveState{Ms: n.Ms, Room: n.Room, Failed: n.Failed, Playing: n.Playing, Title: n.Title, By: n.By, Album: n.Album,
-		Cover: artPath(n.Cover), Source: n.Source, Format: n.Format, Lossless: n.Lossless, PlayFail: n.PlayFailed,
+		Cover: artPath(n.Cover), Source: n.Source, Badge: n.Badge, BadgeArt: artPath(n.BadgeArt), Format: n.Format, Lossless: n.Lossless, PlayFail: n.PlayFailed,
 		Output: n.Output, OutWarn: n.OutputWarn, OutName: n.OutputName, OutDry: n.OutputDry, Elapsed: n.Elapsed,
 		Length: n.Length, Index: n.Index, Key: n.Key, Sleep: n.Sleep, Volume: n.Volume, Muted: n.Muted,
 		HasMode: n.HasMode, Shuffle: n.Mode.Shuffle, Repeat: n.Mode.Repeat, Heart: n.Heart, Can: n.Can,
@@ -626,7 +628,11 @@ func (l *live) poll(w *watcher) {
 			w.queueAt = time.Now()
 			wg.Go(func() { rev, revErr = queueRev(ctx, g) })
 		}
-		n := l.shared(from, w.asked, func() nowPlaying { return readNow(ctx, g, snap.Names, snap.Models[g.ID], true, &w.kept) })
+		n := l.shared(from, w.asked, func() nowPlaying {
+			n := readNow(ctx, g, snap.Names, snap.Models[g.ID], true, &w.kept)
+			l.h.source(&n, snap)
+			return n
+		})
 		began = n.began // maybe another watcher's read
 		wg.Wait()
 		switch {
