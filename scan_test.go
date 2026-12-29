@@ -62,7 +62,7 @@ func TestScan(t *testing.T) {
 		t.Errorf("after: on %v, said %q, started %d", on, said, started)
 	}
 	// One that failed says so, once.
-	w.scan.finish("Couldn't complete music library scan.")
+	w.scan.finish("Couldn't complete the Music library scan.")
 	if _, said := w.scan.state(); said == "" {
 		t.Error("a failed scan says nothing")
 	}

@@ -775,9 +775,10 @@ func badgeOf(kind source) string {
 
 // source names what n plays from where readNow couldn't: a music server's track by its server, at its address and
 // port, else the last one at its address (as snapshot.Names has it), its name and its logo, where it has one, for
-// its folder; a music service's track by the service's name, as the household's player lists it (not a room on its
-// own's: it has none), with the service's icon where Deck reaches it (Qobuz). A name not known yet is asked aside
-// (knownServiceName): the read goes on without it, and the pages read again once it comes.
+// its folder; a music service's track by the service's name: Qobuz's by Deck itself, as it knows its number, in any
+// room; another's as the household's player lists it (not a room on its own's: it has none), with the service's icon
+// where Deck reaches it. A name not known yet is asked aside (knownServiceName): the read goes on without it, and the
+// pages read again once it comes.
 func (h *household) source(n *nowPlaying, snap snapshot) {
 	if n.server != "" {
 		var at *server
@@ -800,10 +801,18 @@ func (h *household) source(n *nowPlaying, snap snapshot) {
 			}
 		}
 	}
-	if n.sid == "" || snap.Player == "" {
+	if n.sid == "" {
 		return
 	}
-	name := h.knownServiceName(snap.Player, n.sid)
+	name := ""
+	for _, sv := range h.svcs {
+		if sv.sid > 0 && strconv.Itoa(sv.sid) == n.sid {
+			name = sv.name
+		}
+	}
+	if name == "" && snap.Player != "" {
+		name = h.knownServiceName(snap.Player, n.sid)
+	}
 	if name == "" {
 		return
 	}

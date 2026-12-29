@@ -53,7 +53,7 @@ func (w *web) scanLibrary(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if lib == nil {
-		fail(rw, r, "There's no music library to scan.")
+		fail(rw, r, "There's no Music library to scan.")
 		return
 	}
 	w.scan.mu.Lock()
@@ -72,7 +72,7 @@ func (w *web) scanLibrary(rw http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Printf("music library scan: %v", err)
 		w.scan.finish("")
-		fail(rw, r, "The music library couldn't be scanned: "+err.Error()+".")
+		fail(rw, r, "The Music library couldn't be scanned: "+err.Error()+".")
 		return
 	}
 	go w.scan.follow(lib.Control)
@@ -87,7 +87,7 @@ func (sc *scanState) follow(control string) {
 	for {
 		select {
 		case <-ctx.Done():
-			sc.finish("Couldn't complete music library scan.")
+			sc.finish("Couldn't complete the Music library scan.")
 			return
 		case <-time.After(scanEvery):
 		}
@@ -96,7 +96,7 @@ func (sc *scanState) follow(control string) {
 		case err != nil && ctx.Err() == nil:
 			if failed++; failed > 10 {
 				log.Printf("music library scan: %v", err)
-				sc.finish("Couldn't complete music library scan.")
+				sc.finish("Couldn't complete the Music library scan.")
 				return
 			}
 		case err == nil && !busy:

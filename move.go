@@ -315,33 +315,33 @@ func (w *web) move(rw http.ResponseWriter, r *http.Request) {
 	to := r.FormValue("to")
 	tgt, known := snap.Topo.group(to)
 	if _, in := snap.Topo.GroupOf[to]; !in || !known {
-		fail(rw, r, "That room isn't there anymore.")
+		fail(rw, r, "Not moved: that room isn't there anymore.")
 		return
 	}
 	if tgt.ID == src.ID {
-		fail(rw, r, "That room is in the group already.")
+		fail(rw, r, "Not moved: that room is in the group already.")
 		return
 	}
 	wanted := takeTurn(tgt) // as a play: a newer one for the room, while the queue is read, wins
 	ctxS := w.forRoom(r.Context(), r, src)
 	isQueued, err := queued(ctxS, src)
 	if err != nil {
-		fail(rw, r, noAnswer(src.Name, err))
+		fail(rw, r, "Not moved: "+noAnswer(src.Name, err))
 		return
 	}
 	if !isQueued {
-		fail(rw, r, src.Name+" plays no queue, so there is nothing to move.")
+		fail(rw, r, "Not moved: "+src.Name+" plays no queue.")
 		return
 	}
 	pos, err := avt(ctxS, src.Host, "GetPositionInfo", "", "Track", "TrackURI")
 	if err != nil {
-		fail(rw, r, noAnswer(src.Name, err))
+		fail(rw, r, "Not moved: "+noAnswer(src.Name, err))
 		return
 	}
 	num, _ := strconv.Atoi(pos[0])
 	es, first, err := readQueue(ctxS, src, moveCheck(queueCheck(src, w.h.known)), num)
 	if err != nil {
-		fail(rw, r, noAnswer(src.Name, err))
+		fail(rw, r, "Not moved: "+noAnswer(src.Name, err))
 		return
 	}
 	slots := make([]slot, len(es))
@@ -353,7 +353,7 @@ func (w *web) move(rw http.ResponseWriter, r *http.Request) {
 	}
 	k := playingAt(slots, num, pos[1])
 	if k < 0 {
-		fail(rw, r, src.Name+" has no track playing from its queue, so there is nothing to move.")
+		fail(rw, r, "Not moved: "+src.Name+" has no track playing from its queue.")
 		return
 	}
 	ctx := w.forRoom(context.WithoutCancel(r.Context()), r, tgt) // the queue fills on after the answer

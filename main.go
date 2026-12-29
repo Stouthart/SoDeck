@@ -20,7 +20,7 @@ import (
 )
 
 // version is Deck's version, shown in Settings and sent in the User-Agent.
-const version = "5.5"
+const version = "6.0"
 
 // userAgent goes with every request SoDeck makes, to the speakers and to the internet, but a radio station's.
 const userAgent = "Mozilla/5.0 (compatible; SoDeck/" + version + ")"
@@ -79,6 +79,7 @@ func main() {
 	w.shareFrom = shareSettings
 	w.sharing()
 	go w.covers.run(ctx)
+	aside.Go(w.local.keepArt) // the favorites' covers Deck has copies of, kept at once: with no speaker too
 
 	srv := &http.Server{
 		Addr:              *addr,

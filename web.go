@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -17,10 +18,12 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -49,13 +52,15 @@ type web struct {
 	scan      scanState
 	favicon   []byte // the tab's icon, also at /favicon.ico
 	covers    *covers
-	files     *shares // this machine's shared folders, whose files a room on its own gets from Deck (files.go); nil: none
+	local     *localFavs // Deck's own favorites (localfav.go)
+	files     *shares    // this machine's shared folders, whose files a room on its own gets from Deck (files.go); nil: none
 	st        *store
 	live      *live
 	tpl       *template.Template
 	static    http.Handler
 	assetHash string
 	etags     map[string]string // each static file's own hash, by its name: its ETag
+	gz        map[string][]byte // each static text file gzipped once, at the best level, by its name
 	stopping  <-chan struct{}
 	uploading sync.Mutex // one logo upload at a time, from its first byte: each holds up to 2 MB twice
 
@@ -245,6 +250,9 @@ func (v view) items(class string) []item {
 		it := item{E: &v.Entries[i], N: at, Pos: at + 1, Class: class, Row: class == "row", Link: v.Link(e, at), Acts: e.Acts(),
 			Detail: e.Detail(), Art: artPath(e.Thumb), Glyph: icon("music")}
 		it.Playable, it.TooHigh = e.fits()
+		if e.SonosOnly {
+			it.Playable, it.Detail = false, "Plays on Sonos"
+		}
 		if e.Container {
 			it.Glyph = icon("folder")
 		}
@@ -454,7 +462,7 @@ func newWeb(h *household, st *store, poll time.Duration) *web {
 		panic(err)
 	}
 	f := fnv.New32a()
-	etags := map[string]string{}
+	etags, gz := map[string]string{}, map[string][]byte{}
 	if err := fs.WalkDir(static, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -465,6 +473,13 @@ func newWeb(h *household, st *store, poll time.Duration) *web {
 		one := fnv.New32a() // the file's own, for its ETag
 		one.Write(b)
 		etags[path] = fmt.Sprintf("%08x", one.Sum32())
+		if err == nil && compressible(mime.TypeByExtension(filepath.Ext(path))) {
+			var z bytes.Buffer
+			zw, _ := gzip.NewWriterLevel(&z, gzip.BestCompression)
+			zw.Write(b)
+			zw.Close()
+			gz[path] = z.Bytes()
+		}
 		return err
 	}); err != nil {
 		panic(err)
@@ -481,12 +496,20 @@ func newWeb(h *household, st *store, poll time.Duration) *web {
 		cv = &covers{jobs: make(chan struct{}, coverJobs), have: map[string]coverFile{}, busy: map[string]*coverFetch{},
 			failed: map[string]coverMiss{}}
 	}
+	local := openLocal(st.dir)
+	h.favs.mu.Lock()
+	h.favs.local = local
+	h.favs.mu.Unlock()
 	l := newLive(h, poll)
 	h.svc.mu.Lock()
 	h.svc.learned = func() { l.heardAll(eventPause) } // a service's name come: Now Playing shows it
 	h.svc.mu.Unlock()
-	return &web{h: h, svcs: svcs, covers: cv, favicon: favicon, st: st, live: l, tpl: tpl, static: http.FileServerFS(static),
-		assetHash: fmt.Sprintf("%08x", f.Sum32()), etags: etags}
+	w := &web{h: h, svcs: svcs, covers: cv, favicon: favicon, st: st, live: l, tpl: tpl, static: http.FileServerFS(static),
+		assetHash: fmt.Sprintf("%08x", f.Sum32()), etags: etags, gz: gz}
+	local.keep = w.keeps
+	local.getArt = w.favArt
+	w.local = local
+	return w
 }
 
 func (w *web) routes() http.Handler {
@@ -549,8 +572,16 @@ func (w *web) routes() http.Handler {
 		// The file's own hash as ETag, so a browser that asks again after its day gets a 304, also after a build that
 		// changed other files: an embedded file has no time for Last-Modified. Weak, as the logo's: text is gzipped on
 		// the way, so the bytes aren't always the same. A missing file gets none.
-		if tag, ok := w.etags[strings.TrimPrefix(r.URL.Path, "/")]; ok {
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		if tag, ok := w.etags[name]; ok {
 			rw.Header().Set("ETag", `W/"`+tag+`"`)
+		}
+		// A text file as gzipped at the start, rather than at every fetch; gzipped passes it on as it is.
+		if z, ok := w.gz[name]; ok && r.Header.Get("Range") == "" &&
+			acceptsGzip(strings.Join(r.Header.Values("Accept-Encoding"), ",")) {
+			rw.Header().Set("Content-Encoding", "gzip")
+			http.ServeContent(rw, r, name, time.Time{}, bytes.NewReader(z))
+			return
 		}
 		w.static.ServeHTTP(rw, r)
 	})))
@@ -713,9 +744,7 @@ func (w *web) start(r *http.Request, page string, work func(snapshot)) (view, sn
 	if page != "rooms" { // Room settings makes its own, back to where they were opened from
 		v.roomSetLinks("", v.Here)
 	}
-	if snap.Favorites != nil {
-		v.Sources = append(v.Sources, sourceRow{Path: "/", Name: "Favorites", Icon: "heart"})
-	}
+	v.Sources = append(v.Sources, sourceRow{Path: "/", Name: "Favorites", Icon: "heart"})
 	for _, s := range snap.Servers {
 		row := sourceRow{Path: "/" + s.Slug, Name: s.Name, Detail: s.Detail, Icon: "folder", Art: s.Icon}
 		switch s.Kind {
@@ -735,9 +764,12 @@ func (w *web) start(r *http.Request, page string, work func(snapshot)) (view, sn
 		rctx, stop = context.WithCancel(ctx)
 		defer stop()
 		read = make(chan nowPlaying, 1)
-		if snap.Favorites != nil { // their counter, when due, read beside the room: the heart then finds it read
-			go w.h.favs.lookup(rctx, snap.Favorites, false)
-		}
+		aside.Go(func() { // the speakers' counter, when due, read beside the room: the heart then finds it read. Not let
+			// go with the page: a read that outlives it is done for the next.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lanDeadline)
+			defer cancel()
+			w.h.favs.lookup(ctx, snap.Favorites, false)
+		})
 		go func() {
 			n := readNow(rctx, g, snap.Names, snap.Models[g.ID], page == "now", nil)
 			w.h.heard(g, n.err)
@@ -804,7 +836,8 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 	var title, parent, parentID, level string
 	var whole bool // the level read whole, to be put in the device's order (see order.go)
 	chain := chainOf(q["p"], q.Get("id"))
-	var favAt *server // the household's favorites, for the ⋮s' hearts
+	var favAt *server  // the household's favorites, for the ⋮s' hearts
+	var sonosOnly bool // the favorites, for a room on its own or with no speaker: what only a Sonos room plays is marked
 	v, _ := w.start(r, "browse", func(snap snapshot) {
 		favAt = snap.Favorites
 		s = snap.server(slug)
@@ -812,6 +845,10 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g, _, _ := chosenGroup(r, snap)
+		sonosOnly = s.Kind == kindFavorites && (g.Lone || !snap.Sonos)
+		if s.Kind == kindFavorites {
+			w.inStep(r.Context(), s)
+		}
 		ctx := w.forRoom(r.Context(), r, g) // what the chosen room plays: a room on its own, any rate, files by Deck
 		root := map[sourceKind]string{kindServer: "0", kindLibrary: "0", kindFavorites: "FV:2", kindService: serviceRoot}[s.Kind]
 		id := cmp.Or(q.Get("id"), root)
@@ -860,16 +897,19 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 			whole = sorts(s, id) && (orderOf(r, "tracks") != orderCustom || orderOf(r, "items") != orderCustom)
 		}
 		switch {
-		case whole && s.Kind == kindFavorites:
-			p, err = favoritesAll(ctx, s, w.h.known)
+		case s.Kind == kindFavorites: // Deck's own, read whole: a page of them, unless put in order first
+			p = favoritesAll(ctx, s, w.h.known)
+			if !whole {
+				lo := min(start, len(p.Entries))
+				p.Entries = p.Entries[lo : lo+min(pageSize, len(p.Entries)-lo)]
+				p.Returned = len(p.Entries)
+			}
 		case whole:
 			var es []entry
 			es, err = s.sv.allKept(r.Context(), snap.Player, id, playlistLevel(s, id) && orderOf(r, "playlist") == orderRecent)
 			p = page{Entries: es, Returned: len(es), Total: len(es)}
 		case s.Kind == kindLibrary && id == root:
 			p = page{Entries: libraryLevels, Returned: len(libraryLevels), Total: len(libraryLevels)}
-		case s.Kind == kindFavorites:
-			p, err = fullPage(ctx, start, pageSize, browsing(s.Control, id, "*", parse))
 		case s.Kind == kindService:
 			p, err = fullPage(r.Context(), start, pageSize, s.sv.reader(snap.Player, id))
 		default:
@@ -891,17 +931,9 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 			parentID = ""
 		}
 	})
-	if s == nil {
-		if slug != "" { // a source Deck doesn't have (now): one switched off, one that missed a search, or never one
-			setChoice(rw, r, "note", url.QueryEscape("SoDeck can't find that page now."))
-			home(rw, r)
-			return
-		}
-		v.Title = "Favorites" // no player found (yet), so none
-		if len(v.Sources) > 0 {
-			v.Sources[0].On = v.Sources[0].Path == "/"
-		}
-		w.render(rw, r, "browse", v)
+	if s == nil { // a source Deck doesn't have (now): one switched off, one that missed a search, or never one
+		setChoice(rw, r, "note", url.QueryEscape("SoDeck can't find that page now."))
+		home(rw, r)
 		return
 	}
 	// A page past the level's end, as a way back can ask of a level other than the one it was opened from (the Music
@@ -972,6 +1004,13 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 		v.Favs = p.Update
 	}
 	v.Count, v.Total = p.Total, p.Total
+	if sonosOnly {
+		for i := range v.Entries {
+			if f := v.Entries[i].Fav; f != nil && !w.keeps(favKey(f.URI)) {
+				v.Entries[i].SonosOnly = true
+			}
+		}
+	}
 	v.Hearts = w.hearts(r.Context(), favAt, s, v.Entries)
 	v.ActBack = v.Here
 	if a := q.Get("act"); a != "" { // a ⋮ followed without the script: its choices open on the page
@@ -998,7 +1037,7 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 // one, "off" when it can be; "" for the others, and for all where the favorites can't be read. The favorites as known
 // (lookup): their change counter read at most every favAge.
 func (w *web) hearts(ctx context.Context, fav, s *server, es []entry) []string {
-	if fav == nil || s.Kind != kindService && s.Kind != kindLibrary ||
+	if s.Kind != kindService && s.Kind != kindLibrary && s.Kind != kindServer ||
 		!slices.ContainsFunc(es, func(e entry) bool { return e.Container && e.Acts() }) {
 		return nil
 	}
@@ -1020,6 +1059,17 @@ func (w *web) hearts(ctx context.Context, fav, s *server, es []entry) []string {
 		}
 	}
 	return out
+}
+
+// inStep brings Deck's favorites in step with the speakers' before they're read, while a speaker is found: pageWait
+// at most, as for the hearts; a page past it shows them as they were.
+func (w *web) inStep(ctx context.Context, fav *server) {
+	if fav.sonos == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, pageWait)
+	defer cancel()
+	w.h.favs.lookup(ctx, fav, false)
 }
 
 // pager sets the pager of a level longer than a page: where this page is in it, and the pages before and after.
@@ -1123,6 +1173,9 @@ func (w *web) settings(rw http.ResponseWriter, r *http.Request) {
 	v.Found = plural(len(snap.Topo.Rooms), "room", "rooms") + " · " + plural(len(snap.Servers), "server", "servers")
 	v.Covers, v.CoversAre = w.covers.info()
 	for _, sv := range w.svcs {
+		if !snap.offers(sv) { // Spotify, with no Sonos speaker: no card to link it with
+			continue
+		}
 		c := serviceCard{Slug: sv.slug, Name: sv.name, Nickname: sv.nickname(), On: sv.linked()}
 		c.Page, c.Err = sv.state()
 		v.Services = append(v.Services, c)
@@ -1169,6 +1222,17 @@ func (w *web) art(rw http.ResponseWriter, r *http.Request) {
 		http.NotFound(rw, r)
 		return
 	}
+	if name, ext, ok := w.local.artFile(raw); ok { // a favorite's, kept: with no speaker too, and none asked
+		if f, err := os.Open(name); err == nil {
+			defer f.Close()
+			if st, err := f.Stat(); err == nil {
+				rw.Header().Set("Content-Type", coverTypes[ext])
+				rw.Header().Set("Cache-Control", coverCache)
+				http.ServeContent(rw, r, "", st.ModTime(), f)
+				return
+			}
+		}
+	}
 	u, err := lanURL(raw)
 	if err != nil || !w.h.known(u.Host) && !w.h.ownCover(u) {
 		var ok bool
@@ -1188,6 +1252,21 @@ func (w *web) art(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.covers.serve(rw, r, u.String(), c, from) // a copy where Deck has one (cover.go)
+}
+
+// favArt is a favorite's cover at a speaker, to keep (localFavs.keepArt): Deck's copy where it has one, with no
+// speaker too; else from the speaker, one Deck found.
+func (w *web) favArt(u string) ([]byte, string, error) {
+	for _, key := range []string{coverKey(sharedCover(u)), coverKey(u)} { // a speaker's copy, or another device's
+		if b, ext, ok := w.covers.copyOf(key); ok {
+			return b, ext, nil
+		}
+	}
+	p, err := lanURL(u)
+	if err != nil || !w.h.known(p.Host) {
+		return nil, "", errNoCover
+	}
+	return getCover(u, lanSlow)
 }
 
 // artKey signs the cover addresses Deck puts in its pages, so /art fetches those alone, never another address a

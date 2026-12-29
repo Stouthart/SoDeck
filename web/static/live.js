@@ -263,7 +263,7 @@
   // the new timer before the form's answer is here.
   const sleepBusy = c => setting.has(c.querySelector("input[name=room]")?.value + " Sleep");
   function sleepCard(c, left) {
-    const text = left < 0 ? "Unavailable" : left > 0 ? left + " min left" : "";
+    const text = left < 0 ? "Unavailable" : left > 0 ? "Stops in " + left + " min" : "";
     const status = c.querySelector(".head .meta");
     if (status.textContent !== text) status.textContent = text;
     if (sleepBusy(c)) return;

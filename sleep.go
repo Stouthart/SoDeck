@@ -75,7 +75,7 @@ func sleepCard(left int, grouped, live bool, roomID, back string) rsCard {
 	if left < 0 {
 		c.Left = "Unavailable"
 	} else if left > 0 {
-		c.Left = strconv.Itoa(left) + " min left"
+		c.Left = "Stops in " + strconv.Itoa(left) + " min"
 	}
 	if grouped {
 		c.Note = "This room is grouped: the timer stops every room in the group."

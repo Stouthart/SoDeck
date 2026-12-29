@@ -215,13 +215,14 @@ type entry struct {
 	Res, Top                 *res
 	Any                      bool
 	Fav                      *favorite
-	Track, Disc              int // its number on its album and its disc's, from the file's tags; 0 for none
-	At                       int // the place in its level of a track to play, what can't play counted too (addPlayable)
+	Track, Disc              int  // its number on its album and its disc's, from the file's tags; 0 for none
+	At                       int  // the place in its level of a track to play, what can't play counted too (addPlayable)
+	SonosOnly                bool // a favorite only a Sonos room plays, listed for a room on its own: shown, not played
 }
 
 // favorite is what plays a Sonos favorite: its URI and description. A shortcut, to a page in a music service, has
-// no URI: it can't be played over UPnP.
-type favorite struct{ URI, Meta string }
+// no URI: it can't be played over UPnP. Its protocol and cover as saved, to save it again (localfav.go).
+type favorite struct{ URI, Meta, Protocol, Art string }
 
 // whole: the favorite is an album or a playlist by its description (its class), whatever its link: a music library's
 // playlist file (x-file-cifs://…/name.m3u) too, which a speaker given it to play steps through with its queue empty.
@@ -632,7 +633,7 @@ func parseFavorites(doc, control string, known func(host string) bool) []entry {
 	}
 	var out []entry
 	var e entry
-	var typ, uri, meta string
+	var typ, uri, meta, proto, art string
 	d := newXML(strings.NewReader(doc))
 	for {
 		tok, err := d.Token()
@@ -649,7 +650,7 @@ func parseFavorites(doc, control string, known func(host string) bool) []entry {
 					e.Art = coverCopy(base.Host, uri)
 				}
 				e.Thumb = e.Art
-				e.Fav = &favorite{URI: uri, Meta: meta}
+				e.Fav = &favorite{URI: uri, Meta: meta, Protocol: proto, Art: art}
 				if out = append(out, e); len(out) == pageSize {
 					return out
 				}
@@ -658,7 +659,7 @@ func parseFavorites(doc, control string, known func(host string) bool) []entry {
 			switch t.Name.Local {
 			case "item":
 				e = entry{ID: attr(t, "id"), Parent: attr(t, "parentID"), Class: "object.item.sonos-favorite", Count: -1}
-				typ, uri, meta = "", "", ""
+				typ, uri, meta, proto, art = "", "", "", "", ""
 			case "title":
 				e.Title = label(d)
 			case "type":
@@ -666,14 +667,18 @@ func parseFavorites(doc, control string, known func(host string) bool) []entry {
 			case "description":
 				e.Artist = label(d)
 			case "res":
+				proto = attr(t, "protocolInfo")
 				uri = strings.TrimSpace(text(d))
 			case "resMD": // DIDL-Lite of its own, as text: the speaker takes it back as it is
 				meta = text(d)
 			case "albumArtURI":
+				raw := strings.TrimSpace(text(d))
+				if art == "" {
+					art = raw
+				}
 				if e.Art != "" {
 					continue
 				}
-				raw := strings.TrimSpace(text(d))
 				if u := onDevice(base, raw); u != "" {
 					e.Art = u
 				} else if u, err := url.Parse(raw); err == nil && u.Scheme == "http" && known(u.Host) {

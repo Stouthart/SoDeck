@@ -567,7 +567,7 @@ func TestPageReadServesItsStream(t *testing.T) {
 	if s, _ := stream("rooms", func() int64 {
 		rec := httptest.NewRecorder()
 		w.routes().ServeHTTP(rec, httptest.NewRequest("GET", "http://192.168.8.147:8788/rooms", nil))
-		if !strings.Contains(rec.Body.String(), "45 min left") {
+		if !strings.Contains(rec.Body.String(), "Stops in 45 min") {
 			t.Fatalf("Room settings: %d, without the timer", rec.Code)
 		}
 		return began

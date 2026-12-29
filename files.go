@@ -54,12 +54,12 @@ func readShares(paths []string, prev *shares) *shares {
 				names = append(names, n)
 			}
 			slices.Sort(names)
-			log.Printf("files for SoPlay rooms from %s: %s", p, strings.Join(names, ", "))
+			log.Printf("files for rooms on their own from %s: %s", p, strings.Join(names, ", "))
 			return &shares{folders: f, own: ownAddress, from: p}
 		}
 	}
 	if prev != nil {
-		log.Print("files for SoPlay rooms: no shared folders found")
+		log.Print("files for rooms on their own: no shared folders found")
 	}
 	return nil
 }
@@ -257,7 +257,7 @@ func (w *web) file(rw http.ResponseWriter, r *http.Request) {
 		id, _ := linkID(link)
 		u, err := sv.stream(r.Context(), inQuality(id, roomQuality(r.Header)))
 		if err != nil {
-			log.Printf("%s for a SoPlay room: %v", sv.name, err)
+			log.Printf("%s for a room on its own: %v", sv.name, err)
 			http.Error(rw, sv.name+" gave no address for it.", http.StatusBadGateway)
 			return
 		}

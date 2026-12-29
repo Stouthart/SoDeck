@@ -377,6 +377,7 @@ type page struct {
 	Returned int
 	Total    int
 	Update   string // the container's change counter (UpdateID), as the favorites' page follows them
+	Counted  bool   // NumberReturned and TotalMatches were numbers: a reply without them is no proof of an empty list
 }
 
 // browseFilter is only what the rows and playback use: a server that honors it leaves genre and date off the wire.
@@ -397,15 +398,15 @@ func browse(ctx context.Context, control, id, filter string, start, count int, p
 	if !plainText(out[0]) {
 		return page{}, errors.New("DIDL-Lite with a DTD")
 	}
-	returned, _ := strconv.Atoi(out[1])
-	total, _ := strconv.Atoi(out[2])
+	returned, errR := strconv.Atoi(out[1])
+	total, errT := strconv.Atoi(out[2])
 	es := parse(out[0])
 	if count > 0 && len(es) > count { // no more than asked for, whatever the server sends
 		es = es[:count]
 	}
 	anyRate(ctx, es)
 	ownFiles(ctx, es)
-	return page{es, returned, total, out[3]}, nil
+	return page{Entries: es, Returned: returned, Total: total, Update: out[3], Counted: errR == nil && errT == nil}, nil
 }
 
 // reader reads at most count entries of a level from start, as browse does.
@@ -446,10 +447,10 @@ func fullPage(ctx context.Context, start, count int, read reader) (page, error) 
 	}
 }
 
-// metadata reads a container's own entry: its title and parent.
+// metadata reads a container's own entry: its title, artist and parent, as a level lists them (browseFilter).
 func metadata(ctx context.Context, control, id string, parse func(string) []entry) (entry, error) {
 	out, err := soap(ctx, control, "ContentDirectory", "Browse",
-		"<ObjectID>"+esc(id)+"</ObjectID><BrowseFlag>BrowseMetadata</BrowseFlag><Filter>dc:title</Filter>"+
+		"<ObjectID>"+esc(id)+"</ObjectID><BrowseFlag>BrowseMetadata</BrowseFlag><Filter>"+browseFilter+"</Filter>"+
 			"<StartingIndex>0</StartingIndex><RequestedCount>1</RequestedCount><SortCriteria></SortCriteria>", "Result")
 	if err != nil {
 		return entry{}, err

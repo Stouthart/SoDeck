@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/xml"
 	"errors"
 	"log"
@@ -24,8 +25,9 @@ import (
 // one. Browsed with Deck's own sign-in (AppLink: the service's page in a browser hands Deck a token; no developer
 // account, no address of Deck's to register), played by the speakers with the household's account, as the Sonos app's
 // own links in the queue. A room on its own fetches a track of a service whose links are x-sonos-http (Qobuz's) by
-// Deck's own address, which sends it on to the address the service gives for it (files.go). The sign-ins are the
-// household's: kept in Deck's data folder.
+// Deck's own address, which sends it on to the address the service gives for it (files.go). The sign-ins are kept in
+// Deck's data folder: Spotify's made through the household's player, Qobuz's as a household of Deck's own, with no
+// speaker at all.
 
 const (
 	spotifyProtocol = "sonos.com-spotify:*:audio/x-spotify:*"
@@ -45,7 +47,8 @@ var internetHosts = []string{"sonos.com", "scdn.co", "spotifycdn.com", "qobuz.co
 func newServices(st *store) []*musicService {
 	return []*musicService{
 		{name: "Spotify", slug: "spotify", host: "sonos.com", ids: "spotify:", appends: true, st: st},
-		{name: "Qobuz", slug: "qobuz", host: "qobuz.com", http: true, st: st},
+		{name: "Qobuz", slug: "qobuz", host: "qobuz.com", http: true, sid: 31, uri: "https://www.qobuz.com/api.xml/0.3/sonos",
+			st: st},
 	}
 }
 
@@ -138,6 +141,11 @@ type musicService struct {
 	// appends: its playlists grow at their end, as a person adds songs to their own, so their order turned round is
 	// newest first (Recently added); not Qobuz's, put together by its editors in their own order.
 	appends bool
+	// sid and uri are the service's number and address on Sonos, the same in every household, for a service Deck
+	// signs in to as a household of its own (ownHousehold), with no speaker: Qobuz. 0 and "" for one whose sign-in
+	// goes through the household's player: Spotify.
+	sid int
+	uri string
 
 	st      *store
 	mu      sync.Mutex
@@ -398,32 +406,20 @@ func (sv *musicService) find(list string) (int, string, bool) {
 	}
 }
 
-// start begins a sign-in from the player at host: the household's service gives its page for it; Deck asks every
-// linkEvery whether it's done, for linkFor at most, and keeps the sign-in once it is.
+// start begins a sign-in: as Deck's own household for a service it has the address of (Qobuz), else from the player
+// at host. The service gives its page for it; Deck asks every linkEvery whether it's done, for linkFor at most, and
+// keeps the sign-in once it is.
 func (sv *musicService) start(ctx context.Context, host string) error {
-	ask := func(path, service, action, args, name string) (string, error) {
-		out, err := soap(ctx, "http://"+host+path, service, action, args, name)
-		if err != nil {
-			return "", err
-		}
-		return strings.TrimSpace(out[0]), nil
+	service, uri, household, serial := sv.sid, sv.uri, "", ""
+	var err error
+	if uri != "" {
+		household, err = sv.ownHousehold()
+		serial = household // its only device: Deck itself
+	} else {
+		service, uri, household, serial, err = sv.fromPlayer(ctx, host)
 	}
-	list, err := ask("/MusicServices/Control", "MusicServices", "ListAvailableServices", "", "AvailableServiceDescriptorList")
 	if err != nil {
 		return err
-	}
-	service, uri, ok := sv.find(list)
-	if !ok {
-		return errors.New("the speakers have no " + sv.name + " service: add " + sv.name + " in the Sonos app first")
-	}
-	household, err := ask("/DeviceProperties/Control", "DeviceProperties", "GetHouseholdID", "", "CurrentHouseholdID")
-	if err != nil {
-		return err
-	}
-	serial, err := ask("/SystemProperties/Control", "SystemProperties", "GetString",
-		"<VariableName>R_TrialZPSerial</VariableName>", "StringValue")
-	if err != nil || household == "" || serial == "" {
-		return cmp.Or(err, errors.New("no household"))
 	}
 	reply, err := sv.smapi(ctx, uri, "getAppLink", serviceCredentials(serial, nil), "<householdId>"+esc(household)+
 		"</householdId><hardware>"+esc(runtime.GOOS+" "+runtime.GOARCH)+"</hardware><osVersion>"+esc(runtime.Version())+
@@ -447,6 +443,51 @@ func (sv *musicService) start(ctx context.Context, host string) error {
 	sv.mu.Unlock()
 	go sv.wait(lctx, l)
 	return nil
+}
+
+// fromPlayer is what a sign-in needs from the household's player at host: its service's number and address, the
+// household, and the player's serial, as its device.
+func (sv *musicService) fromPlayer(ctx context.Context, host string) (service int, uri, household, serial string, err error) {
+	ask := func(path, service, action, args, name string) (string, error) {
+		out, err := soap(ctx, "http://"+host+path, service, action, args, name)
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(out[0]), nil
+	}
+	list, err := ask("/MusicServices/Control", "MusicServices", "ListAvailableServices", "", "AvailableServiceDescriptorList")
+	if err != nil {
+		return 0, "", "", "", err
+	}
+	service, uri, ok := sv.find(list)
+	if !ok {
+		return 0, "", "", "", errors.New("the speakers have no " + sv.name + " service: add " + sv.name + " in the Sonos app first")
+	}
+	if household, err = ask("/DeviceProperties/Control", "DeviceProperties", "GetHouseholdID", "", "CurrentHouseholdID"); err != nil {
+		return 0, "", "", "", err
+	}
+	serial, err = ask("/SystemProperties/Control", "SystemProperties", "GetString",
+		"<VariableName>R_TrialZPSerial</VariableName>", "StringValue")
+	if err != nil || household == "" || serial == "" {
+		return 0, "", "", "", cmp.Or(err, errors.New("no household"))
+	}
+	return service, uri, household, serial, nil
+}
+
+// ownHousehold is Deck's own household, as a service it signs in to with no speaker knows it: made at the first such
+// sign-in, and kept in the settings for every one after, so Deck stays one household to the service.
+func (sv *musicService) ownHousehold() (string, error) {
+	if h := sv.st.get().Household; h != "" {
+		return h, nil
+	}
+	var h string
+	err := sv.st.update(func(s *settings) {
+		if s.Household == "" {
+			s.Household = "SoDeck_" + rand.Text()
+		}
+		h = s.Household
+	})
+	return h, err
 }
 
 // wait asks whether l's page has given its sign-in, until it has, it's canceled, or linkFor is up.
@@ -981,12 +1022,13 @@ func (sv *musicService) entry(collection bool, f map[string]string, parent strin
 	return e, true
 }
 
-// The Settings cards' forms: link (a sign-in from the household's player), cancel one under way, unlink.
+// The Settings cards' forms: link (a sign-in, from the household's player where the service needs one), cancel one
+// under way, unlink.
 
 func (w *web) link(rw http.ResponseWriter, r *http.Request, sv *musicService) {
 	host := w.h.housePlayer()
-	if host == "" {
-		fail(rw, r, "No Sonos player found to link "+sv.name+" through.")
+	if host == "" && sv.uri == "" {
+		fail(rw, r, "No Sonos speaker found to link "+sv.name+" through.")
 		return
 	}
 	if err := sv.start(r.Context(), host); err != nil {

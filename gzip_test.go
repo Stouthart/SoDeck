@@ -168,3 +168,43 @@ func TestGzipCopyBuffer(t *testing.T) {
 		t.Errorf("%d bytes taken for each cover", n)
 	}
 }
+
+// TestStaticGzippedOnce: a static text file goes out as gzipped at the start, at the best level: the file itself once
+// unpacked, its type and ETag kept, a 304 for that ETag; plain for a client that doesn't take gzip, or asks a range.
+func TestStaticGzippedOnce(t *testing.T) {
+	w := newWeb(newHousehold(), testStore(t), pollDefault)
+	app := w.routes()
+	want, err := webFS.ReadFile("web/static/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(header ...string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/static/style.css?v="+w.assetHash, nil)
+		for i := 0; i+1 < len(header); i += 2 {
+			r.Header.Set(header[i], header[i+1])
+		}
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, r)
+		return rec
+	}
+	rec := get("Accept-Encoding", "gzip")
+	raw := bytes.Clone(rec.Body.Bytes())
+	zr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(zr)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Encoding") != "gzip" || !bytes.Equal(got, want) ||
+		!strings.HasPrefix(rec.Header().Get("Content-Type"), "text/css") || !bytes.Equal(raw, w.gz["style.css"]) {
+		t.Errorf("gzipped: %d %v, %d bytes unpacked", rec.Code, rec.Header(), len(got))
+	}
+	tag := rec.Header().Get("ETag")
+	if rec := get("Accept-Encoding", "gzip", "If-None-Match", tag); rec.Code != http.StatusNotModified || tag == "" {
+		t.Errorf("asked again with %q: %d", tag, rec.Code)
+	}
+	for _, h := range [][]string{{"Accept-Encoding", "identity"}, {"Accept-Encoding", "gzip", "Range", "bytes=0-9"}} {
+		if rec := get(h...); rec.Header().Get("Content-Encoding") != "" || !bytes.HasPrefix(want, rec.Body.Bytes()) {
+			t.Errorf("%v: %v", h, rec.Header())
+		}
+	}
+}

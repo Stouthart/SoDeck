@@ -21,10 +21,10 @@ func TestBadgeOf(t *testing.T) {
 	}
 }
 
-// TestSourceBadge: a service's track is named by the service, from the household's player's list, asked aside: the
-// read that finds it unknown goes on without it, at once, and the pages are told when it comes; then it has the
-// name, with the icon of a service Deck reaches (Qobuz) and none for another; asked once. Nothing asked without a
-// player.
+// TestSourceBadge: a Qobuz track is named by Deck itself, with its icon, at once and with no player; another service's
+// track by the service, from the household's player's list, asked aside: the read that finds it unknown goes on
+// without it, at once, and the pages are told when it comes; then it has the name, and no icon; asked once. Nothing
+// asked without a player.
 func TestSourceBadge(t *testing.T) {
 	defer swapLAN(func(netip.Addr) bool { return true })()
 	var asked atomic.Int32
@@ -44,6 +44,10 @@ func TestSourceBadge(t *testing.T) {
 	h.svc.learned = func() { learned <- struct{}{} }
 	snap := snapshot{Player: srv.Listener.Addr().String()}
 	n := nowPlaying{Title: "So What", sid: "31"}
+	if h.source(&n, snapshot{}); n.Source != "Qobuz" || n.Badge != "qobuz" || asked.Load() != 0 {
+		t.Fatalf("Qobuz without a player: source %q, badge %q, asked %d", n.Source, n.Badge, asked.Load())
+	}
+	n = nowPlaying{Title: "So What", sid: "204"}
 	began := time.Now()
 	h.source(&n, snap)
 	if took := time.Since(began); n.Source != "" || n.Badge != "" || took > 100*time.Millisecond {
@@ -75,7 +79,7 @@ func TestSourceBadge(t *testing.T) {
 	}
 	h = newHousehold()
 	h.svcs = newServices(nil)
-	n = nowPlaying{Title: "So What", sid: "31"}
+	n = nowPlaying{Title: "So What", sid: "204"}
 	h.source(&n, snapshot{})
 	time.Sleep(50 * time.Millisecond)
 	if n.Source != "" || n.Badge != "" || asked.Load() != 1 {

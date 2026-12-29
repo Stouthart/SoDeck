@@ -50,6 +50,8 @@ type settings struct {
 	Spotify *serviceLogin `json:"spotify,omitempty"` // Deck's sign-ins to the music services, the household's
 	Qobuz   *serviceLogin `json:"qobuz,omitempty"`   // (see service.go)
 	ArtKey  string        `json:"artKey,omitempty"`  // signs the cover addresses in Deck's pages (artPath)
+	// Household is Deck's own household, for a service it signs in to with no speaker (musicService.ownHousehold)
+	Household string `json:"household,omitempty"`
 }
 
 // login is where s keeps the sign-in of the service slug names.

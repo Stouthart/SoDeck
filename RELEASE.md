@@ -1,8 +1,23 @@
-<!-- 5.5 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 6.0 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 6.0 - December 2026
+
+- **Qobuz without Sonos:** Link in Settings signs SoDeck in to Qobuz with no Sonos speaker on the network, as a household of its own, so Qobuz browses and plays in SoPlay rooms alone. A sign-in made through the speakers keeps working, and a Sonos room still plays Qobuz with the account added in the Sonos app.
+- **SoDeck's own Favorites:** Favorites is SoDeck's own list, with a Sonos speaker or none: every Sonos favorite, in SoDeck's order, kept in step with the speakers both ways, a change made with no speaker going to them once one is back. What only a Sonos room plays, such as Spotify, shows dimmed in a SoPlay room, as **Plays on Sonos**. A Music library file's favorite keeps its cover, so it shows with no speaker.
+- **A server's album as a favorite:** a music server's album or playlist, such as MinimServer's, can be saved by its ⋮; it stays in SoDeck alone, as Sonos has no link for it, plays in any room, and is found again by its title and artist when the server renumbers its albums, or as the server's only album of that title when every album of that title has been listed.
+- **Spotify with Sonos alone:** Spotify, which plays on Sonos rooms only, is a source while SoDeck finds a Sonos speaker, as the Music library is, and not without one; its card in Settings goes with it.
+- **When the speakers go:** with no Sonos speaker answering, the Sonos rooms leave the list after ten minutes, or at once with **Search again**, and the SoPlay rooms stay; a search then waits for none of them. A Sub, surround or Boost that is still on doesn't count as a speaker.
+- **Qobuz albums in a SoPlay room:** a Qobuz album or playlist favorite plays there as its tracks, from the first.
+- **Qobuz by name in any room:** Now Playing names Qobuz and shows its icon on the cover without asking a speaker, in a SoPlay room too.
+- **A quicker heart:** the heart, **⊖** and **Save to** or **Remove from Favorites** answer as soon as SoDeck's list has the change; the speakers follow a moment later, without holding up the tap. A favorite the speakers refuse stays in SoDeck alone and no longer stops the rest from syncing, and a favorite saved with no cover no longer goes to the speakers with a made-up one. A speaker read for the first time, after a start or when another takes over, removes nothing from the list until a second read agrees, and a list that comes short, changes while it's read, or comes without its counts removes nothing at all.
+- **Quicker pages:** a page no longer waits for the rooms to be read again when nothing says they changed, a favorite plays without a check of the speakers first, and the style sheet and script are compressed once at the start rather than at every fetch.
+- **A SoPlay room rides out a Wi-Fi break:** a room that doesn't answer stays for three minutes, where it was one, so a tablet that leaves Wi-Fi for a minute while it plays, as it does when it signs in to the network again, no longer drops out of the rooms.
+- **SoMac rooms:** a Mac running SoMac is a room like a SoPlay room; a DSD file refused there no longer says Android has no reader for it.
+- **Wording:** every Move to… refusal starts with "Not moved:", the sleep timer's card says "Stops in 24 min" as Now Playing does, and the Music library is named with a capital M in its messages.
 
 ## 5.5 - December 2026
 

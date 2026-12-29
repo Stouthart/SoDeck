@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -180,17 +181,17 @@ func TestOrderRecent(t *testing.T) {
 func TestOrderSlots(t *testing.T) {
 	sp := &server{Kind: kindService, Slug: "spotify", sv: spotifyOf(nil)}
 	for _, c := range []struct {
-		s          *server
-		id, kind   string
-		want, kept string
+		s        *server
+		id, kind string
+		want     string
 	}{
-		{sp, "spotify:playlist:P", "tracks", "playlist", "playlist"},
-		{sp, "spotify:playlist:P", "items", "items", "items"},
-		{sp, "your_songs", "tracks", "tracks", "tracks"},
-		{sp, "spotify:album:A", "tracks", "tracks", "tracks"},
-		{sp, "yourmusic_root", "items", "items", "items"},
-		{&server{Kind: kindLibrary}, "spotify:playlist:P", "tracks", "tracks", "tracks"},
-		{&server{Kind: kindFavorites}, "FV:2", "tracks", "tracks", "tracks"},
+		{sp, "spotify:playlist:P", "tracks", "playlist"},
+		{sp, "spotify:playlist:P", "items", "items"},
+		{sp, "your_songs", "tracks", "tracks"},
+		{sp, "spotify:album:A", "tracks", "tracks"},
+		{sp, "yourmusic_root", "items", "items"},
+		{&server{Kind: kindLibrary}, "spotify:playlist:P", "tracks", "tracks"},
+		{&server{Kind: kindFavorites}, "FV:2", "tracks", "tracks"},
 	} {
 		if got := orderKind(c.s, c.id, c.kind); got != c.want {
 			t.Errorf("%s %s %s: kept in %q, want %q", c.s.Slug, c.id, c.kind, got, c.want)
@@ -280,6 +281,12 @@ func linkSpotify(t *testing.T, w *web, levels map[string][]entry) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	w.h.mu.Lock()
+	if w.h.favorites == nil { // Spotify is a source with a Sonos speaker alone: one, with its favorites, as found
+		w.h.favorites = &server{Name: "Favorites", Kind: kindFavorites, Host: cmp.Or(w.h.player, "192.168.8.10:1400"),
+			Control: "http://" + cmp.Or(w.h.player, "192.168.8.10:1400") + "/MediaServer/ContentDirectory/Control"}
+	}
+	w.h.mu.Unlock()
 	w.svcs[0].levels = map[string]serviceLevel{}
 	for id, es := range levels { // short enough to be read whole either way: from its start and from its end alike
 		w.svcs[0].levels[levelKey(id, false)] = serviceLevel{es: es, at: time.Now()}
@@ -628,12 +635,9 @@ func TestRecentlyAddedOfALongPlaylist(t *testing.T) {
 	}
 	// Play all queues the newest maxQueue, and a song's ⋮ finds one of the last part.
 	m := newMoveHouse(t, false)
+	linkSpotify(t, m.w, nil)
+	internet = &http.Client{Transport: longPlaylist{total: 2101}}
 	m.w.svcs[0].levels = nil
-	if err := m.w.st.update(func(s *settings) {
-		s.Spotify = &serviceLogin{Service: 9, URI: "https://spotify-v5.ws.sonos.com/smapi", Household: "Sonos_H", Device: "D", Token: "t", Key: "k"}
-	}); err != nil {
-		t.Fatal(err)
-	}
 	post := func(path string, form url.Values) string {
 		r := httptest.NewRequest(http.MethodPost, "http://192.168.8.147:8788"+path, strings.NewReader(form.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")

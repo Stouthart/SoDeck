@@ -115,6 +115,7 @@ func TestItemFavorites(t *testing.T) {
 		if note, _ := cookie(rec, "note"); rec.Code != http.StatusSeeOther || note != "" {
 			t.Fatalf("%s: %d, note %q", do, rec.Code, note)
 		}
+		synced(t, h) // the speakers follow aside
 	}
 	tap("save")
 	if f.favs["FV:2/1"] != link || len(f.favs) != 2 {
@@ -311,6 +312,7 @@ func TestHeartActsOnWhatItShowed(t *testing.T) {
 	// The heart for what does play still acts.
 	now := readNow(t.Context(), g, nil, "", false, nil).Key
 	post(app, "/favorite", "RINCON_K", url.Values{"do": {"remove"}, "room": {"RINCON_K"}, "key": {now}, "back": {"/"}})
+	synced(t, h)
 	if took := f.took(); !strings.Contains(took, "DestroyObject FV:2/8") {
 		t.Errorf("the heart of what plays: %q", took)
 	}
@@ -349,6 +351,7 @@ func TestHeartOnALoneRoom(t *testing.T) {
 			t.Errorf("%s, a library file: from %q", scheme, now.Source)
 		}
 		rec := post(app, "/favorite", "P", url.Values{"do": {"save"}, "room": {"P"}, "key": {now.Key}, "back": {"/"}})
+		synced(t, h)
 		f.mu.Lock()
 		saved := slices.Collect(maps.Values(f.favs))
 		f.mu.Unlock()
@@ -406,7 +409,7 @@ func TestFavoritesShortPages(t *testing.T) {
 		}
 		for _, i := range []int{26, 60, 120} {
 			f.took()
-			rec := post(app, "/play/favorite", "RINCON_K", url.Values{"id": {"FV:2/" + strconv.Itoa(i)}, "back": {"/"}})
+			rec := post(app, "/play/favorite", "RINCON_K", url.Values{"id": {"FV:L/" + strconv.Itoa(i)}, "back": {"/"}})
 			note, _ := cookie(rec, "note")
 			if took := f.took(); note != "" || !strings.Contains(html.UnescapeString(took), "SetAVTransportURI "+link(i)) {
 				t.Errorf("%d at a time: favorite %d: %q, note %q", most, i, took, note)

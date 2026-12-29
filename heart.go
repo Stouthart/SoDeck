@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/xml"
+	"errors"
 	"io"
 	"log"
 	"maps"
@@ -16,11 +17,11 @@ import (
 	"time"
 )
 
-// The heart: whether what plays is a Sonos favorite, and a way to make it one or no longer. Read and
-// saved at the household's favorites, the player Favorites is read from, whichever room plays: each player keeps its
-// own copy, which follows a change made at another only a while later. What plays is saved as the Sonos app saves it,
-// so it shows there too: a station and a Music library track with Sonos's own ids. A server's track has none, so the
-// Sonos app hides it; it shows, and plays, here.
+// The heart: whether what plays is a favorite, and a way to make it one or no longer. Read and saved in Deck's own
+// list (localfav.go), which the speakers' favorites follow while one is found, read at the household's player:
+// each player keeps its own copy, which follows a change made at another only a while later. What plays is saved as
+// the Sonos app saves it, so it shows there too: a station and a Music library track with Sonos's own ids. A server's
+// track has none, so the Sonos app hides it; it shows, and plays, here.
 
 const (
 	favAge    = 30 * time.Second // the favorites' change counter is read again after this: a save elsewhere shows
@@ -51,8 +52,39 @@ func favKey(uri string) string {
 	case strings.HasPrefix(uri, "x-rincon-playlist:"):
 		_, k, _ := strings.Cut(uri, "#")
 		return "x-rincon-playlist:#" + k
+	case strings.HasPrefix(uri, deckContainer):
+		if c, ok := parseContainer(uri); ok { // by its names: its id moves as the server's list does
+			return serverKey(c.udn, c.title, c.artist)
+		}
 	}
 	return uri
+}
+
+// deckContainer starts a music server's album or playlist as Deck's favorite: Sonos has no link for one, so it's a
+// favorite here alone. x-deck-container:<the server's UDN>?id=…&title=…&artist=…: by its id, as the server last listed
+// it, and its title and artist, which find it again when the id has moved on (as MinimServer's, its place in a list).
+const deckContainer = "x-deck-container:"
+
+type container struct{ udn, id, title, artist string }
+
+// serverKey is favKey of a server's album or playlist, by its names: as url.Values{artist, title}.Encode() spells
+// them, made at once, as for each row's heart.
+func serverKey(udn, title, artist string) string {
+	return deckContainer + url.QueryEscape(udn) + "?artist=" + url.QueryEscape(artist) + "&title=" + url.QueryEscape(title)
+}
+
+func serverContainer(c container) string {
+	return deckContainer + url.QueryEscape(c.udn) + "?" +
+		url.Values{"artist": {c.artist}, "id": {c.id}, "title": {c.title}}.Encode()
+}
+
+func parseContainer(uri string) (container, bool) {
+	rest, ok := strings.CutPrefix(uri, deckContainer)
+	udn, query, _ := strings.Cut(rest, "?")
+	udn, err := url.QueryUnescape(udn)
+	q, err2 := url.ParseQuery(query)
+	c := container{udn: udn, id: q.Get("id"), title: q.Get("title"), artist: q.Get("artist")}
+	return c, ok && err == nil && err2 == nil && c.udn != "" && c.title != ""
 }
 
 // favID is a favorite's id, FV:2/<n>: DestroyObject takes anything, so nothing else goes to it.
@@ -61,6 +93,9 @@ var favID = regexp.MustCompile(`^FV:2/\d{1,9}$`)
 // saveFav saves didl as a favorite (do=save) where it is none yet (fid ""), or removes the favorite fid
 // (do=remove). A save of one that is a favorite already, or a removal of one gone already, is what was asked.
 func saveFav(ctx context.Context, fav *server, do, fid, didl string) error {
+	if fav.lf != nil {
+		return fav.lf.save(do, fid, didl)
+	}
 	var err error
 	switch {
 	case do == "save" && fid == "":
@@ -145,11 +180,11 @@ func (h *household) favorite(p playing, service func() string) (key, didl string
 	return favKey(key), didl
 }
 
-// itemFav is an album or playlist of a level of s as a Sonos favorite, as its ⋮'s Save to Favorites saves it: its key
-// and the DIDL-Lite to save, as the Sonos app saves one. A service's by its own link (containerOf), with the
-// household's account and its cover; the Music library's by its link, an imported playlist's file or an album's at the
-// speaker. "" for anything else: a track, which the heart saves as it plays, and a server's album, which Sonos has no
-// link for.
+// itemFav is an album or playlist of a level of s as a favorite, as its ⋮'s Save to Favorites saves it: its key and
+// the DIDL-Lite to save, as the Sonos app saves one. A service's by its own link (containerOf), with the household's
+// account and its cover; the Music library's by its link, an imported playlist's file or an album's at the speaker;
+// a server's by Deck's own (deckContainer), which stays in Deck's list alone. "" for anything else: a track, which
+// the heart saves as it plays.
 func (h *household) itemFav(s *server, e entry) (key, didl string) {
 	if !e.Container || !e.Acts() {
 		return "", ""
@@ -168,6 +203,15 @@ func (h *household) itemFav(s *server, e entry) (key, didl string) {
 			art = u.String()
 		}
 		didl = favItem(e.Title, "x-rincon-cpcontainer:*:*:*", uri, art, s.sv.name, md)
+	case kindServer: // Deck's alone: Sonos has no link for it (deckContainer)
+		if s.UDN == "" || e.Title == "" {
+			return "", ""
+		}
+		uri = serverContainer(container{udn: s.UDN, id: e.ID, title: e.Title, artist: e.Artist})
+		md := `<DIDL-Lite ` + didlNS + `><item id="` + esc(e.ID) + `" parentID="` + esc(e.Parent) +
+			`" restricted="true"><dc:title>` + esc(e.Title) + `</dc:title><upnp:class>` + esc(e.Class) +
+			`</upnp:class></item></DIDL-Lite>`
+		didl = favItem(e.Title, "x-deck-container:*:*:*", uri, e.Art, e.Artist, md)
 	case kindLibrary:
 		if e.Res == nil || !strings.HasPrefix(e.Res.URL, cifs) && !strings.HasPrefix(e.Res.URL, "x-rincon-playlist:") {
 			return "", ""
@@ -199,6 +243,10 @@ func (h *household) itemKey(s *server, e entry) string {
 	case kindLibrary:
 		if e.Res != nil && (strings.HasPrefix(e.Res.URL, cifs) || strings.HasPrefix(e.Res.URL, "x-rincon-playlist:")) {
 			return favKey(e.Res.URL)
+		}
+	case kindServer:
+		if s.UDN != "" && e.Title != "" {
+			return serverKey(s.UDN, e.Title, e.Artist)
 		}
 	}
 	return ""
@@ -236,7 +284,10 @@ func libraryFav(uri, title, player, protocol string) string {
 		`" restricted="true" parentID=""><upnp:class>object.item.audioItem.musicTrack</upnp:class>` +
 		`<desc id="cdudn" namespace="urn:schemas-rinconnetworks-com:metadata-1-0/">RINCON_AssociatedZPUDN</desc>` +
 		`</item></DIDL-Lite>`
-	art := "http://" + player + "/getaa?u=" + url.QueryEscape(uri) + "&v=45"
+	art := "" // with no speaker, none: the cover is a speaker's copy
+	if player != "" {
+		art = "http://" + player + "/getaa?u=" + url.QueryEscape(uri) + "&v=45"
+	}
 	return favItem(title, cmp.Or(protocol, "x-file-cifs:*:"+mimeOf(uri)+":*"), uri, art, "From Music Library", md)
 }
 
@@ -297,6 +348,23 @@ type favs struct {
 	accounts map[string]string // the household's account at a service, by its tag's number, as a favorite names it
 	busy     chan struct{}     // while a read is under way: closed when it's done
 	gen      uint64            // counts what makes a read under way out of date: a change told of, another player
+	local    *localFavs        // Deck's own list, brought in line at each whole read (localfav.go); nil for none
+	adopted  string            // the control local was last brought in line from: a read from another isn't trusted
+	confirm  bool              // that read found one missing that it didn't trust: the next read is whole
+}
+
+// aside is the favorites' work that no page waits for: their reads beside a page or after a heart, and the covers
+// kept (localFavs.keepArt), which those reads start. A test waits for it before its folder goes.
+var aside sync.WaitGroup
+
+// followed: es, read at most maxFavs, are all the speakers' favorites, for Deck's list to follow; with more, it
+// doesn't, as it would lose the rest.
+func followed(es []entry) bool {
+	if len(es) < maxFavs {
+		return true
+	}
+	log.Printf("favorites: the speakers have %d or more; Deck's list doesn't follow them", maxFavs)
+	return false
 }
 
 // account is the household's account at the service of uri, a service's link, as a saved favorite of that service
@@ -316,6 +384,20 @@ func (f *favs) account(uri string) string {
 // than a wrong one. One read at a time: while one is under way, the others take what was known, or wait for it
 // when nothing is, or a change was told of (a fresh one, or one after a change, then reads again).
 func (f *favs) lookup(ctx context.Context, s *server, fresh bool) (map[string]string, string, bool) {
+	if s.lf != nil { // Deck's own, kept in step with the speakers' as they're read (localfav.go)
+		if s.sonos != nil {
+			f.lookup(ctx, s.sonos, fresh)
+		} else {
+			f.mu.Lock()
+			if f.control != "" {
+				f.control, f.ids = "", nil
+				f.gen++
+			}
+			f.mu.Unlock()
+		}
+		ids, rev := s.lf.ids()
+		return ids, rev, true
+	}
 	for {
 		f.mu.Lock()
 		if s.Control != f.control {
@@ -342,12 +424,38 @@ func (f *favs) lookup(ctx context.Context, s *server, fresh bool) (map[string]st
 		}
 		busy, gen, ids, rev := make(chan struct{}), f.gen, f.ids, f.rev
 		f.busy = busy
-		if fresh {
+		if fresh || f.confirm { // a favorite missing at a first read is looked for again, whole
 			ids = nil
 		}
 		f.mu.Unlock()
-		ids, rev, accounts, err := readFavsSince(ctx, s.Control, ids, rev)
+		ids, rev, accounts, es, err := readFavsSince(ctx, s.Control, ids, rev)
+		adopted, confirm := false, false
+		l := f.local
+		if l != nil && err == nil && es != nil && followed(es) { // read whole: Deck's own list follows
+			f.mu.Lock()
+			trusted := f.adopted == s.Control
+			f.mu.Unlock()
+			var pushed bool
+			if pushed, err = l.push(ctx, s.Control, es, accounts); pushed && err == nil {
+				ids, rev, accounts, es, err = readFavsSince(ctx, s.Control, nil, "")
+			}
+			if err == nil && followed(es) {
+				if confirm, err = l.adopt(es, trusted); err == nil {
+					adopted = true
+					aside.Go(l.keepArt)
+				}
+			}
+			if err != nil {
+				log.Printf("favorites saved without the speakers: %v", err)
+			}
+		}
 		f.mu.Lock()
+		switch {
+		case adopted:
+			f.adopted, f.confirm = s.Control, confirm
+		case l != nil && err == nil && len(es) >= maxFavs: // read whole, past what Deck's list follows: nothing to
+			f.confirm = false // confirm, and the counter is asked again from here, until it moves
+		}
 		f.busy = nil
 		close(busy)
 		current := gen == f.gen // nothing told of meanwhile that this read may not have seen
@@ -369,16 +477,17 @@ func (f *favs) lookup(ctx context.Context, s *server, fresh bool) (map[string]st
 	}
 }
 
-// readFavsSince reads the favorites at control, unless their change counter is still rev, as when known were read.
+// readFavsSince reads the favorites at control, unless their change counter is still rev, as when known were read:
+// then es is nil.
 func readFavsSince(ctx context.Context, control string, known map[string]string, rev string) (map[string]string, string,
-	map[string]string, error) {
+	map[string]string, []entry, error) {
 	if known != nil {
 		p, err := browse(ctx, control, "FV:2", "*", 0, 1, func(string) []entry { return nil })
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", nil, nil, err
 		}
 		if p.Update != "" && p.Update == rev {
-			return known, rev, nil, nil
+			return known, rev, nil, nil, nil
 		}
 	}
 	return readFavs(ctx, control)
@@ -408,14 +517,36 @@ func (f *favs) stale() {
 	f.mu.Unlock()
 }
 
-// readFavs reads the favorites at control whole: each one's id by its key, their change counter, and the household's
-// account at each service, by its tag's number, as the first of its favorites naming one has it.
-func readFavs(ctx context.Context, control string) (ids map[string]string, rev string, accounts map[string]string, err error) {
+// readFavs reads the favorites at control whole: each one's id by its key, their change counter, the household's
+// account at each service, by its tag's number, as the first of its favorites naming one has it, and the favorites.
+func readFavs(ctx context.Context, control string) (ids map[string]string, rev string, accounts map[string]string,
+	es []entry, err error) {
 	none := func(string) bool { return false } // covers aren't wanted here
-	p, err := fullPage(ctx, 0, maxFavs, browsing(control, "FV:2", "*",
-		func(doc string) []entry { return parseFavorites(doc, control, none) }))
+	read := browsing(control, "FV:2", "*", func(doc string) []entry { return parseFavorites(doc, control, none) })
+	// Whole, or not at all: Deck's list would take one missing from a page that came short, from a list that
+	// changed between its pages, or from a reply without its counts and change counter, as removed.
+	var total int
+	var update string
+	p, err := fullPage(ctx, 0, maxFavs, func(ctx context.Context, start, count int) (page, error) {
+		p, err := read(ctx, start, count)
+		if err != nil {
+			return p, err
+		}
+		if start == 0 {
+			total, update = p.Total, p.Update
+		}
+		switch {
+		case !p.Counted || p.Update == "" || p.Returned < 0 || start+p.Returned > p.Total:
+			return page{}, errors.New("the favorites' reply doesn't add up")
+		case p.Total != total || p.Update != update:
+			return page{}, errors.New("the favorites changed while they were read")
+		case p.Returned != len(p.Entries) || p.Returned <= 0 && start < min(total, maxFavs):
+			return page{}, errors.New("the favorites came short")
+		}
+		return p, nil
+	})
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, nil, err
 	}
 	ids, accounts = map[string]string{}, map[string]string{}
 	for _, e := range p.Entries {
@@ -427,7 +558,7 @@ func readFavs(ctx context.Context, control string) (ids map[string]string, rev s
 			accounts[m[2]] = m[3]
 		}
 	}
-	return ids, p.Update, accounts, nil
+	return ids, p.Update, accounts, append([]entry{}, p.Entries...), nil // none is a list read: not nil
 }
 
 // heart is the heart for what plays: "on" for a favorite, "off" for what could be one, "" for what can't be one, or
@@ -448,7 +579,7 @@ func (h *household) favState(ctx context.Context, fav *server, p playing) (heart
 		return "", ""
 	}
 	switch key := h.favoriteKey(p); {
-	case key == "":
+	case key == "", fav.lf != nil && fav.sonos == nil && !fav.lf.keeps(key): // with no speaker, what only one plays: none
 		return "", rev
 	case ids[key] != "":
 		return "on", rev
@@ -554,19 +685,33 @@ func serviceNames(list string) map[string]string {
 	}
 }
 
-// unfavorite removes the favorite id (FV:2/n), that one alone, as its row's ⊖ asks. Then the room's pages hear of
+// keepFav saves didl as a favorite (do=save) or removes the favorite fid (do=remove) in Deck's list (saveFav), and
+// has the speakers follow aside, while one is found: the page is answered from the list, with no speaker to wait for.
+func (w *web) keepFav(fav *server, do, fid, didl string) error {
+	if err := saveFav(context.Background(), fav, do, fid, didl); err != nil {
+		return err
+	}
+	w.h.favs.forget()
+	if fav.sonos != nil {
+		aside.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), lanDeadline)
+			defer cancel()
+			w.h.favs.lookup(ctx, fav, true)
+		})
+	}
+	return nil
+}
+
+// unfavorite removes the favorite id (FV:L/n), that one alone, as its row's ⊖ asks. Then the room's pages hear of
 // it: the heart, and the favorites' page, which reads them again.
 func (w *web) unfavorite(rw http.ResponseWriter, r *http.Request) {
 	id := r.FormValue("id")
 	snap := w.h.snapshot(r.Context(), lanDeadline)
-	fav := snap.Favorites
-	if fav == nil || !favID.MatchString(id) {
+	if !localID.MatchString(id) {
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
 		return
 	}
-	err := saveFav(r.Context(), fav, "remove", id, "")
-	w.h.favs.forget()
-	if err != nil {
+	if err := w.keepFav(snap.Favorites, "remove", id, ""); err != nil {
 		log.Printf("remove favorite %q: %v", id, err)
 		fail(rw, r, noAnswer("Favorites", err))
 		return
@@ -577,21 +722,16 @@ func (w *web) unfavorite(rw http.ResponseWriter, r *http.Request) {
 	done(rw, r, "")
 }
 
-// favoriteItem saves an album or playlist as a Sonos favorite (do=save), or removes it (do=remove), as its ⋮'s Save
-// to or Remove from Favorites asks: the one at place n of level, as its row showed it (entryAt), saved as itemFav
-// has it. Then the room's pages hear of it, as of the heart.
+// favoriteItem saves an album or playlist as a favorite (do=save), or removes it (do=remove), as its ⋮'s Save to or
+// Remove from Favorites asks: the one at place n of level, as its row showed it (entryAt), saved as itemFav has it.
+// Then the room's pages hear of it, as of the heart.
 func (w *web) favoriteItem(rw http.ResponseWriter, r *http.Request) {
 	do, id, level := r.FormValue("do"), r.FormValue("id"), r.FormValue("level")
 	snap := w.h.snapshot(r.Context(), lanDeadline)
 	s := snap.server(r.FormValue("src"))
-	if do != "save" && do != "remove" || s == nil || s.Kind != kindService && s.Kind != kindLibrary || id == "" ||
-		level == "" {
+	if do != "save" && do != "remove" || s == nil || s.Kind != kindService && s.Kind != kindLibrary &&
+		s.Kind != kindServer || id == "" || level == "" {
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
-		return
-	}
-	fav := snap.Favorites
-	if fav == nil {
-		fail(rw, r, "There are no Sonos favorites to save to.")
 		return
 	}
 	ctx := r.Context()
@@ -611,14 +751,8 @@ func (w *web) favoriteItem(rw http.ResponseWriter, r *http.Request) {
 		fail(rw, r, "That can't be saved as a favorite, or the list changed meanwhile.")
 		return
 	}
-	ids, _, ok := w.h.favs.lookup(ctx, fav, true)
-	if !ok {
-		fail(rw, r, "Favorites didn't answer.")
-		return
-	}
-	err = saveFav(ctx, fav, do, ids[key], didl)
-	w.h.favs.forget()
-	if err != nil {
+	ids, _ := snap.Favorites.lf.ids()
+	if err := w.keepFav(snap.Favorites, do, ids[key], didl); err != nil {
 		log.Printf("favorite %s: %v", do, err)
 		fail(rw, r, noAnswer("Favorites", err))
 		return
@@ -642,8 +776,7 @@ func sameTrack(a, b string) bool {
 
 // favorite saves what plays in the device's room as a favorite (do=save), or removes it (do=remove): what the heart
 // showed, so a change made elsewhere meanwhile isn't undone. Then the room's pages hear of it; the page's script gets
-// the heart as the favorites are after it ("on", "off", or "" when they can't be read), so its heart is never one
-// the speakers don't have.
+// the heart as Deck's list is after it, "on" or "off" (keepFav).
 func (w *web) favorite(rw http.ResponseWriter, r *http.Request) {
 	do := r.FormValue("do")
 	if do != "save" && do != "remove" {
@@ -655,10 +788,6 @@ func (w *web) favorite(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fav := snap.Favorites
-	if fav == nil {
-		fail(rw, r, "There are no Sonos favorites to save to.")
-		return
-	}
 	ctx := r.Context()
 	now := readNow(ctx, g, snap.Names, snap.Models[g.ID], false, nil)
 	// The track the heart was for (key, as its page or stream named it): another playing by now is neither saved nor
@@ -685,14 +814,8 @@ func (w *web) favorite(rw http.ResponseWriter, r *http.Request) {
 		fail(rw, r, "What plays can't be saved as a favorite.")
 		return
 	}
-	ids, _, ok := w.h.favs.lookup(ctx, fav, true)
-	if !ok {
-		fail(rw, r, "Favorites didn't answer.")
-		return
-	}
-	err := saveFav(ctx, fav, do, ids[key], didl)
-	w.h.favs.forget()
-	if err != nil {
+	ids, _ := fav.lf.ids()
+	if err := w.keepFav(fav, do, ids[key], didl); err != nil {
 		log.Printf("favorite %s: %v", do, err)
 		fail(rw, r, noAnswer("Favorites", err))
 		return
@@ -701,10 +824,8 @@ func (w *web) favorite(rw http.ResponseWriter, r *http.Request) {
 		w.played(rw, r, "")
 		return
 	}
-	heart := ""
-	if ids, _, ok := w.h.favs.lookup(ctx, fav, true); ok {
-		heart = map[bool]string{true: "on", false: "off"}[ids[key] != ""]
-	}
+	ids, _ = fav.lf.ids()
+	heart := map[bool]string{true: "on", false: "off"}[ids[key] != ""]
 	if _, room, ok := chosenGroup(r, snap); ok {
 		w.live.kick(room)
 	}

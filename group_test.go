@@ -53,7 +53,11 @@ func (f *fakeHouse) topo() string {
 func (f *fakeHouse) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	b, _ := io.ReadAll(r.Body)
 	soapAction := strings.Trim(r.Header.Get("SOAPACTION"), `"`)
-	service, action, _ := strings.Cut(soapAction, "#")
+	service, action, ok := strings.Cut(soapAction, "#")
+	if !ok || action == "" { // a page or a cover the speaker doesn't serve
+		http.NotFound(rw, r)
+		return
+	}
 	args := map[string]string{}
 	for _, m := range tagRE.FindAllStringSubmatch(string(b), -1) {
 		args[m[1]] = m[2]
@@ -729,6 +733,7 @@ func TestHeart(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", do, rec.Code, rec.Body)
 		}
+		synced(t, h2) // the speakers follow aside
 		return rec.Body.String()
 	}
 	if got := tap("save"); got != "on" || f2.favs["FV:2/1"] != f2.uri {

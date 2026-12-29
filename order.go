@@ -243,9 +243,10 @@ func (sv *musicService) all(ctx context.Context, host, id string, tail bool) ([]
 	return out[:min(len(out), total-from)], nil
 }
 
-// favoritesAll reads the household's favorites whole, with their change counter, which their page follows.
-func favoritesAll(ctx context.Context, s *server, known func(string) bool) (page, error) {
-	p, err := fullPage(ctx, 0, maxFavs, browsing(s.Control, "FV:2", "*", parseFunc(s, known)))
-	p.Returned, p.Total = len(p.Entries), len(p.Entries)
-	return p, err
+// favoritesAll is Deck's favorites whole, with their change counter, which their page follows, for the room they're
+// read for (anyRate).
+func favoritesAll(ctx context.Context, s *server, known func(string) bool) page {
+	p := s.lf.page(known)
+	anyRate(ctx, p.Entries)
+	return p
 }

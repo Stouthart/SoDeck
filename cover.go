@@ -474,6 +474,21 @@ func (cv *covers) keep(key, ext string, b []byte) {
 	cv.mu.Unlock()
 }
 
+// copyOf is copy key, whole, and its kind, where Deck has one.
+func (cv *covers) copyOf(key string) ([]byte, string, bool) {
+	cv.mu.Lock()
+	cp, ok := cv.have[key]
+	cv.mu.Unlock()
+	if !ok {
+		return nil, "", false
+	}
+	b, err := os.ReadFile(filepath.Join(cv.dir, key+"."+cp.ext))
+	if err != nil || coverKind(b[:min(len(b), 512)]) != cp.ext {
+		return nil, "", false
+	}
+	return b, cp.ext, true
+}
+
 // forget drops copy key, and gives its file, for the caller to remove before it lets go of mu ("" for none). Under mu.
 func (cv *covers) forget(key string) string {
 	cp, ok := cv.have[key]

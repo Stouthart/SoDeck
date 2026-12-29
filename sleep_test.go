@@ -75,9 +75,9 @@ func TestSleepCard(t *testing.T) {
 	for _, c := range []struct {
 		left, lit int
 		head      string
-	}{{-1, -1, "Unavailable"}, {0, 0, ""}, {1, 5, "1 min left"}, {5, 5, "5 min left"}, {6, 10, "6 min left"},
-		{11, 15, "11 min left"}, {15, 15, "15 min left"}, {16, 30, "16 min left"}, {24, 30, "24 min left"},
-		{31, 60, "31 min left"}, {60, 60, "60 min left"}, {61, 60, "61 min left"}, {120, 60, "120 min left"}} {
+	}{{-1, -1, "Unavailable"}, {0, 0, ""}, {1, 5, "Stops in 1 min"}, {5, 5, "Stops in 5 min"}, {6, 10, "Stops in 6 min"},
+		{11, 15, "Stops in 11 min"}, {15, 15, "Stops in 15 min"}, {16, 30, "Stops in 16 min"}, {24, 30, "Stops in 24 min"},
+		{31, 60, "Stops in 31 min"}, {60, 60, "Stops in 60 min"}, {61, 60, "Stops in 61 min"}, {120, 60, "Stops in 120 min"}} {
 		card := sleepCard(c.left, false, true, "RINCON_K", "/rooms")
 		it := card.Items[0]
 		if card.ID != "sleep" || card.Left != c.head || card.Note != "" || !card.Live || it.V != c.lit ||
@@ -132,7 +132,7 @@ func TestSleepTimer(t *testing.T) {
 		strings.Index(rooms, `<section class="section rs"`); i < 0 || i != j {
 		t.Error("the sleep timer isn't Room settings' first card, live")
 	}
-	for _, want := range []string{`<h2>Sleep timer</h2><span class="meta">24 min left</span>`,
+	for _, want := range []string{`<h2>Sleep timer</h2><span class="meta">Stops in 24 min</span>`,
 		"the timer stops every room in the group", `<button class="seg on" name="v" value="30" aria-pressed="true">30<`,
 		`<button class="seg" name="v" value="0" aria-pressed="false">Off<`, `name="key" value="Sleep"`} {
 		if !strings.Contains(rooms, want) {
@@ -147,7 +147,7 @@ func TestSleepTimer(t *testing.T) {
 		t.Error("a room that isn't grouped has the group's warning")
 	}
 	if !strings.Contains(other, `id="sleep" data-sleep-seconds="1390"`) ||
-		!strings.Contains(other, `<span class="meta">24 min left</span>`) {
+		!strings.Contains(other, `<span class="meta">Stops in 24 min</span>`) {
 		t.Error("another room's card: the minutes shown, and the seconds its countdown starts from")
 	}
 	now := page("/now")

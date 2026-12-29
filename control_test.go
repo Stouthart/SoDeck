@@ -117,7 +117,12 @@ func (f *fakePlayer) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		http.NotFound(rw, r)
 		return
 	}
-	action := strings.TrimSuffix(strings.SplitN(r.Header.Get("SOAPACTION"), "#", 2)[1], `"`)
+	_, action, ok := strings.Cut(r.Header.Get("SOAPACTION"), "#")
+	if !ok { // a page or a cover the player doesn't serve
+		http.NotFound(rw, r)
+		return
+	}
+	action = strings.TrimSuffix(action, `"`)
 	args := map[string]string{}
 	for _, m := range tagRE.FindAllStringSubmatch(string(b), -1) {
 		args[m[1]] = m[2]
@@ -670,19 +675,13 @@ func TestLoadTakenUnanswered(t *testing.T) {
 // TestFavoritePlaysOn: a favorite plays though the page that asked went elsewhere meanwhile, as a play does.
 func TestFavoritePlaysOn(t *testing.T) {
 	f, app, h := newFakeHouse(t)
-	f.favs["FV:2/1"] = "http://192.0.2.1/a.flac"
+	h.favs.local.adopt([]entry{{ID: "FV:2/1", Title: "A", Fav: &favorite{URI: "http://192.0.2.1/a.flac"}}}, true)
+	h.snapshot(t.Context(), lanDeadline) // the rooms, read before
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	// The page goes as the favorites are read.
-	favs := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		cancel()
-		f.ServeHTTP(rw, r)
-	}))
-	defer favs.Close()
-	h.favorites = &server{Name: "Favorites", Kind: kindFavorites, Host: f.host, Control: favs.URL + "/control"}
+	cancel() // the page is gone already
 	f.took()
 	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://192.168.8.147:8788/play/favorite",
-		strings.NewReader(url.Values{"id": {"FV:2/1"}, "back": {"/"}}.Encode()))
+		strings.NewReader(url.Values{"id": {"FV:L/1"}, "back": {"/"}}.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("Origin", "http://192.168.8.147:8788")
 	r.AddCookie(&http.Cookie{Name: "room", Value: "RINCON_K"})
@@ -690,6 +689,7 @@ func TestFavoritePlaysOn(t *testing.T) {
 	if took := f.took(); !strings.Contains(took, "Play") {
 		t.Errorf("the favorite didn't play: %q", took)
 	}
+	h.snapshot(t.Context(), lanDeadline) // the rooms' read the play started, done before the fake goes
 }
 
 // TestMuteUnread: Mute toggles from the state read right before; a read that fails sends nothing, rather than mute a

@@ -152,6 +152,7 @@ func testStore(t *testing.T) *store {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(aside.Wait) // the favorites' reads and covers aside are done before the folder goes
 	return st
 }
 

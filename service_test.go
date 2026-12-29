@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -434,6 +435,88 @@ func TestSpotifySignIns(t *testing.T) {
 	}
 }
 
+// TestQobuzOwnSignIn: Qobuz is linked with no Sonos speaker, as Deck's own household: Link asks Qobuz's own address
+// for its page, with a household made at the first sign-in and kept in the settings, the same at the next, and Deck
+// itself as its device; the sign-in under way names Qobuz's number on Sonos. Spotify's Link still needs the
+// household's player.
+func TestQobuzOwnSignIn(t *testing.T) {
+	var mu sync.Mutex
+	var asked []string // each request's host and body
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		asked = append(asked, r.Host+r.URL.Path+" "+string(b))
+		mu.Unlock()
+		rw.Write([]byte(`<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><getAppLinkResponse ` +
+			`xmlns="http://www.sonos.com/Services/1.1"><getAppLinkResult><authorizeAccount><deviceLink>` +
+			`<regUrl>https://www.qobuz.com/signin/external?linkToken=x</regUrl><linkCode>c</linkCode>` +
+			`<linkDeviceId>d</linkDeviceId></deviceLink></authorizeAccount></getAppLinkResult></getAppLinkResponse>` +
+			`</s:Body></s:Envelope>`))
+	}))
+	defer srv.Close()
+	old := internet
+	defer func() { internet = old }()
+	c := srv.Client()
+	tr := c.Transport.(*http.Transport)
+	tr.TLSClientConfig.ServerName = "example.com" // the test server's certificate's, whatever host was asked
+	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	internet = c
+
+	st := testStore(t)
+	w := newWeb(newHousehold(), st, pollDefault) // no player
+	qb, sp := w.svcs[1], w.svcs[0]
+	defer qb.cancel()
+	link := func(sv *musicService) *http.Response {
+		rec := httptest.NewRecorder()
+		w.link(rec, httptest.NewRequest("POST", "/"+sv.slug+"/link", nil), sv)
+		return rec.Result()
+	}
+	household := ""
+	for i := range 2 {
+		if res := link(qb); res.StatusCode != http.StatusSeeOther || len(res.Cookies()) > 0 {
+			t.Fatalf("Qobuz's link without a player: %d, %v", res.StatusCode, res.Cookies())
+		}
+		qb.mu.Lock()
+		l := *qb.pending
+		qb.mu.Unlock()
+		if household == "" {
+			household = st.get().Household
+		}
+		if !strings.HasPrefix(household, "SoDeck_") || len(household) < 20 || l.household != household ||
+			l.serial != household || l.service != 31 || l.uri != "https://www.qobuz.com/api.xml/0.3/sonos" ||
+			l.URL != "https://www.qobuz.com/signin/external?linkToken=x" {
+			t.Fatalf("sign-in %d: %+v, household kept %q", i, l, household)
+		}
+		mu.Lock()
+		a := asked[len(asked)-1]
+		mu.Unlock()
+		if !strings.HasPrefix(a, "www.qobuz.com/api.xml/0.3/sonos ") ||
+			!strings.Contains(a, "<deviceId>"+household+"</deviceId>") ||
+			!strings.Contains(a, "<householdId>"+household+"</householdId>") {
+			t.Errorf("sign-in %d asked %s", i, a)
+		}
+		if st.get().Household != household {
+			t.Errorf("sign-in %d: another household %q, was %q", i, st.get().Household, household)
+		}
+	}
+	res := link(sp)
+	note := ""
+	for _, k := range res.Cookies() {
+		note += k.Value
+	}
+	if !strings.Contains(note, "No+Sonos+speaker") && !strings.Contains(note, "No%20Sonos%20speaker") {
+		t.Errorf("Spotify's link without a player: %d, note %q", res.StatusCode, note)
+	}
+	mu.Lock()
+	n := len(asked)
+	mu.Unlock()
+	if n != 2 {
+		t.Errorf("%d requests to the services, want Qobuz's two", n)
+	}
+}
+
 // TestContainerIDQuery: an album or playlist id that would add to its link's query is none: the link the speaker gets
 // names the household's service and account alone.
 func TestContainerIDQuery(t *testing.T) {
@@ -481,5 +564,52 @@ func TestRoomQuality(t *testing.T) {
 		if got := roomQuality(h); got != c.want {
 			t.Errorf("rate %q, quality %q: %q, want %q", c.rate, c.quality, got, c.want)
 		}
+	}
+}
+
+// TestSpotifyNeedsSonos: Spotify, which only a Sonos speaker plays, is a source while Deck has the speakers'
+// favorites, and gone with no speaker, as the Music library is; Qobuz, which Deck signs in to itself, either way.
+func TestSpotifyNeedsSonos(t *testing.T) {
+	h := newHousehold()
+	close(h.ready)
+	w := newWeb(h, testStore(t), pollDefault)
+	if err := w.st.update(func(s *settings) {
+		s.Spotify = &serviceLogin{Service: 9, URI: "https://spotify.example/sonos", Household: "Sonos_H", Device: "D",
+			Token: "t", Key: "k"}
+		s.Qobuz = &serviceLogin{Service: 31, URI: "https://www.qobuz.com/api.xml/0.3/sonos", Household: "SoDeck_H",
+			Device: "SoDeck_H", Token: "t", Key: "k"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sources := func() []string {
+		var out []string
+		for _, s := range h.snapshot(t.Context(), 0).Servers {
+			if s.Kind == kindService {
+				out = append(out, s.Slug)
+			}
+		}
+		return out
+	}
+	cards := func() (spotify, qobuz bool) {
+		rec := httptest.NewRecorder()
+		w.settings(rec, httptest.NewRequest(http.MethodGet, "http://192.168.8.147:8788/settings", nil))
+		page := rec.Body.String()
+		return strings.Contains(page, `id="spotify"`), strings.Contains(page, `id="qobuz"`)
+	}
+	if got := sources(); !slices.Equal(got, []string{"qobuz"}) {
+		t.Errorf("no speaker: %q", got)
+	}
+	if spotify, qobuz := cards(); spotify || !qobuz {
+		t.Errorf("no speaker, Settings' cards: Spotify %v, Qobuz %v", spotify, qobuz)
+	}
+	h.mu.Lock()
+	h.player, h.favorites = "192.168.8.10:1400", &server{Name: "Favorites", Kind: kindFavorites, Host: "192.168.8.10:1400",
+		Control: "http://192.168.8.10:1400/MediaServer/ContentDirectory/Control"}
+	h.mu.Unlock()
+	if got := sources(); !slices.Equal(got, []string{"spotify", "qobuz"}) {
+		t.Errorf("with a speaker: %q", got)
+	}
+	if spotify, qobuz := cards(); !spotify || !qobuz {
+		t.Errorf("with a speaker, Settings' cards: Spotify %v, Qobuz %v", spotify, qobuz)
 	}
 }

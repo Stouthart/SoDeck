@@ -82,7 +82,7 @@ const (
 	loneService = "it comes from a music service, which only a Sonos room can open"
 	loneShare   = "its song is on a share SoDeck can't hand out, so only a Sonos room can open it"
 	loneAlbum   = "a favorite album or playlist of the Music library" + sonosOnly
-	loneDSD     = "Android has no reader for DSD"
+	loneDSD     = "a room on its own has no reader for DSD"
 	loneOther   = "only what it can fetch itself plays there: a music server's tracks, Music library songs and stations with a web address"
 )
 
@@ -333,68 +333,130 @@ func toldFavorite(g room, e entry) favorite {
 	return f
 }
 
-// playFav plays the favorite id.
+// playFav plays the favorite id (FV:L/n), as Favorites listed it.
 func (w *web) playFav(rw http.ResponseWriter, r *http.Request) {
 	g, snap, ok := w.formGroup(rw, r)
 	if !ok {
 		return
 	}
 	id := r.FormValue("id")
-	if snap.Favorites == nil || !strings.HasPrefix(id, "FV:2/") {
+	if !localID.MatchString(id) {
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
 		return
 	}
 	wanted := takeTurn(g) // as it's asked for, before the favorites are read
 	// The queue fills and plays on after the answer, as for a page that went elsewhere meanwhile.
 	ctx := w.forRoom(context.WithoutCancel(r.Context()), r, g)
-	s := snap.Favorites
-	p, err := favoritesAll(ctx, s, w.h.known) // all of them, as their page lists them: the 101st plays too
-	if err != nil {
-		fail(rw, r, noAnswer("Favorites", err))
+	p := favoritesAll(ctx, snap.Favorites, w.h.known) // all of them, as their page lists them: the 101st plays too
+	i := slices.IndexFunc(p.Entries, func(e entry) bool { return e.ID == id })
+	if i < 0 {
+		fail(rw, r, "That favorite is gone.")
 		return
 	}
-	for i, e := range p.Entries {
-		if e.ID != id {
+	e := p.Entries[i]
+	if !e.Playable() {
+		if e.Any && e.dsd() {
+			fail(rw, r, refused(g, "play", e.Title, &heldBack{link: e.Fav.URI, dsd: true}))
+			return
+		}
+		fail(rw, r, e.Title+" is a shortcut to a page of a service, which only the Sonos app can open.")
+		return
+	}
+	// An album or playlist a room on its own can't be told to play as one: its tracks, from the first, as a speaker
+	// queues them. none: what the source's failure says.
+	var tracks []entry
+	var err error
+	var none func(error) string
+	lib := slices.IndexFunc(snap.Servers, func(s *server) bool { return s.Kind == kindLibrary })
+	if list, ok := listFile(*e.Fav); ok && g.Lone && lib >= 0 && w.sharing() != nil {
+		// A Music library playlist's file: its tracks, by Deck's own address
+		tracks, _, err = allTracks(ctx, snap.Servers[lib], list, 0, w.h.known)
+		none = func(err error) string { return noAnswer(snap.Servers[lib].Name, err) }
+	} else if c, ok := parseContainer(e.Fav.URI); ok {
+		// A music server's album or playlist, Deck's own favorite: in any room
+		tracks, err = w.serverTracks(ctx, snap, c)
+		none = func(err error) string { return e.Title + ": " + err.Error() + "." }
+	} else if sv, list, ok := serviceContainer(w.svcs, e.Fav.URI); ok && g.Lone {
+		// A Qobuz album or playlist: its tracks, by Deck's own address
+		tracks, _, err = sv.tracks(ctx, snap.Player, list, 0)
+		none = func(err error) string {
+			return sourceNoAnswer(&server{Name: sv.name, Kind: kindService, sv: sv}, list, err)
+		}
+	}
+	switch {
+	case none == nil:
+		err = playFavorite(ctx, g, toldFavorite(g, e), wanted)
+	case err != nil:
+		log.Printf("favorite %q: %v", e.Title, err)
+		fail(rw, r, none(err))
+		return
+	case len(tracks) == 0:
+		fail(rw, r, "Nothing in "+e.Title+" can be played.")
+		return
+	default:
+		err = playTracks(ctx, g, tracks, 0, wanted)
+	}
+	if err != nil {
+		log.Printf("favorite on %q: %v", g.Name, err)
+		fail(rw, r, refused(g, "play", e.Title, err))
+		return
+	}
+	w.played(rw, r, "e"+strconv.Itoa(i))
+}
+
+// serverTracks is the tracks of c, a server's album or playlist as a favorite (deckContainer): at its id while the
+// server still has it there under its title and artist; else found again by those (findContainer).
+func (w *web) serverTracks(ctx context.Context, snap snapshot, c container) ([]entry, error) {
+	i := slices.IndexFunc(snap.Servers, func(s *server) bool { return s.Kind == kindServer && s.UDN == c.udn })
+	if i < 0 {
+		return nil, errors.New("its music server isn't found now")
+	}
+	s := snap.Servers[i]
+	id := c.id
+	if e, err := metadata(ctx, s.Control, id, parseFunc(s, w.h.known)); err != nil || !e.Container || e.Title != c.title ||
+		e.Artist != c.artist {
+		if id, err = findContainer(ctx, s, c, w.h.known); err != nil {
+			return nil, err
+		}
+	}
+	tracks, _, err := allTracks(ctx, s, id, 0, w.h.known)
+	return tracks, err
+}
+
+// findContainer finds c on server s by its title (UPnP Search): the one by its artist, else the only one of its title,
+// when the reply holds every one that has it.
+func findContainer(ctx context.Context, s *server, c container, known func(string) bool) (string, error) {
+	quote := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	out, err := soap(ctx, s.Control, "ContentDirectory", "Search", "<ContainerID>0</ContainerID><SearchCriteria>"+
+		esc(`upnp:class derivedfrom "object.container" and dc:title = "`+quote.Replace(c.title)+`"`)+
+		"</SearchCriteria><Filter>*</Filter><StartingIndex>0</StartingIndex><RequestedCount>50</RequestedCount>"+
+		"<SortCriteria></SortCriteria>", "Result", "NumberReturned", "TotalMatches")
+	if err != nil {
+		return "", err
+	}
+	if !plainText(out[0]) {
+		return "", errors.New("DIDL-Lite with a DTD")
+	}
+	returned, errR := strconv.Atoi(out[1])
+	total, errT := strconv.Atoi(out[2])
+	es := parseFunc(s, known)(out[0])
+	// Every album with the title was seen: as many as the server counts, and each of them read (the parser keeps what
+	// came before a fault).
+	whole := errR == nil && errT == nil && returned > 0 && returned == total && len(es) == returned
+	var named []string
+	for _, e := range es {
+		if !e.Container || e.Title != c.title {
 			continue
 		}
-		if !e.Playable() {
-			if e.Any && e.dsd() {
-				fail(rw, r, refused(g, "play", e.Title, &heldBack{link: e.Fav.URI, dsd: true}))
-				return
-			}
-			fail(rw, r, e.Title+" is a shortcut to a page of a service, which only the Sonos app can open.")
-			return
+		if e.Artist == c.artist {
+			return e.ID, nil
 		}
-		lib := slices.IndexFunc(snap.Servers, func(s *server) bool { return s.Kind == kindLibrary })
-		if list, ok := listFile(*e.Fav); ok && g.Lone && lib >= 0 && w.sharing() != nil {
-			// A Music library playlist's file: its tracks, by Deck's own address, from the first, as on a Sonos room
-			tracks, _, err := allTracks(ctx, snap.Servers[lib], list, 0, w.h.known)
-			if err != nil {
-				log.Printf("favorite %q: %v", e.Title, err)
-				fail(rw, r, noAnswer(snap.Servers[lib].Name, err))
-				return
-			}
-			if len(tracks) == 0 {
-				fail(rw, r, "Nothing in "+e.Title+" can be played.")
-				return
-			}
-			if err := playTracks(ctx, g, tracks, 0, wanted); err != nil {
-				log.Printf("favorite on %q: %v", g.Name, err)
-				fail(rw, r, refused(g, "play", e.Title, err))
-				return
-			}
-			w.played(rw, r, "e"+strconv.Itoa(i))
-			return
-		}
-		if err := playFavorite(ctx, g, toldFavorite(g, e), wanted); err != nil {
-			log.Printf("favorite on %q: %v", g.Name, err)
-			fail(rw, r, refused(g, "play", e.Title, err))
-			return
-		}
-		w.played(rw, r, "e"+strconv.Itoa(i))
-		return
+		named = append(named, e.ID)
 	}
-	fail(rw, r, "That favorite is gone.")
+	if len(named) == 1 && whole {
+		return named[0], nil
+	}
+	return "", errors.New(s.Name + " doesn't have it now")
 }
 
 // control is the player's buttons: do names the one pressed.

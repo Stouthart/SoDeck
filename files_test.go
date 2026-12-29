@@ -523,7 +523,8 @@ func TestListFileFavoriteOnALoneRoom(t *testing.T) {
 
 	defer func(p func(int) int) { pick = p }(pick)
 	pick = func(n int) int { return n - 1 } // a random start would be the last
-	rec := post(app, "/play/favorite", g.ID, url.Values{"id": {"FV:2/1"}, "back": {"/"}})
+	inStepNow(t, w)
+	rec := post(app, "/play/favorite", g.ID, url.Values{"id": {"FV:L/1"}, "back": {"/"}})
 	settled(g)
 	note, _ := cookie(rec, "note")
 	player.mu.Lock()
@@ -535,7 +536,7 @@ func TestListFileFavoriteOnALoneRoom(t *testing.T) {
 	}
 
 	w.files = nil // no shares: nothing to hand out
-	rec = post(app, "/play/favorite", g.ID, url.Values{"id": {"FV:2/1"}, "back": {"/"}})
+	rec = post(app, "/play/favorite", g.ID, url.Values{"id": {"FV:L/1"}, "back": {"/"}})
 	note, _ = cookie(rec, "note")
 	note, _ = url.QueryUnescape(note)
 	player.mu.Lock()

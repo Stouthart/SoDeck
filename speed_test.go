@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -153,6 +154,28 @@ func TestFastest(t *testing.T) {
 	}
 }
 
+// TestFastestTakesNoSub: a Sub (or a surround, a Boost) answers for its household, but isn't a room of it: with only
+// it on, the rooms it names may all be off, and no speaker answered. With a room's player answering too, that one's
+// household is taken.
+func TestFastestTakesNoSub(t *testing.T) {
+	a, b, ha, hb := startTwins(t)
+	ctx := t.Context()
+	b.mu.Lock()
+	b.topo = `<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="RINCON_A" ID="A:1"><ZoneGroupMember UUID="RINCON_A" ` +
+		`Location="http://` + ha + `/xml/device_description.xml" ZoneName="Living Room"/><ZoneGroupMember ` +
+		`UUID="RINCON_B" Location="http://` + hb + `/xml/device_description.xml" ZoneName="Living Room" Invisible="1"/>` +
+		`</ZoneGroup></ZoneGroups></ZoneGroupState>`
+	b.mu.Unlock()
+
+	if _, host, err := fastest(ctx, "", []string{hb}, 0); !errors.Is(err, errNotARoom) {
+		t.Errorf("a Sub alone: %q, %v", host, err)
+	}
+	a.setPause(200 * time.Millisecond)
+	if _, host, err := fastest(ctx, hb, []string{ha}, 0); err != nil || host != ha {
+		t.Errorf("a Sub first, a room after: %q, %v", host, err)
+	}
+}
+
 // TestReadHouse: a search takes the household from the player that answers first, whatever came first: the player
 // used before, the players found and the rooms known are asked together; its favorites and library are its own.
 func TestReadHouse(t *testing.T) {
@@ -193,7 +216,8 @@ func TestReadHouse(t *testing.T) {
 	}
 }
 
-// TestSnapshotDoesntWait: a page waits for a slow player no longer than it says, and goes on with the grouping it has;
+// TestSnapshotDoesntWait: a page waits for a slow player no longer than it says, and not at all for a grouping that is
+// merely old, and goes on with the grouping it has;
 // the read goes on for the next page, which finds the household from the player that answered, favorites and library
 // with it (as copies: a page may hold the others); an action waits for the grouping as it is.
 func TestSnapshotDoesntWait(t *testing.T) {
@@ -269,6 +293,15 @@ func TestSnapshotDoesntWait(t *testing.T) {
 	if u, _ := url.Parse(s.Favorites.Control); u == nil || u.Host != hb {
 		t.Errorf("favorites' control %q", s.Favorites.Control)
 	}
+
+	// A page doesn't wait for a grouping that is merely old: nothing says it changed. It's read aside, for the next.
+	h = newHouse()
+	a.setPause(300 * time.Millisecond)
+	t0 = time.Now()
+	if s := h.snapshot(t.Context(), pageWait); kitchen(s) != "Old kitchen" || time.Since(t0) > 100*time.Millisecond {
+		t.Errorf("a page with an old grouping: %q after %v", kitchen(s), time.Since(t0))
+	}
+	h.snapshot(t.Context(), lanDeadline) // that read done
 
 	// An action wants the grouping as it is: it waits, for a player that answers before the others are asked.
 	h = newHouse()
@@ -380,7 +413,7 @@ func TestPageDoesntWaitForASlowRoom(t *testing.T) {
 	// The favorites' counter is due: read beside the room's state, not after it.
 	watched(false)
 	h.favorites = &server{Name: "Favorites", Kind: kindFavorites, Host: host, Control: "http://" + host + "/fav"}
-	h.favs = favs{control: h.favorites.Control, rev: "7", ids: map[string]string{"x": "FV:2/1"}}
+	h.favs.control, h.favs.rev, h.favs.ids = h.favorites.Control, "7", map[string]string{"x": "FV:2/1"} // Deck's list kept
 	f.mu.Lock()
 	f.title, f.pause, f.favPause = "Fourth", 300*time.Millisecond, 300*time.Millisecond
 	f.mu.Unlock()

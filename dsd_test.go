@@ -95,12 +95,12 @@ func TestDSDFavoritePageAndPlay(t *testing.T) {
 		rec := httptest.NewRecorder()
 		app.ServeHTTP(rec, r)
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `<span class="why">DSD</span>`) ||
-			strings.Contains(rec.Body.String(), `form="fav" name="id" value="FV:2/1"`) {
+			strings.Contains(rec.Body.String(), `form="fav" name="id" value="FV:L/1"`) {
 			t.Errorf("%s favorites: status=%d, DSD favorite is not visibly held back", order, rec.Code)
 		}
 	}
 	f.took()
-	rec := post(app, "/play/favorite", g.ID, url.Values{"id": {"FV:2/1"}, "back": {"/"}})
+	rec := post(app, "/play/favorite", g.ID, url.Values{"id": {"FV:L/1"}, "back": {"/"}})
 	note, _ := cookie(rec, "note")
 	note, _ = url.QueryUnescape(note)
 	if !strings.Contains(note, "DSD") {
