@@ -455,7 +455,7 @@ func (cv *covers) keep(key, ext string, b []byte) {
 		return
 	}
 	name := filepath.Join(cv.dir, key+"."+ext)
-	if err := writeFile(name, b, false); err != nil {
+	if err := writeTo(name, b, false); err != nil {
 		log.Printf("cover copy: %v", err)
 		return
 	}

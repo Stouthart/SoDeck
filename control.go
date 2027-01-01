@@ -545,7 +545,7 @@ func replaceWith(ctx context.Context, g room, tracks []entry, k int, wanted func
 	shuffled, back, err := shuffleAside(ctx, g)
 	started := false
 	defer func() { back(started) }()
-	if err != nil {
+	if err != nil || !wanted() {
 		return err
 	}
 	if k < 0 {
@@ -1024,7 +1024,7 @@ func queueContainer(ctx context.Context, g room, uri, meta, how, track string, p
 		return err
 	}
 	isQueued, err := queued(ctx, g)
-	if err != nil {
+	if err != nil || !wanted() {
 		return err
 	}
 	shuffled, started := false, false
@@ -1032,7 +1032,7 @@ func queueContainer(ctx context.Context, g room, uri, meta, how, track string, p
 		var back func(bool)
 		shuffled, back, err = shuffleAside(ctx, g)
 		defer func() { back(started) }()
-		if err != nil {
+		if err != nil || !wanted() {
 			return err
 		}
 	}

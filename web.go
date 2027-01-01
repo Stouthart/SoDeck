@@ -62,7 +62,7 @@ type web struct {
 	etags     map[string]string // each static file's own hash, by its name: its ETag
 	gz        map[string][]byte // each static text file gzipped once, at the best level, by its name
 	stopping  <-chan struct{}
-	uploading sync.Mutex // one logo upload at a time, from its first byte: each holds up to 2 MB twice
+	logo      *logoStore // nil: no logo, and no Logo card in Settings
 
 	// sharing rereads the settings (shareFrom) on demand. shareMu guards shareRead and files.
 	shareFrom []string
@@ -114,9 +114,11 @@ type view struct {
 	Found     string   // Settings: what the last search found
 	UpLabel   string   // what Up does, for a screen reader: "Up a level" unless it says otherwise
 	Logo      string   // the logo's address, while it shows in the sidebar; "" for none
+	LogoCard  bool     // Settings: its Logo card, while there's a place for the logo
 	LogoV     string   // Settings: the logo's address, shown or not
 	LogoOn    bool     // Settings: it shows on this device
 	LogoIs    string   // Settings: its type and size
+	LogoErr   string   // Settings: what went wrong with it, said once, in its card
 	Step      int      // the device's volume step, for Settings' choice: what − and + move by; a slider moves freely
 	Skip      int      // the device's Quick skip: Now Playing's buttons, and Settings; 0 for off
 	Ask       *ask     // a question before a room joins the group, or nil
@@ -220,7 +222,7 @@ type item struct {
 	Glyph    template.HTML // what shows under the cover: a folder, or a note
 	On       bool          // the queue's track playing (Pos is Now.Index)
 	Key      string        // a track in short (trackKeys), on its row or tile for the script; "" for others
-	Heart    string        // its ⋮'s Save to or Remove from Favorites (view.Hearts)
+	Heart    string        // its ⋮'s Add to or Remove from Favorites (view.Hearts)
 	Plays    bool          // a list's track that plays in the room now (markPlaying): marked as the queue's is
 }
 
@@ -244,25 +246,38 @@ func (v view) items(class string) []item {
 	if rest != "" {
 		rest = "&" + rest
 	}
+	queue := v.Page == "queue"
 	covers := 0
-	for i, e := range v.Entries {
+	var lastThumb, lastArt string
+	for i := range v.Entries {
+		e := &v.Entries[i]
 		at := v.Start + i
-		it := item{E: &v.Entries[i], N: at, Pos: at + 1, Class: class, Row: class == "row", Link: v.Link(e, at), Acts: e.Acts(),
-			Detail: e.Detail(), Art: artPath(e.Thumb), Glyph: icon("music")}
-		it.Playable, it.TooHigh = e.fits()
-		if e.SonosOnly {
-			it.Playable, it.Detail = false, "Plays on Sonos"
-		}
+		it := item{E: e, N: at, Pos: at + 1, Class: class, Row: class == "row", Glyph: icon("music")}
 		if e.Container {
 			it.Glyph = icon("folder")
 		}
 		if e.Thumb != "" { // the first eagerCovers that have a cover
-			it.Eager = covers < eagerCovers
+			if e.Thumb != lastThumb {
+				lastThumb, lastArt = e.Thumb, artPath(e.Thumb)
+			}
+			it.Art, it.Eager = lastArt, covers < eagerCovers
 			covers++
 		}
+		if queue {
+			it.Detail, it.On = e.Detail(), it.Pos == v.Now.Index
+			out[i] = it
+			continue
+		}
+		it.Link, it.Acts = v.Link(*e, at), e.Acts()
+		it.Playable, it.TooHigh = e.fits()
 		if it.TooHigh {
 			a := e.Around()
 			it.Before, it.Format = a.Before, a.Format
+		} else if !e.SonosOnly {
+			it.Detail = e.Detail()
+		}
+		if e.SonosOnly {
+			it.Playable, it.Detail = false, "Plays on Sonos"
 		}
 		if it.Acts {
 			it.Act = actPrefix + url.QueryEscape(e.ID) + rest
@@ -273,7 +288,6 @@ func (v view) items(class string) []item {
 		if i < len(v.Hearts) {
 			it.Heart = v.Hearts[i]
 		}
-		it.On = it.Pos == v.Now.Index
 		// A track that can't play isn't what plays: no key, as its row has none for the script, so it never counts
 		// among the rows of one name (markPlaying).
 		if !e.Container && e.Fav == nil && it.Playable {
@@ -496,7 +510,7 @@ func newWeb(h *household, st *store, poll time.Duration) *web {
 		cv = &covers{jobs: make(chan struct{}, coverJobs), have: map[string]coverFile{}, busy: map[string]*coverFetch{},
 			failed: map[string]coverMiss{}}
 	}
-	local := openLocal(st.dir)
+	local := st.local
 	h.favs.mu.Lock()
 	h.favs.local = local
 	h.favs.mu.Unlock()
@@ -509,6 +523,9 @@ func newWeb(h *household, st *store, poll time.Duration) *web {
 	local.keep = w.keeps
 	local.getArt = w.favArt
 	w.local = local
+	if w.logo, err = openLogo(st.dir, true); err != nil { // the sidebar has none, and Settings no Logo card
+		log.Printf("logo: %v", err)
+	}
 	return w
 }
 
@@ -540,10 +557,12 @@ func (w *web) routes() http.Handler {
 	mux.HandleFunc("POST /settings/theme", w.setTheme)
 	mux.HandleFunc("POST /settings/step", w.setStep)
 	mux.HandleFunc("POST /settings/skip", w.setSkip)
-	mux.HandleFunc("POST /settings/logo", w.uploadLogo)
-	mux.HandleFunc("POST /settings/logo/show", w.showLogo)
-	mux.HandleFunc("POST /settings/logo/remove", w.removeLogo)
-	mux.HandleFunc("GET /logo", w.logo)
+	if w.logo != nil {
+		mux.HandleFunc("POST /settings/logo", w.uploadLogo)
+		mux.HandleFunc("POST /settings/logo/show", w.showLogo)
+		mux.HandleFunc("POST /settings/logo/remove", w.removeLogo)
+		mux.HandleFunc("GET /logo", w.serveLogo)
+	}
 	mux.HandleFunc("GET /events", w.events)
 	mux.HandleFunc("GET /art", w.art)
 	mux.HandleFunc("GET /file", w.file)
@@ -708,10 +727,13 @@ func (w *web) start(r *http.Request, page string, work func(snapshot)) (view, sn
 	w.h.wait(ctx, firstWait)
 	snap := w.h.snapshot(ctx, pageWait)
 	v := view{Page: page, Here: r.URL.RequestURI(), Searching: !snap.Scanned, Update: snap.Update, Skip: skipOf(r)}
-	if lg, _ := w.st.logo(); lg.File != "" { // the logo, unless this device hides it
-		v.LogoV, v.LogoOn, v.LogoIs = "/logo?v="+lg.V, !logoHidden(r), logoKind(lg)
-		if v.LogoOn {
-			v.Logo = v.LogoV
+	if w.logo != nil {
+		v.LogoCard = true
+		if s := w.logo.get(); s.File != "" { // the logo, unless this device hides it
+			v.LogoV, v.LogoOn, v.LogoIs = "/logo?v="+s.V, !logoHidden(r), logoKind(s)
+			if v.LogoOn {
+				v.Logo = v.LogoV
+			}
 		}
 	}
 	g, chosen, ok := chosenGroup(r, snap)
@@ -833,7 +855,7 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 	var s *server
 	var p page
 	var err error
-	var title, parent, parentID, level string
+	var title, parent, parentID, level, root string
 	var whole bool // the level read whole, to be put in the device's order (see order.go)
 	chain := chainOf(q["p"], q.Get("id"))
 	var favAt *server  // the household's favorites, for the ⋮s' hearts
@@ -850,7 +872,7 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 			w.inStep(r.Context(), s)
 		}
 		ctx := w.forRoom(r.Context(), r, g) // what the chosen room plays: a room on its own, any rate, files by Deck
-		root := map[sourceKind]string{kindServer: "0", kindLibrary: "0", kindFavorites: "FV:2", kindService: serviceRoot}[s.Kind]
+		root = map[sourceKind]string{kindServer: "0", kindLibrary: "0", kindFavorites: "FV:2", kindService: serviceRoot}[s.Kind]
 		id := cmp.Or(q.Get("id"), root)
 		level = id
 		parse := parseFunc(s, w.h.known)
@@ -951,7 +973,7 @@ func (w *web) browse(rw http.ResponseWriter, r *http.Request) {
 	for i := range v.Sources {
 		v.Sources[i].On = v.Sources[i].Path == "/"+s.Slug
 	}
-	if title != s.Name {
+	if level != root {
 		v.Parent, v.Up = parent, "/"+s.Slug
 		if parentID != "" {
 			v.Up = levelPath(s.Slug, parentID)
@@ -1180,6 +1202,10 @@ func (w *web) settings(rw http.ResponseWriter, r *http.Request) {
 		c.Page, c.Err = sv.state()
 		v.Services = append(v.Services, c)
 	}
+	if c, err := choiceOf(r, "logo-err"); err == nil {
+		v.LogoErr = logoErrs[c.Value]
+		setChoice(rw, r, "logo-err", "")
+	}
 	w.render(rw, r, "settings", v)
 }
 
@@ -1381,7 +1407,7 @@ var pageBufs = make(chan *bytes.Buffer, 4)
 func setChoice(rw http.ResponseWriter, r *http.Request, name, value string) {
 	c := &http.Cookie{Name: cookieName(r, name), Value: value, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: r.TLS != nil, MaxAge: 10 * 365 * 24 * 60 * 60}
-	if name == "note" || name == "pop" {
+	if name == "note" || name == "pop" || name == "logo-err" {
 		c.MaxAge = 0
 	}
 	if value == "" {
@@ -1403,6 +1429,29 @@ func cookieName(r *http.Request, name string) string {
 // choiceOf is r's cookie of a setting (setChoice).
 func choiceOf(r *http.Request, name string) (*http.Cookie, error) {
 	return r.Cookie(cookieName(r, name))
+}
+
+// What logo.go, the same in Cahier, Courant, SoDeck and Vigil, asks of each app: the device's choice, Show or Hide (hidden
+// while its cookie says so; shown, the default, without), and the way back to Settings after a logo's form, with the
+// code of what went wrong (logoErrs), or "".
+func (w *web) setChoice(rw http.ResponseWriter, r *http.Request, name, value string) {
+	setChoice(rw, r, name, value)
+}
+
+func logoHidden(r *http.Request) bool {
+	c, err := choiceOf(r, "logo")
+	return err == nil && c.Value == "hide"
+}
+
+func (w *web) logoDone(rw http.ResponseWriter, r *http.Request, code string) {
+	switch {
+	case code != "" && inPlace(r): // the script says it in the card
+		fail(rw, r, logoErrs[code])
+		return
+	case code != "":
+		setChoice(rw, r, "logo-err", code)
+	}
+	done(rw, r, "logo")
 }
 
 func theme(r *http.Request) string {
@@ -1445,4 +1494,22 @@ func num(n int) string {
 		s = s[:i] + "," + s[i:]
 	}
 	return s
+}
+
+// size writes a number of bytes as the disk's maker counts them, in thousands: 512 bytes, 18 kB, 9.5 MB, 1.8 GB.
+func size(n int64) string {
+	if n < 1000 {
+		return strconv.FormatInt(n, 10) + " bytes"
+	}
+	v, unit := float64(n)/1000, "kB"
+	for _, u := range []string{"MB", "GB", "TB"} {
+		if v < 999.5 {
+			break
+		}
+		v, unit = v/1000, u
+	}
+	if v < 9.95 {
+		return strconv.FormatFloat(v, 'f', 1, 64) + " " + unit
+	}
+	return strconv.FormatFloat(v, 'f', 0, 64) + " " + unit
 }

@@ -409,7 +409,7 @@ func browse(ctx context.Context, control, id, filter string, start, count int, p
 	return page{Entries: es, Returned: returned, Total: total, Update: out[3], Counted: errR == nil && errT == nil}, nil
 }
 
-// reader reads at most count entries of a level from start, as browse does.
+// reader reads at most count entries of a level from start, as browse does. The caller owns the returned entries.
 type reader func(ctx context.Context, start, count int) (page, error)
 
 // browsing is browse for one container, for fullPage.
@@ -433,13 +433,16 @@ func fullPage(ctx context.Context, start, count int, read reader) (page, error) 
 		if err != nil {
 			return page{}, err
 		}
+		entries := p.Entries[:min(len(p.Entries), ask)]
 		if out.Returned == 0 {
-			out.Update = p.Update
-		} else if p.Returned <= 0 {
-			p.Total = start + out.Returned
+			out.Update, out.Entries = p.Update, entries
+		} else {
+			if p.Returned <= 0 {
+				p.Total = start + out.Returned
+			}
+			out.Entries = append(out.Entries, entries...)
 		}
 		out.Total = p.Total
-		out.Entries = append(out.Entries, p.Entries[:min(len(p.Entries), ask)]...)
 		out.Returned += max(0, min(p.Returned, ask)) // no more than asked for, whatever the source says
 		if p.Returned <= 0 || out.Returned >= count || start+out.Returned >= out.Total {
 			return out, nil

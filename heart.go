@@ -180,7 +180,7 @@ func (h *household) favorite(p playing, service func() string) (key, didl string
 	return favKey(key), didl
 }
 
-// itemFav is an album or playlist of a level of s as a favorite, as its ⋮'s Save to Favorites saves it: its key and
+// itemFav is an album or playlist of a level of s as a favorite, as its ⋮'s Add to Favorites saves it: its key and
 // the DIDL-Lite to save, as the Sonos app saves one. A service's by its own link (containerOf), with the household's
 // account and its cover; the Music library's by its link, an imported playlist's file or an album's at the speaker;
 // a server's by Deck's own (deckContainer), which stays in Deck's list alone. "" for anything else: a track, which
@@ -237,7 +237,8 @@ func (h *household) itemKey(s *server, e entry) string {
 	case kindService:
 		if item, _, ok := s.sv.containerItem(e.ID); ok {
 			if l, ok := s.sv.login(); ok && l.Service >= 1 && l.Service <= 99_999 {
-				return favKey("x-rincon-cpcontainer:" + item + "?sid=" + strconv.Itoa(l.Service))
+				// containerItem already uses lowercase escapes and leaves out query delimiters.
+				return "x-rincon-cpcontainer:" + item + "?sid=" + strconv.Itoa(l.Service)
 			}
 		}
 	case kindLibrary:
@@ -722,7 +723,7 @@ func (w *web) unfavorite(rw http.ResponseWriter, r *http.Request) {
 	done(rw, r, "")
 }
 
-// favoriteItem saves an album or playlist as a favorite (do=save), or removes it (do=remove), as its ⋮'s Save to or
+// favoriteItem saves an album or playlist as a favorite (do=save), or removes it (do=remove), as its ⋮'s Add to or
 // Remove from Favorites asks: the one at place n of level, as its row showed it (entryAt), saved as itemFav has it.
 // Then the room's pages hear of it, as of the heart.
 func (w *web) favoriteItem(rw http.ResponseWriter, r *http.Request) {
@@ -748,7 +749,7 @@ func (w *web) favoriteItem(rw http.ResponseWriter, r *http.Request) {
 		key, didl = w.h.itemFav(s, *e)
 	}
 	if key == "" {
-		fail(rw, r, "That can't be saved as a favorite, or the list changed meanwhile.")
+		fail(rw, r, "That can't be added to Favorites, or the list changed meanwhile.")
 		return
 	}
 	ids, _ := snap.Favorites.lf.ids()
@@ -811,7 +812,7 @@ func (w *web) favorite(rw http.ResponseWriter, r *http.Request) {
 	}
 	key, didl := w.h.saveable(ctx, now.item)
 	if now.Failed || key == "" {
-		fail(rw, r, "What plays can't be saved as a favorite.")
+		fail(rw, r, "What plays can't be added to Favorites.")
 		return
 	}
 	ids, _ := fav.lf.ids()

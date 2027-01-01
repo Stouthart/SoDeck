@@ -1,8 +1,21 @@
-<!-- 6.0 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 6.1 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 6.1 - January 2027
+
+- **Sources open where you left them:** go from one source to another and back, by the sidebar, the tabs or ⌃⌥J and ⌃⌥K, and it opens at the same level, page and place in the list. A tap on the source you're in goes to its top, and Favorites always opens at its own. Each window remembers its own places until it's closed.
+- **An Up arrow on a phone:** below a source's top level, the header starts with an arrow to the level above, or on a list's later page, in Favorites too, to the page before, in the place of SoDeck's icon, as the back swipe goes to the source before after a switch. The heart still goes to Favorites.
+- **Lighter lists:** a full page of the Queue, an album or a list of albums takes about a tenth less memory to put together, and the Queue opens a little faster. Playing a list of more than 500 tracks from its first reads it once, not twice. On radio, which has no seek bar to move, an open page no longer works four times a second for nothing.
+- **Favorites are safe from a damaged file:** a `favorites.json` that is damaged is set aside under a name of its own, never over an earlier one, and SoDeck fills the list again from the speakers. One that can't be read at all keeps SoDeck from starting, rather than be written over.
+- **Fixed:** a Play overtaken by something newer could still empty the queue. A folder with its source's own name had no way up. Scrolling and tapping a link in the same moment lost the place in the list. A page opened while SoDeck was still searching for the first time stayed that way until it was reloaded; it now shows the rooms by itself.
+- **Logo messages:** when a logo can't be saved or removed, Settings says why in the Logo card itself, beside what you pressed, and no longer at the top of the page.
+- **A sturdier logo:** uploading a logo again always writes its file anew, so it repairs one that was damaged or deleted. A new logo and **Remove** delete logo files alone, never a folder or a link of such a name, and a logo file that can't be read at the start is left where it is.
+- **Add to Favorites** is what an album's or playlist's **⋮** says, and the heart's tip, where they said Save to Favorites.
+
+Upgrading from 6.0: nothing to do.
 
 ## 6.0 - December 2026
 

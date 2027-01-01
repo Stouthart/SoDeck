@@ -504,11 +504,11 @@ func parseDIDL(doc string, check func(string) string) []entry {
 				k := coverSize(attr(t, "profileID"))
 				raw := strings.TrimSpace(text(d))
 				u := check(raw)
-				if _, ok := internetURL(raw); ok && u == "" { // a music service's cover, from its own image servers
+				if u == "" { // a music service's cover, from its own image servers
+					if _, ok := internetURL(raw); !ok {
+						continue
+					}
 					u = raw
-				}
-				if u == "" {
-					continue
 				}
 				if k > size {
 					e.Art, size = u, k

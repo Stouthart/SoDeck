@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -667,5 +668,40 @@ func TestRecentlyAddedOfALongPlaylist(t *testing.T) {
 	defer m.k.f.mu.Unlock()
 	if q := m.k.f.queue; len(q) != 1 || !strings.Contains(q[0], "T2100") {
 		t.Errorf("queue add of the newest song: %v", q)
+	}
+}
+
+func TestPlayFirstTrackFromLongListReadsOnce(t *testing.T) {
+	_, app, h := newFakeHouse(t)
+	var reads atomic.Int32
+	lib := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		reads.Add(1)
+		shortQueueBrowse(rw, string(body), maxQueue+pageSize, pageSize, func(i int) string {
+			return fmt.Sprintf(`<item id="t%d" parentID="L"><dc:title>Track %d</dc:title>`+
+				`<res protocolInfo="http-get:*:audio/flac:*">http://%s/%d.flac</res></item>`, i, i, r.Host, i)
+		})
+	}))
+	defer lib.Close()
+	h.servers = []*server{{Name: "MinimServer", Slug: "minimserver", Kind: kindServer,
+		Host: lib.Listener.Addr().String(), Control: lib.URL + "/control"}}
+	f := &fakePlayer{mode: "NORMAL"}
+	player := httptest.NewServer(f)
+	defer player.Close()
+	host := player.Listener.Addr().String()
+	g := room{ID: "PHONE", Name: "Phone", Own: host, Host: host, Lone: true}
+	h.lone = []room{g}
+	rec := post(app, "/play", g.ID, url.Values{"src": {"minimserver"}, "id": {"L"}, "t": {"0 t0"}})
+	if note, _ := cookie(rec, "note"); rec.Code != http.StatusSeeOther || note != "" {
+		t.Fatalf("play: status %d, note %q", rec.Code, note)
+	}
+	settled(g)
+	if n := int(reads.Load()); n != maxQueue/pageSize {
+		t.Errorf("Browse requests %d, want %d", n, maxQueue/pageSize)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.queue) != maxQueue || !slices.Contains(f.actions, "Seek 1") {
+		t.Errorf("queue length %d, or first track did not start", len(f.queue))
 	}
 }

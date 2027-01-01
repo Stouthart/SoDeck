@@ -21,14 +21,25 @@
   // link does; so does a way back opened elsewhere, with ⌘, Ctrl or Shift.
   let here = location.pathname + location.search; // the queue's, as it follows its track onto another page too
   const upLinks = "a.up";
-  const upward = a => { const u = new URL(a.href); try { sessionStorage.setItem("up", u.pathname + u.search); } catch {} };
+  const upward = to => { try { sessionStorage.setItem("up", to); } catch {} };
   const scroller = () => document.querySelector(".now-page") ?? document.scrollingElement; // Now Playing scrolls in itself
   history.scrollRestoration = "manual";
-  addEventListener("pagehide", () => {
+  const keepPlace = () => {
     try { const y = Math.round(scroller().scrollTop); y ? sessionStorage.setItem("y " + here, y) : sessionStorage.removeItem("y " + here); } catch {}
-  });
+  };
+  // As it's left, and as it's scrolled: Safari says nothing of a page left while its covers still load.
+  addEventListener("pagehide", keepPlace);
+  addEventListener("scrollend", keepPlace, true);
+  // onSource keeps a source's page as the one it shows, as it opens, but one with a ⋮'s choices open (?act=).
+  const onSource = () => {
+    const a = document.querySelector(".side nav a.on");
+    try { if (a && !/[?&]act=/.test(here)) sessionStorage.setItem("at " + a.pathname, here); } catch {}
+  };
+  onSource();
   addEventListener("pageshow", e => { // back to a page the browser kept as it was (over plain HTTP), at its top
-    try { if (e.persisted) scroller().scrollTop = sessionStorage.getItem("y " + here); } catch {}
+    if (!e.persisted) return;
+    onSource();
+    try { scroller().scrollTop = sessionStorage.getItem("y " + here); } catch {}
   });
   try { // storage the browser keeps from the page throws, here as where it's written: the page opens at its top
     const nav = performance.getEntriesByType("navigation")[0]?.type;
@@ -36,10 +47,22 @@
     sessionStorage.removeItem("up");
     const y = back && +sessionStorage.getItem("y " + here);
     if (y) scroller().scrollTop = y;
+    else sessionStorage.removeItem("y " + here); // opened at its top: not where it was before
   } catch {}
+  // A source opens where it was left in this window, at its place there: by its row, its tab, or ⌃⌥J and ⌃⌥K. The lit
+  // one, a second tap, goes to its top; Favorites always opens at its own.
+  const sourceLinks = ".side nav a:not(.on), .chips a:not(.on), a[accesskey='j'], a[accesskey='k']";
   document.addEventListener("click", e => {
-    const a = e.target.closest(upLinks);
-    if (a && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) upward(a);
+    if (e.target.closest("a[href]")) keepPlace();
+    const a = e.target.closest(upLinks + ", " + sourceLinks);
+    if (!a || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    if (!a.matches(sourceLinks)) return upward(a.pathname + a.search);
+    let left = null;
+    try { left = a.pathname !== "/" && sessionStorage.getItem("at " + a.pathname); } catch {}
+    if (!left) return;
+    e.preventDefault();
+    upward(left);
+    location.href = left;
   });
 
   let st = null;     // the room's last state, as /events sent it
@@ -117,7 +140,7 @@
 
   // hearts shows the heart: "on" filled, "off" outlined, "" hidden; a tap on it saves or removes accordingly.
   const hearts = h => each(".fave", e => {
-    const on = h === "on", s = on ? "Remove from Favorites" : "Save to Favorites";
+    const on = h === "on", s = on ? "Remove from Favorites" : "Add to Favorites";
     e.hidden = !h;
     e.classList.toggle("on", on);
     e.value = on ? "remove" : "save";
@@ -446,7 +469,9 @@
         for (const x of n.querySelectorAll(transientNote)) fade(x);
         for (const x of [...seen].reverse()) { // keep the old notes' place and time, including a service's one-shot error
           const card = x.closest("[data-service]"), head = card && n.querySelector(`#${card.id} .head`);
+          const logo = x.closest("#logo") && n.querySelector("#logo > .inline");
           if (head) head.after(x);
+          else if (logo) logo.before(x);
           else host.prepend(x);
         }
         if (focused) n.focus({ preventScroll: true });
@@ -461,7 +486,7 @@
         o.replaceWith(document.adoptNode(x));
         back(x);
       };
-      for (const sel of [".side-body", ".side-foot .txt", ".bar h1", ".bar .chips", ".bar .actions", "#rooms > form"]) {
+      for (const sel of [".side-body", ".side-foot .txt", ".bar .lead", ".bar .chips", ".bar .actions", "#rooms > form"]) {
         swap(document.querySelector(sel), d.querySelector(sel));
       }
       // The pager after main, likewise, gone or new; and the hidden forms and Clear queue's question, as the page has
@@ -562,7 +587,7 @@
     else { open(); tick(); }
   });
   if (!document.hidden) open();
-  setInterval(() => { if (!document.hidden && st?.playing && seeking < 0) tick(); }, 250); // the dot moves, not once a second
+  setInterval(() => { if (!document.hidden && st?.length && moving(st) && seeking < 0) tick(); }, 250); // the dot moves, not once a second
 
   const transientNote = ".note:not(.standing)";
   // noteTime is how long a one-shot note stays, as Courant's.
@@ -577,21 +602,30 @@
     }, noteTime);
   }
 
-  // note shows what went wrong at the top of the page, as a note after a form does.
+  // note shows what went wrong at the top of the page, as a note after a form does; about the logo, in its card.
   let noteRev = 0;
-  function note(msg) {
+  function note(msg, logo) {
     noteRev++;
+    const row = logo ? document.querySelector("#logo > .inline") : null;
     let n = document.getElementById("live-note");
+    if (n && !!row !== !!n.closest("#logo")) { clearTimeout(n.timer); n.remove(); n = null; } // the other place's
     if (!n) {
       n = document.createElement("p");
       n.id = "live-note";
       n.className = "note err";
       n.setAttribute("role", "alert");
       // On Now Playing, on the cover (see style.css); elsewhere at the page's top.
-      (document.querySelector(".now-notes") || document.querySelector("main") || document.body).prepend(n);
+      if (row) row.before(n);
+      else (document.querySelector(".now-notes") || document.querySelector("main") || document.body).prepend(n);
     }
     n.textContent = msg.trim();
     fade(n);
+  }
+
+  // unsaid takes the note away once something was done after all, unless one came since (rev, noteRev before it).
+  function unsaid(rev) {
+    const n = noteRev === rev && document.getElementById("live-note");
+    if (n) { clearTimeout(n.timer); n.remove(); }
   }
 
   // send posts a form's fields in place: the room's answer comes by the stream, or what went wrong as a note. It
@@ -606,10 +640,7 @@
       const r = await fetch(url, { method: "POST", body, headers: { "X-Deck": "1" }, keepalive: true }); // done also when the page is left
       if (!r.ok) { note(await r.text()); return null; }
       const text = await r.text();
-      if (noteRev === oldNote) {
-        const n = document.getElementById("live-note");
-        if (n) { clearTimeout(n.timer); n.remove(); }
-      }
+      unsaid(oldNote);
       return text;
     } catch {
       note("SoDeck didn't answer.");
@@ -711,7 +742,7 @@
       if (await send(f.action, fields, b) !== null) reread();
       return;
     }
-    // A queue choice from a ⋮, or its Save to or Remove from Favorites: its panel closes once the room or the
+    // A queue choice from a ⋮, or its Add to or Remove from Favorites: its panel closes once the room or the
     // favorites answered, so what went wrong shows as a note; the ⋮ it was for then says the item's new heart, as
     // the page has that ⋮ now (read again meanwhile), and while another ⋮ opened meanwhile, its panel stays.
     // The page's own panel alone: one of a page opened with it (?act=) sends its form as without the script.
@@ -787,7 +818,8 @@
   const go = sel => {
     const a = document.querySelector(sel);
     if (!a) return false;
-    if (a.matches(upLinks)) upward(a);
+    keepPlace();
+    if (a.matches(upLinks)) upward(a.pathname + a.search);
     location.href = a.href;
     return true;
   };
@@ -833,7 +865,7 @@
       else if (k === "KeyJ" && document.querySelector(".dock a.now")) act = () => go(".dock a.now");
       else if (k === "KeyQ" && on("/queue")) act = () => go(".bar .lead > a.icon");
       else if (k === "KeyQ" && document.querySelector(".now-foot a[href^='/queue']")) act = () => go(".now-foot a[href^='/queue']");
-      else if (k === "KeyQ" && document.querySelector(".dock")) act = () => { location.href = "/queue?back=" + encodeURIComponent(here) + "#now"; };
+      else if (k === "KeyQ" && document.querySelector(".dock")) act = () => { keepPlace(); location.href = "/queue?back=" + encodeURIComponent(here) + "#now"; };
       else if (k === "KeyM" && document.querySelector("#move:not([data-off])"))
         act = () => document.getElementById("move").togglePopover();
       else if (k === "KeyS") { // Sort, or without the sidebar View and sort: by the button that shows, as a click on it
@@ -863,7 +895,7 @@
     const f = e.target;
     if (!f.closest("main.cards") || f.matches(".set")) return;
     e.preventDefault();
-    const b = e.submitter, action = f.action, row = !!b && f.matches(".segs");
+    const b = e.submitter, action = f.action, row = !!b && f.matches(".segs"), logo = !!f.closest("#logo");
     const segs = row ? [...f.querySelectorAll(".seg")] : [];
     let took = segs.find(s => s.classList.contains("on"))?.value; // the choice Deck has
     let tap = { b, body: new FormData(f, b), at: performance.now() };
@@ -887,6 +919,7 @@
     try {
       for (;;) {
         do {
+          const oldNote = noteRev;
           let r;
           try {
             if (tap.b) tap.b.classList.add("busy");
@@ -897,9 +930,10 @@
           if (!r.ok) { // refused: what waits is dropped, also one tapped while the reason is read
             const why = await r.text();
             light(shown(), took);
-            note(why);
+            note(why, logo);
             return;
           }
+          unsaid(oldNote);
           if (row) took = tap.b.value;
         } while (newer());
         light(shown(), took);
@@ -914,15 +948,16 @@
       }
     } catch {
       light(shown(), took);
-      note("SoDeck didn't answer.");
+      note("SoDeck didn't answer.", logo);
     } finally {
       picking.delete(action);
       if (b) b.classList.remove("busy");
     }
   });
 
-  // A page waiting on something (data-wait): a service's sign-in under way in Settings, or the Music library's scan.
-  // Read again every few seconds, in place, until it's done; then the service is linked, or the library has what's new.
+  // A page waiting on something (data-wait): Deck's first search, a service's sign-in under way in Settings, or the
+  // Music library's scan. Read again every few seconds, in place, until it's done; then the rooms are there, the service
+  // is linked, or the library has what's new.
   setInterval(() => { if (!reading && !document.hidden && document.querySelector("[data-wait]")) reread(); }, 3000);
 
   // Room settings' levels: the value shows as the slider moves and goes out as it changes (put), so a drag sends where
@@ -942,7 +977,7 @@
 
   // An album's, a playlist's or a track's ⋮: its queue choices in the page's panel, its id and name filled in, rather
   // than the page with them open, which the link is without the script; for one that can be a Sonos favorite
-  // (data-fav), its Favorites too, as its heart is: Save to, or Remove from while it's one.
+  // (data-fav), its Favorites too, as its heart is: Add to, or Remove from while it's one.
   let actFor = null; // the ⋮ whose panel is open
   document.addEventListener("click", e => {
     const a = e.target.closest("a.more"), p = document.getElementById("act");
@@ -961,7 +996,7 @@
       const r = ff.querySelector(".fav");
       r.classList.toggle("saved", on);
       r.value = on ? "remove" : "save";
-      r.querySelector(".t").textContent = on ? "Remove from Favorites" : "Save to Favorites";
+      r.querySelector(".t").textContent = on ? "Remove from Favorites" : "Add to Favorites";
     }
     actFor = a;
     p.showPopover();

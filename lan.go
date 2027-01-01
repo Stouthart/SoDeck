@@ -533,7 +533,12 @@ func cutTexts(b []byte, names []string, long int) ([]byte, map[int64][]byte) {
 		return b, nil
 	}
 	slices.SortFunc(spans, func(x, y span) int { return x.from - y.from })
-	out := make([]byte, 0, len(b))
+	spans = slices.Compact(spans)
+	size := len(b)
+	for _, sp := range spans {
+		size -= sp.to - sp.from
+	}
+	out := make([]byte, 0, size)
 	cut := make(map[int64][]byte, len(spans))
 	last := 0
 	for _, sp := range spans {

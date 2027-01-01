@@ -635,7 +635,7 @@ func TestScanIcon(t *testing.T) {
 		page := bar(view{Page: "browse", Library: top, InLibrary: true, Scanning: true})
 		if !strings.Contains(page, idle) ||
 			!strings.Contains(page, `<button class="icon spin" title="Scanning for new content…"`) ||
-			!strings.Contains(page, `aria-label="Scan for new content" disabled>`) {
+			!strings.Contains(page, `aria-label="Scanning for new content…" disabled>`) {
 			t.Errorf("scanning, top level %v: no turning icon beside the sidebar", top)
 		}
 	}

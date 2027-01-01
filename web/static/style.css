@@ -208,6 +208,8 @@ button { padding: 0; border: 0; background: none; color: inherit; font: inherit;
 
 .lead { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; }
 
+.lead > .up { flex: none; }
+
 /* The trail: the name in green (in the sidebar on a wide screen), the level above (from three tiles across up),
    the page's own name. What doesn't fit gives way and ends in … (below). */
 h1 {
@@ -1202,7 +1204,7 @@ p.label { margin: 0 0 8px; }
 /* The switches (Shuffle, Repeat): their color alone says on, so a pointer over one doesn't turn it blue, or it would
    still look on right after it was switched off: an off one gets the round buttons' ground, an on one brightens. The
    heart, whose fill says on, turns green under the pointer instead, as Favorites and Courant's hearts do, outlined
-   while it's off; an on one brightens; and a ⋮'s Save to or Remove from Favorites, its name. Mute, whose glyph says on
+   while it's off; an on one brightens; and a ⋮'s Add to or Remove from Favorites, its name. Mute, whose glyph says on
    (the speaker crossed out), is as the heart: its own color while on (the warning's), which brightens under the
    pointer; off, blue under the pointer, as the Queue and every glyph beside it, with no circle. */
 @media (hover: hover) {
@@ -1336,8 +1338,8 @@ p.label { margin: 0 0 8px; }
 }
 
 /* On a phone and a tablet upright: no sidebar; the sources are tabs under the header, the rooms a panel behind the
-   room's pill in the header, no Up arrow (the back swipe), the header's Sort and Tiles/List one button (.desk: only with
-   the sidebar), the player has Play/Pause alone (more below), and the tiles fill the width (--m across). Below 863px,
+   room's pill in the header, the Up arrow in the app icon's place on a browse page that has one, the header's Sort
+   and Tiles/List one button (.desk: only with the sidebar), the player has Play/Pause alone (more below), and the tiles fill the width (--m across). Below 863px,
    where the sidebar and three tiles no longer fit. */
 @container (max-width: 862.98px) {
   .app {

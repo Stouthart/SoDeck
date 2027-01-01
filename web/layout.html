@@ -33,7 +33,7 @@
    of the lists, just above Settings, and scrolls with them when the screen is too low for all. */}}
 {{define "side"}}<aside class="side">
 <div class="side-head"><a class="brand" href="/" title="Favorites · ⌃⌥H">{{template "mark" "side"}}SoDeck</a></div>
-<div class="side-body">
+<div class="side-body"{{if .Searching}} data-wait{{end}}>
 <p class="lname">Rooms</p>
 {{if .Rooms}}<form class="list" method="post" action="/room" aria-label="Rooms"><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="with" value="{{.Group.ID}}">
 {{range .Rooms}}{{template "room-row" .}}
@@ -66,7 +66,8 @@
 
 {{/* The pane's header: a way up from a level below (on a later page, to the page before), the trail (the level above where there's room, the page's own
    name), the icons, and on a phone or tablet the sources as tabs and Settings. There (without the sidebar) the app's
-   icon leads, as the way home; no Up arrow, as the device's own back swipe does it; the room that plays stands just
+   icon leads, as the way home; on a browse page with a way up, its arrow does, as a source opens where it was left and
+   the device's own back swipe then goes to the source before (home is the heart tab); the room that plays stands just
    before Settings' gear or the ✕ on every page but Settings, which is the device's and not a room's, its glyph and name in a pill (where) that opens the rooms; a level
    that sorts has one button for both its view and its sort; the browse pages have the sources as tabs (a row
    that scrolls sideways) and end on Settings' gear; the others (Now Playing, the Queue, Settings, Room settings) end on a ✕ back to where they were
@@ -74,9 +75,9 @@
    seen only when focused. On a tablet the trail starts with SoDeck where no level is above, so it has two parts at
    most. */}}
 {{define "bar"}}<header class="bar"><div class="in">
-<div class="lead"><a class="home phone" href="/" title="Favorites · ⌃⌥H" aria-label="Favorites">{{template "mark" "bar"}}</a>{{with .Up}}<a class="icon desk up" href="{{.}}" title="{{or $.UpLabel "Up"}} · Esc" aria-label="{{or $.UpLabel "Up a level"}}" aria-keyshortcuts="Escape">{{icon "back"}}</a>{{end}}<h1>{{if not .Parent}}<a class="brand phone wide" href="/" tabindex="-1" title="Favorites · ⌃⌥H">SoDeck</a><span class="sep phone wide">&nbsp;›</span>{{end}}{{with .Parent}}<a class="parent wide up" href="{{or $.Above $.Up}}">{{.}}</a><span class="sep wide">&nbsp;›</span>{{end}}<span class="title">{{.Title}}</span>{{with .Count}}<span class="count">{{num .}}</span>{{end}}{{with .Of}}<span class="count">{{.}}</span>{{end}}</h1></div>
+<div class="lead">{{if not (and .Up (eq .Page "browse"))}}<a class="home phone" href="/" title="Favorites · ⌃⌥H" aria-label="Favorites">{{template "mark" "bar"}}</a>{{end}}{{with .Up}}<a class="icon{{if ne $.Page "browse"}} desk{{end}} up" href="{{.}}" title="{{or $.UpLabel "Up"}} · Esc" aria-label="{{or $.UpLabel "Up a level"}}" aria-keyshortcuts="Escape">{{icon "back"}}</a>{{end}}<h1>{{if not .Parent}}<a class="brand phone wide" href="/" tabindex="-1" title="Favorites · ⌃⌥H">SoDeck</a><span class="sep phone wide">&nbsp;›</span>{{end}}{{with .Parent}}<a class="parent wide up" href="{{or $.Above $.Up}}">{{.}}</a><span class="sep wide">&nbsp;›</span>{{end}}<span class="title">{{.Title}}</span>{{with .Count}}<span class="count">{{num .}}</span>{{end}}{{with .Of}}<span class="count">{{.}}</span>{{end}}</h1></div>
 <div class="actions">
-{{if eq .Page "browse"}}{{with .NearSource -1}}<a class="shortcut" href="{{.}}" accesskey="j" tabindex="-1">Previous source</a>{{end}}{{with .NearSource 1}}<a class="shortcut" href="{{.}}" accesskey="k" tabindex="-1">Next source</a>{{end}}{{end}}{{if or .Library .Scanning}}<form class="desk" method="post" action="/library/scan"><input type="hidden" name="back" value="{{.Here}}"><button class="icon{{if .Scanning}} spin{{end}}" title="{{if .Scanning}}Scanning for new content…{{else}}Scan for new content{{end}}" aria-label="Scan for new content"{{if .Scanning}} disabled{{end}}>{{icon "refresh"}}</button></form>
+{{if eq .Page "browse"}}{{with .NearSource -1}}<a class="shortcut" href="{{.}}" accesskey="j" tabindex="-1">Previous source</a>{{end}}{{with .NearSource 1}}<a class="shortcut" href="{{.}}" accesskey="k" tabindex="-1">Next source</a>{{end}}{{end}}{{if or .Library .Scanning}}{{$scan := "Scan for new content"}}{{if .Scanning}}{{$scan = "Scanning for new content…"}}{{end}}<form class="desk" method="post" action="/library/scan"><input type="hidden" name="back" value="{{.Here}}"><button class="icon{{if .Scanning}} spin{{end}}" title="{{$scan}}" aria-label="{{$scan}}"{{if .Scanning}} disabled{{end}}>{{icon "refresh"}}</button></form>
 {{end}}{{if and .Entries (eq .Page "browse")}}<div class="capsule">{{if and .HasTracks (not .Fav)}}<button class="icon" form="play" accesskey="p" title="Play all · ⌃⌥P" aria-label="Play all">{{icon "playlist-play"}}</button>{{end}}{{if .Sorts}}<button class="icon desk" popovertarget="order" aria-haspopup="dialog" title="Sort · ⌥⇧S" aria-label="Sort" aria-keyshortcuts="Alt+Shift+S">{{icon "sort"}}</button>{{end}}<button class="icon phone" popovertarget="order" aria-haspopup="dialog" title="View{{if .Sorts}} and sort{{end}} · ⌥⇧S" aria-label="View{{if .Sorts}} and sort{{end}}" aria-keyshortcuts="Alt+Shift+S">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button><button class="icon desk" form="view" accesskey="v" title="{{if .Tiles}}List{{else}}Tiles{{end}} · ⌃⌥V" aria-label="Show as {{if .Tiles}}a list{{else}}tiles{{end}}">{{if .Tiles}}{{icon "list"}}{{else}}{{icon "grid"}}{{end}}</button></div>
 <form id="view" method="post" action="/view" hidden><input type="hidden" name="back" value="{{.Here}}"><input type="hidden" name="kind" value="{{.Kind}}"></form>
 {{end}}{{if and (eq .Page "queue") .Entries}}<button class="pill" popovertarget="clear" aria-haspopup="dialog">Clear</button>
@@ -123,7 +124,7 @@
 
 {{/* The heart, with what plays: outlined while it isn't a Sonos favorite, filled in green while it is; hidden for
    what can't be one. It sends the page's one #save form. */}}
-{{define "heart"}}{{$on := eq .Heart "on"}}<button class="icon flat fave{{if $on}} on{{end}}" form="save" name="do" value="{{if $on}}remove{{else}}save{{end}}" title="{{if $on}}Remove from{{else}}Save to{{end}} Favorites · ⌥⇧B" aria-label="{{if $on}}Remove from{{else}}Save to{{end}} Favorites" aria-keyshortcuts="Alt+Shift+B"{{if not .Heart}} hidden{{end}}>{{icon "heart"}}{{icon "heart-on"}}</button>{{end}}
+{{define "heart"}}{{$on := eq .Heart "on"}}<button class="icon flat fave{{if $on}} on{{end}}" form="save" name="do" value="{{if $on}}remove{{else}}save{{end}}" title="{{if $on}}Remove from{{else}}Add to{{end}} Favorites · ⌥⇧B" aria-label="{{if $on}}Remove from{{else}}Add to{{end}} Favorites" aria-keyshortcuts="Alt+Shift+B"{{if not .Heart}} hidden{{end}}>{{icon "heart"}}{{icon "heart-on"}}</button>{{end}}
 
 {{define "cover"}}<span class="art">{{icon "music"}}{{with .}}<img src="{{art .}}" alt="" decoding="async">{{end}}</span>{{end}}
 
@@ -198,7 +199,7 @@
 {{/* The queue choices for an album, a playlist or a track, from its ⋮: a panel titled Queue, the three choices as
    rows under it, each with its glyph, as the rooms'; Play all first, as the bar's, with its glyph (a track's: its list
    from it, as a tap on its row; list is the list's name). For an album or playlist that can be a Sonos favorite
-   (ActHeart, a ⋮'s data-fav), Favorites after it, as the View panel's next sections: Save to or Remove from
+   (ActHeart, a ⋮'s data-fav), Favorites after it, as the View panel's next sections: Add to or Remove from
    Favorites, as the heart says it, its glyph filled in green while it is one. The script fills in the item and opens
    it; without the script, the page with it open (?act=), and a way back. */}}
 {{define "act-panel"}}{{if and .Entries (eq .Page "browse") (not .Fav)}}{{if .Act}}<dialog class="pop ask act" open aria-labelledby="act-title">{{else}}<div class="pop act" id="act" popover role="dialog" aria-labelledby="act-title">{{end}}
@@ -210,7 +211,7 @@
 </form>
 {{if .Hearts}}{{$on := eq .ActHeart "on"}}<h2 class="faves"{{if not .ActHeart}} hidden{{end}}>Favorites</h2>
 <form class="list acts faves" method="post" action="/favorite/item"{{if not .ActHeart}} hidden{{end}}><input type="hidden" name="back" value="{{.ActBack}}"><input type="hidden" name="room" value="{{.RoomID}}"><input type="hidden" name="n" value="{{if .Act}}{{.ActN}}{{end}}"><input type="hidden" name="src" value="{{.Slug}}"><input type="hidden" name="level" value="{{.Level}}"><input type="hidden" name="id" value="{{with .Act}}{{.ID}}{{end}}">
-<button class="row fav{{if $on}} saved{{end}}" name="do" value="{{if $on}}remove{{else}}save{{end}}"><span class="art">{{icon "heart"}}{{icon "heart-on"}}</span><span class="txt"><span class="t">{{if $on}}Remove from{{else}}Save to{{end}} Favorites</span></span></button>
+<button class="row fav{{if $on}} saved{{end}}" name="do" value="{{if $on}}remove{{else}}save{{end}}"><span class="art">{{icon "heart"}}{{icon "heart-on"}}</span><span class="txt"><span class="t">{{if $on}}Remove from{{else}}Add to{{end}} Favorites</span></span></button>
 </form>{{end}}
 {{if .Act}}<div class="inline end"><a class="pill up" href="{{.ActBack}}">Cancel</a></div>
 </dialog>{{else}}</div>{{end}}

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -809,5 +810,39 @@ func TestFavoriteOvertaken(t *testing.T) {
 		}
 		f.mu.Unlock()
 		srv.Close()
+	}
+}
+
+func TestSupersededPlayPreservesQueue(t *testing.T) {
+	defer swapLAN(func(netip.Addr) bool { return true })()
+	for _, name := range []string{"tracks", "container"} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakePlayer{mode: "SHUFFLE", queue: []string{"original"}}
+			var wanted atomic.Bool
+			wanted.Store(true)
+			srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.Header.Get("SOAPACTION"), "#GetTransportSettings\"") {
+					wanted.Store(false) // a newer action took the turn while the speaker was answering
+				}
+				f.ServeHTTP(rw, r)
+			}))
+			defer srv.Close()
+			g := room{ID: "RINCON_K", Host: srv.Listener.Addr().String()}
+			var err error
+			if name == "tracks" {
+				es := []entry{{ID: "song", Res: &res{URL: "http://" + g.Host + "/song.flac"}}}
+				err = replace(t.Context(), g, es, 0, wanted.Load, func() { t.Error("superseded play started") })
+			} else {
+				err = queueContainer(t.Context(), g, "x-rincon-cpcontainer:playlist", "", "replace", "", 0, nil, wanted.Load)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if !slices.Equal(f.queue, []string{"original"}) || f.mode != "SHUFFLE" {
+				t.Errorf("queue %v, mode %q, actions %v", f.queue, f.mode, f.actions)
+			}
+		})
 	}
 }

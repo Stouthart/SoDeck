@@ -247,8 +247,8 @@ func (w *web) play(rw http.ResponseWriter, r *http.Request) {
 			}
 			tracks = tracks[:min(len(tracks), maxQueue)]
 		}
-	} else if tracks, total, err = read(0); err == nil && total > maxQueue && track != "" {
-		tracks, _, err = read(max(place, 0))
+	} else if tracks, total, err = read(0); err == nil && total > maxQueue && track != "" && place > 0 {
+		tracks, _, err = read(place)
 	}
 	if err != nil {
 		log.Printf("play %q: %v", s.Name, err)
@@ -350,7 +350,7 @@ func (w *web) playFav(rw http.ResponseWriter, r *http.Request) {
 	p := favoritesAll(ctx, snap.Favorites, w.h.known) // all of them, as their page lists them: the 101st plays too
 	i := slices.IndexFunc(p.Entries, func(e entry) bool { return e.ID == id })
 	if i < 0 {
-		fail(rw, r, "That favorite is gone.")
+		fail(rw, r, "That favorite isn't there anymore.")
 		return
 	}
 	e := p.Entries[i]

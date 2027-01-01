@@ -20,7 +20,7 @@ import (
 )
 
 // version is Deck's version, shown in Settings and sent in the User-Agent.
-const version = "6.0"
+const version = "6.1"
 
 // userAgent goes with every request SoDeck makes, to the speakers and to the internet, but a radio station's.
 const userAgent = "Mozilla/5.0 (compatible; SoDeck/" + version + ")"

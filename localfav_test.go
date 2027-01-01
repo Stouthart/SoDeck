@@ -175,6 +175,44 @@ var (
 			`SA_RINCON7943_X_#Svc7943-0-Token</desc></item></DIDL-Lite>`)
 )
 
+// localIn is the list in dir, opened as at a start.
+func localIn(t *testing.T, dir string) *localFavs {
+	t.Helper()
+	l, err := openLocal(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// TestLocalSetAside: a list that isn't one is set aside, and a second one beside the first; one that can't be read is
+// left as it is, and Deck doesn't start, as the next change would be written over it.
+func TestLocalSetAside(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, localFile)
+	for _, bad := range []string{"", `{"items": [`} {
+		if err := os.WriteFile(name, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := openStore(dir, "")
+		if err != nil || len(st.local.s.Items) != 0 {
+			t.Fatalf("%q: %v", bad, err)
+		}
+	}
+	if a, b := readFile(t, name+".bad"), readFile(t, name+".bad.2"); len(a) != 0 || string(b) != `{"items": [` {
+		t.Errorf("set aside: %q, then %q", a, b)
+	}
+	if err := os.Mkdir(name, 0o700); err != nil { // reading it fails, and not as a missing one
+		t.Fatal(err)
+	}
+	if _, err := openStore(dir, ""); err == nil {
+		t.Error("started without the list it couldn't read")
+	}
+	if _, err := os.Stat(name); err != nil {
+		t.Errorf("the one it couldn't read is gone: %v", err)
+	}
+}
+
 func localTitles(l *localFavs) []string {
 	var out []string
 	for _, e := range l.page(nil).Entries {
@@ -295,7 +333,7 @@ func TestLocalFavorites(t *testing.T) {
 		t.Errorf("sent again: %q", did)
 	}
 
-	l2 := openLocal(st.dir) // as at the next start
+	l2 := localIn(t, st.dir) // as at the next start
 	if got := localTitles(l2); !slices.Equal(got, []string{"Hit", "Radio", "Fresh", "Minim", "Album", "Nocturne"}) {
 		t.Errorf("read back: %q", got)
 	}
@@ -486,7 +524,7 @@ func TestFavoriteCovers(t *testing.T) {
 	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), jpeg) || rec.Header().Get("Content-Type") != "image/jpeg" {
 		t.Errorf("/art with no speaker: %d %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
-	if _, _, ok := openLocal(w.st.dir).artFile(art); !ok {
+	if _, _, ok := localIn(t, w.st.dir).artFile(art); !ok {
 		t.Error("not there after a restart")
 	}
 	// From Deck's copy of the cover, with no speaker: as a favorite kept before its covers were.
@@ -702,7 +740,7 @@ func TestSonosOnlyFavorites(t *testing.T) {
 // itself (a service's image servers, a server here); a station's logo on a host of its own, which Deck doesn't reach,
 // is the speaker's copy, as the speakers' list shows it, and so kept in artDir.
 func TestFavoriteCoverOfAStation(t *testing.T) {
-	l := openLocal(t.TempDir())
+	l := localIn(t, t.TempDir())
 	control := "http://192.168.8.13:1400/MediaServer/ContentDirectory/Control"
 	for _, c := range []struct{ art, want string }{
 		{"https://images.90s90s.de/files/trance.jpg", "http://192.168.8.13:1400/getaa?"},
@@ -789,7 +827,7 @@ func TestRefusedFavorite(t *testing.T) {
 // TestFirstReadRemovesNothing: the first read of a speaker, after a start or from another one, which may lack a
 // change made elsewhere yet, removes nothing from the list; a favorite still missing at the next read goes then.
 func TestFirstReadRemovesNothing(t *testing.T) {
-	l := openLocal(t.TempDir())
+	l := localIn(t, t.TempDir())
 	a := entry{Title: "A", Fav: &favorite{URI: "x-sonosapi-stream:a?sid=254"}}
 	b := entry{Title: "B", Fav: &favorite{URI: "x-sonosapi-stream:b?sid=254"}}
 	l.adopt([]entry{a, b}, true)
@@ -851,7 +889,7 @@ func TestHeartDoesntWaitForSpeakers(t *testing.T) {
 // TestSaveKeepsCoverAsGiven: a favorite saved with no cover has none, and a station's logo on a host of its own
 // keeps that address, rather than a speaker's copy at no speaker; so neither goes to the speakers made up.
 func TestSaveKeepsCoverAsGiven(t *testing.T) {
-	l := openLocal(t.TempDir())
+	l := localIn(t, t.TempDir())
 	for _, c := range []struct{ title, art string }{{"None", ""}, {"Logo", "https://radio.example/logo.png"}} {
 		didl := favItem(c.title, "x-rincon-mp3radio:*:*:*", "x-rincon-mp3radio://radio.example/"+c.title, c.art, "", "<DIDL-Lite/>")
 		if err := l.save("save", "", didl); err != nil {
@@ -868,9 +906,9 @@ func TestSaveKeepsCoverAsGiven(t *testing.T) {
 // TestRevisionAfterRestart: the list's change counter isn't the one a page from before a restart had.
 func TestRevisionAfterRestart(t *testing.T) {
 	dir := t.TempDir()
-	a := openLocal(dir).revision()
+	a := localIn(t, dir).revision()
 	time.Sleep(2 * time.Millisecond)
-	if b := openLocal(dir).revision(); a == b {
+	if b := localIn(t, dir).revision(); a == b {
 		t.Errorf("the same counter after a restart: %q", a)
 	}
 }
@@ -938,7 +976,7 @@ func TestCappedListConfirmsNothing(t *testing.T) {
 // TestFavoriteKeptOnlyOnTheDrive: a save or a removal the drive didn't take isn't made to the list, nor counted.
 func TestFavoriteKeptOnlyOnTheDrive(t *testing.T) {
 	dir := t.TempDir()
-	l := openLocal(dir)
+	l := localIn(t, dir)
 	if err := l.save("save", "", tuneIn); err != nil {
 		t.Fatal(err)
 	}

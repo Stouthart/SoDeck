@@ -103,11 +103,12 @@
 <button class="seg{{if eq .Theme "dark"}} on{{end}}" name="theme" value="dark" aria-pressed="{{eq .Theme "dark"}}">Dark</button>
 </form>
 </section>
-<section class="section desk" id="logo">
+{{if .LogoCard}}<section class="section desk" id="logo">
 <div class="head"><h2>Logo</h2><span class="meta">{{with .LogoIs}}{{.}}{{else}}None{{end}}</span></div>
 {{with .LogoV}}<img class="logo-preview" src="{{.}}" alt="The logo">
 {{end}}<p class="meta">Shown above Settings in the sidebar, 316 pixels wide. For a sharp logo on every screen, use an image at least 632 pixels wide. PNG, JPEG, WebP or SVG, up to 2 MB. Show and Hide apply to this browser only.</p>
-{{/* One row: the file and Upload on the left, Remove pushed to the right while there's a
+{{with .LogoErr}}<p class="note err" role="alert">{{.}}</p>
+{{end}}{{/* One row: the file and Upload on the left, Remove pushed to the right while there's a
    logo; Show and Hide a block below. Upload's way back is in its address, so it holds also when the file is too
    large for the form to be read to its end. */}}
 <div class="inline">
@@ -120,7 +121,7 @@
 </form>
 {{end}}
 </section>
-<section class="section" id="keys">
+{{end}}<section class="section" id="keys">
 <h2>Keyboard shortcuts</h2>
 <p class="meta">These work anywhere except while typing in a field. On Windows, ⌘ is Ctrl, ⌥ is Alt, ⇧ is Shift, and ⌃⌥ is Alt (Alt+Shift in Firefox).</p>
 <dl class="keys">
@@ -138,7 +139,7 @@
 <dt>⌥↑ ⌥↓</dt><dd>Volume up or down by the Volume step</dd>
 <dt>⇧⌘↓</dt><dd>Mute or unmute</dd>
 <dt>⌥S ⌥R</dt><dd>Shuffle or Repeat (on Now Playing)</dd>
-<dt>⌥⇧B</dt><dd>Save what's playing to Favorites, or remove it</dd>
+<dt>⌥⇧B</dt><dd>Add what's playing to Favorites, or remove it</dd>
 <dt>⌃⌥,</dt><dd>Open Settings; press again to go back</dd>
 <dt>Esc</dt><dd>Close a panel, or go back</dd>
 </dl>

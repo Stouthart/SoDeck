@@ -80,9 +80,10 @@ type localFavs struct {
 	artAgain bool
 }
 
-// openLocal reads the list in dir. One that can't be read is set aside as favorites.json.bad, and the list starts
-// empty: the speakers fill it again.
-func openLocal(dir string) *localFavs {
+// openLocal reads the list in dir. A file that isn't one is set aside as favorites.json.bad, and the list starts empty:
+// the speakers fill it again. One that can't be read now, or can't be set aside, is an error that keeps Deck from
+// starting, as with the settings: the next change would be written over it.
+func openLocal(dir string) (*localFavs, error) {
 	l := &localFavs{path: filepath.Join(dir, localFile), rev: 1, born: strconv.FormatInt(time.Now().UnixMilli(), 36),
 		arts: map[string]string{}, refused: map[string]bool{}}
 	if es, err := os.ReadDir(filepath.Join(dir, artDir)); err == nil {
@@ -94,18 +95,19 @@ func openLocal(dir string) *localFavs {
 		}
 	}
 	b, err := os.ReadFile(l.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return l, nil
+	}
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			log.Printf("%s: %v", localFile, err)
-		}
-		return l
+		return nil, err
 	}
 	if err := json.Unmarshal(b, &l.s); err != nil {
-		log.Printf("%s set aside: %v", localFile, err)
-		os.Rename(l.path, l.path+".bad")
+		if err := setAside(l.path, err); err != nil {
+			return nil, err
+		}
 		l.s = localState{}
 	}
-	return l
+	return l, nil
 }
 
 // keeps: a room on its own plays a favorite of key, with no speaker.
@@ -118,7 +120,7 @@ func (l *localFavs) write(s localState) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFile(l.path, b, true); err != nil {
+	if err := writeFile(l.path, b); err != nil {
 		return err
 	}
 	l.s = s
@@ -430,7 +432,7 @@ func (l *localFavs) keepArtOnce() {
 		if err != nil {
 			continue
 		}
-		if err := writeFile(filepath.Join(dir, key+"."+ext), b, false); err != nil {
+		if err := writeTo(filepath.Join(dir, key+"."+ext), b, false); err != nil {
 			log.Printf("favorites' covers: %v", err)
 			continue
 		}
